@@ -127,11 +127,10 @@ class SignIn(
      * once the sign-in is known to be gone.
      */
     suspend fun call(request: suspend () -> HttpResult): HttpResult {
-        if (rejected) {
+        if (rejected || ensureFresh() == Renewal.GONE) {
             alerts.value = alerts.value + service
-            return HttpResult(401, """{"error":"signin_expired","message":"$service sign-in expired. Link $service again in Settings › Accounts"}""")
+            return expired()
         }
-        ensureFresh()
         var r = request()
         if (r.code == 401) {
             when (ensureFresh(force = true)) {
@@ -140,11 +139,14 @@ class SignIn(
                     if (r.code == 401) AppLog.w(tag, "still refused after renewing the sign-in: ${r.body.take(160)}")
                 }
                 Renewal.NOT_DUE, Renewal.NO_ANSWER -> Unit
-                Renewal.GONE -> return HttpResult(401, """{"error":"signin_expired","message":"$service sign-in expired. Link $service again in Settings › Accounts"}""")
+                Renewal.GONE -> return expired()
             }
         }
         return r
     }
+
+    private fun expired() =
+        HttpResult(401, """{"error":"signin_expired","message":"$service sign-in expired. Link $service again in Settings › Accounts"}""")
 
     /** Waits for a renewal that's under way to finish and be saved (before an update closes ValFlix). */
     suspend fun await() { lock.withLock { } }
