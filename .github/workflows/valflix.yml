@@ -1,0 +1,107 @@
+name: ValFlix APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ValFlix/**'
+      - '.github/workflows/valflix.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# One build at a time, oldest first, so an older build can never overwrite a newer one's APK.
+concurrency:
+  group: valflix-apk
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # GitHub's own runners (free for public repositories; the Android SDK is included).
+    runs-on: ubuntu-latest
+    # The keys ValFlix is built with, for every Gradle step (build and tests): none are in the code.
+    env:
+      TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+      TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+      TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
+      SIMKL_CLIENT_ID: ${{ secrets.SIMKL_CLIENT_ID }}
+      PM_CLIENT_ID: ${{ secrets.PM_CLIENT_ID }}
+      OPENSUBTITLES_API_KEY: ${{ secrets.OPENSUBTITLES_API_KEY }}
+      PUNCHPLAY_CLIENT_ID: ${{ secrets.PUNCHPLAY_CLIENT_ID }}
+      MDBLIST_CLIENT_ID: ${{ secrets.MDBLIST_CLIENT_ID }}
+      LOG_UPLOAD_KEY: ${{ secrets.LOG_UPLOAD_KEY }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+    defaults:
+      run:
+        working-directory: ValFlix
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Signing key (from the KEYSTORE_BASE64 secret)
+        run: printf '%s' "$KEYSTORE_BASE64" | tr -d ' \n\r' | base64 -d > app/valflix.keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+
+      - name: Build APK
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Rename APK and record its version
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk ValFlix.apk
+          CODE=$(( ${{ github.run_number }} + 120 ))
+          NAME=$(grep '^name=' version.properties | cut -d= -f2)
+          CHANNEL=$(grep '^channel=' version.properties | cut -d= -f2)
+          [ "$CHANNEL" = "test" ] && NAME="$NAME-test$CODE"
+          printf '{"versionCode": %s, "versionName": "%s", "channel": "%s", "commit": "%s"}\n' "$CODE" "$NAME" "$CHANNEL" "${{ github.sha }}" > build.json
+          cat build.json
+
+      - name: Publish to the valflix-latest release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: valflix-latest
+          name: ValFlix (latest test build)
+          prerelease: true
+          target_commitish: ${{ github.sha }}
+          files: |
+            ValFlix/ValFlix.apk
+            ValFlix/build.json
+          body: Test build of ValFlix (run ${{ github.run_number }}). Releases to users are published from adamsbuilds/repo.
+
+      - name: Render screenshots
+        id: screens
+        continue-on-error: true
+        run: |
+          # Screenshots are drawn for beta and official builds only; the other tests run every time.
+          SCREENS="--tests '*ScreenshotTest*'"
+          grep -q '^channel=test' version.properties && SCREENS=""
+          eval gradle testDebugUnitTest --no-daemon $SCREENS --tests "'*NextUpTest*'" --tests "'*ProvidersTest*'" --tests "'*SubtitlesTest*'" --tests "'*MediaInfoTest*'" --tests "'*CastTest*'" --tests "'*RowsTest*'" --tests "'*ExtrasTest*'" --tests "'*NameSearchTest*'" || status=$?
+          mkdir -p app/build/screens
+          for f in app/build/test-results/testDebugUnitTest/*.xml; do
+            grep -o '<testsuite [^>]*>' "$f" | head -1
+            grep -A4 '<failure' "$f" | head -30
+          done > app/build/screens/test-results.txt 2>/dev/null || true
+          exit ${status:-0}
+
+      - name: Publish screenshots to the valflix-screens branch
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          [ -d app/build/screens ] || exit 0
+          cd app/build/screens
+          git init -q
+          git checkout -q -b valflix-screens
+          git add .
+          git -c user.name="valflix-ci" -c user.email="ci@users.noreply.github.com" commit -qm "Screens from build ${{ github.run_number }}"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" valflix-screens

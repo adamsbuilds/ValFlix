@@ -1,0 +1,580 @@
+package com.adamsbuilds.valflix.ui
+
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import coil.compose.AsyncImage
+import com.adamsbuilds.valflix.accounts.DeviceLinkable
+import com.adamsbuilds.valflix.accounts.KeyLinkable
+import com.adamsbuilds.valflix.debrid.DebridService
+import com.adamsbuilds.valflix.graph
+import com.adamsbuilds.valflix.player.PlayRequest
+import com.adamsbuilds.valflix.player.Playback
+import com.adamsbuilds.valflix.player.PlaybackEvents
+import com.adamsbuilds.valflix.player.PlaybackSession
+import com.adamsbuilds.valflix.player.ImdbLookup
+import com.adamsbuilds.valflix.player.scrapeQueryFor
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.runtime.DisposableEffect
+import com.adamsbuilds.valflix.scrape.ScrapeQuery
+import com.adamsbuilds.valflix.scrape.ScrapeResult
+import com.adamsbuilds.valflix.scrape.Source
+import com.adamsbuilds.valflix.tmdb.Details
+import com.adamsbuilds.valflix.tmdb.Episode
+import com.adamsbuilds.valflix.tmdb.MediaType
+import com.adamsbuilds.valflix.tmdb.Tmdb
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+
+@Composable
+fun SourcesScreen(details: Details, episode: Episode?, startOver: Boolean = false, resumePercent: Float? = null, autoStart: Boolean = false, choose: Boolean = false) {
+    val nav = LocalNav.current
+    val context = LocalContext.current
+    val graph = context.graph
+    val l = LocalLayout.current
+    val scope = rememberCoroutineScope()
+    val item = details.item
+    val engine = graph.sources
+    val statuses by engine.scrapers.status.collectAsState()
+
+    // No IMDb id from TMDb: it's looked for elsewhere first (TMDb again, Trakt, Simkl), then by name.
+    var query by remember(details, episode) {
+        mutableStateOf(if (details.imdbId != null || ImdbLookup.known(details) != null) scrapeQueryFor(details, episode) else null)
+    }
+    LaunchedEffect(details, episode) {
+        if (query == null) query = scrapeQueryFor(details, episode, ImdbLookup.find(graph, details))
+    }
+    val audioKinds = details.isAnime && graph.prefs.animeAudio.isNotBlank()
+    var result by remember { mutableStateOf<ScrapeResult?>(null) }
+    var resolving by remember { mutableStateOf<Source?>(null) }
+    var resolveJob by remember { mutableStateOf<Job?>(null) }
+    var askFor by remember { mutableStateOf<PlayRequest?>(null) }
+    var autoplayed by remember { mutableStateOf(false) }
+    // Rows that couldn't play, by Source.key (one torrent can be a row per debrid).
+    val failed = remember { mutableStateListOf<String>() }
+    // The list a source was picked from (All, or a debrid / scraper filter): if it fails, the next
+    // row of that list is tried, and the player's Change source offers that list.
+    var pickedFrom by remember { mutableStateOf<List<Source>?>(null) }
+    var reload by remember { mutableIntStateOf(0) }
+    var linkTarget by remember { mutableStateOf<DebridService?>(null) }
+    val firstFocus = remember { FocusRequester() }
+
+    val subtitle = episode?.let { "S${it.season} E${it.number}  ·  ${it.name}" } ?: item.year
+    val meta = listOf(item.type.path, item.id.toString(), item.title, item.backdropPath ?: "", item.posterPath ?: "").joinToString("|")
+
+    // Autoplay run: which source in the list is being tried, and the link handed to the player.
+    var autoIndex by remember { mutableIntStateOf(-1) }
+    var autoTotal by remember { mutableIntStateOf(0) }
+    var autoLaunchedUrl by remember { mutableStateOf<String?>(null) }
+    var autoLaunchedHash by remember { mutableStateOf<String?>(null) }
+    // The playing source was started for you (Autoplay / Remember source), not picked from the list.
+    var startedAutomatically by remember { mutableStateOf(false) }
+
+    // Remember source: which source was played last for this movie / episode.
+    val rememberKey = "lastsrc.${item.type.path}.${item.id}" + (episode?.let { ".${it.season}.${it.number}" } ?: "")
+    fun rememberPlayed(src: Source) = graph.prefs.set(rememberKey, src.key + "\n" + src.name)
+    fun remembered(list: List<Source>): Source? {
+        val saved = graph.prefs.str(rememberKey).split("\n")
+        if (saved.size < 2) return null
+        val (hash, name) = saved
+        // Saved as the row's key (hash, or hash@debrid when it was pinned): the same row if it's
+        // there, else the same torrent, else the same name.
+        return list.firstOrNull { hash.isNotBlank() && it.key.equals(hash, true) }
+            ?: list.firstOrNull { hash.isNotBlank() && it.hash.equals(hash.substringBefore('@'), true) }
+            ?: list.firstOrNull { it.name == name }
+    }
+
+    fun startPlayer(url: String, auto: Boolean = false, src: Source? = null) {
+        // What the player's Sources button offers: everything here that plays right away.
+        PlaybackSession.sources = (pickedFrom ?: result?.sources).orEmpty().filter { (it.isDirect || it.cachedOn.isNotEmpty()) && it.key !in failed }
+        PlaybackSession.query = query
+        PlaybackSession.debridNames = result?.debridNames.orEmpty()
+        PlaybackSession.playingHash = src?.key
+        PlaybackSession.rememberKey = rememberKey
+        PlaybackSession.closedByBack = false
+        val req = PlayRequest(
+            url, item.title, subtitle, item.type, item.id, episode?.season, episode?.number, meta,
+            autoplay = auto, startOver = startOver, resumePercent = resumePercent,
+        )
+        PlaybackSession.pending = null
+        PlaybackSession.start(graph, details, episode)
+        when (graph.prefs.playerMode) {
+            1 -> Playback.external(context, req)
+            2 -> if (auto) Playback.builtIn(context, req) else askFor = req
+            else -> Playback.builtIn(context, req)
+        }
+    }
+
+    /**
+     * Autoplay: tries sources in order without any error pop-ups, skipping ones that won't
+     * resolve, until one is handed to the player. If the player then can't start it, the
+     * player comes straight back and the run carries on from the next source.
+     */
+    fun runAutoplay(from: Int) {
+        val q = query ?: return
+        val candidates = result?.sources?.filter { (it.isDirect || it.cachedOn.isNotEmpty()) && it.key !in failed }.orEmpty()
+        pickedFrom = null
+        resolveJob?.cancel()
+        resolveJob = scope.launch {
+            autoTotal = candidates.size
+            for (i in from until candidates.size) {
+                val src = candidates[i]
+                autoIndex = i
+                resolving = src
+                val r = engine.resolve(src, q)
+                if (r == null) { failed += src.key; continue }
+                resolving = null
+                autoLaunchedUrl = r.first
+                autoLaunchedHash = src.key
+                rememberPlayed(src)
+                PlaybackEvents.lastFailedUrl = null
+                startedAutomatically = true
+                startPlayer(r.first, auto = true, src = src)
+                return@launch
+            }
+            resolving = null
+            autoIndex = -1
+            Toast.makeText(context, "None of the sources would play. Pick one from the list to see what's wrong.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    // Back from the player: if it couldn't start the autoplayed link, try the next source.
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event != Lifecycle.Event.ON_RESUME) return@LifecycleEventObserver
+            // The player asked for another episode (Next episode / Episodes): play that one.
+            PlaybackSession.pending?.let { ep ->
+                PlaybackSession.pending = null
+                autoLaunchedUrl = null
+                if (item.type == MediaType.TV) {
+                    nav.replace(Screen.Sources(details, ep, autoStart = true))
+                    return@LifecycleEventObserver
+                }
+            }
+            // Autoplay (or Remember source) picked the source and you pressed Back in the player: you
+            // never chose from this list, so Back goes on past it, to the page you came from.
+            // Failures still come back here; so does Back after you picked a source yourself.
+            if (PlaybackSession.closedByBack) {
+                PlaybackSession.closedByBack = false
+                if (startedAutomatically) {
+                    resolveJob?.cancel()
+                    autoLaunchedUrl = null
+                    nav.back()
+                    return@LifecycleEventObserver
+                }
+            }
+            val launched = autoLaunchedUrl ?: return@LifecycleEventObserver
+            autoLaunchedUrl = null
+            if (PlaybackEvents.lastFailedUrl == launched && PlaybackEvents.lastStartedUrl != launched) {
+                autoLaunchedHash?.let { failed += it }
+                runAutoplay(0)
+            } else {
+                autoIndex = -1
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    /**
+     * Plays the row you picked. If its debrid can't serve it after all, the row is dropped and the
+     * next one of the same list is tried (a debrid filter's list stays on that debrid).
+     */
+    fun play(source: Source, automatic: Boolean = false, list: List<Source>? = null) {
+        val q = query ?: return
+        startedAutomatically = automatic
+        resolveJob?.cancel()
+        autoIndex = -1
+        autoLaunchedUrl = null
+        pickedFrom = list
+        resolveJob = scope.launch {
+            var src = source
+            while (true) {
+                resolving = src
+                val r = engine.resolve(src, q, allowUncached = result?.hidden?.any { it.hash == src.hash } == true)
+                resolving = null
+                if (r != null) {
+                    rememberPlayed(src)
+                    startPlayer(r.first, src = src)
+                    return@launch
+                }
+                // The debrid said cached but couldn't serve it: drop it so it isn't picked again.
+                failed += src.key
+                val who = (src.pinned?.let { setOf(it) } ?: src.cachedOn).mapNotNull { result?.debridNames?.get(it) }.joinToString(" / ").ifBlank { "Your debrid" }
+                val from = list.orEmpty()
+                val next = from.drop(from.indexOfFirst { it.key == src.key } + 1)
+                    .firstOrNull { it.key !in failed && (it.isDirect || it.cachedOn.isNotEmpty()) }
+                if (list == null || next == null) {
+                    Toast.makeText(context, "$who couldn't play that one after all, so it's been removed. Try the next source.", Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+                Toast.makeText(context, "$who couldn't play that one, so the next one is being tried.", Toast.LENGTH_SHORT).show()
+                src = next
+            }
+        }
+    }
+
+    LaunchedEffect(query, reload) {
+        val query = query ?: return@LaunchedEffect
+        result = null
+        // Sources for the next episode may already have been looked up while the last one played.
+        val pre = PlaybackSession.takePrefetched(query)
+        val r = pre?.let { runCatching { it.await() }.getOrNull() } ?: engine.find(query)
+        result = r
+        // Remember source: the one played last time goes straight to the player when it's found again.
+        if (graph.prefs.rememberSource && !choose && !autoplayed) {
+            val again = remembered(r.sources) ?: remembered(r.hidden)
+            if (again != null) {
+                autoplayed = true
+                play(again, automatic = true)
+                return@LaunchedEffect
+            }
+        }
+        // "Choose source" always shows the list, even with Autoplay on.
+        if (((graph.prefs.autoplay && !choose) || autoStart) && !autoplayed && r.sources.any { it.isDirect || it.cachedOn.isNotEmpty() }) {
+            autoplayed = true
+            runAutoplay(0)
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        BackdropLayer(Tmdb.img(item.backdropPath, "w1280"), dim = 0.55f)
+        val left: @Composable () -> Unit = {
+            Column(Modifier.width(if (l.isPhone) l.screenW - l.edge * 2 else l.screenW * 0.26f)) {
+                if (!l.isPhone) {
+                    AsyncImage(
+                        Tmdb.img(episode?.stillPath ?: item.backdropPath, "w780"), null, contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(16.dp)),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
+                Text(item.title, color = VF.Text, fontSize = l.pageTitle * 0.8f, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, color = VF.TextDim, fontSize = l.meta, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(18.dp))
+                ScrapeStatusList(statuses.map { Triple(it.provider, it.count, it.done) }, result, failed)
+            }
+        }
+
+        Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = l.edge, vertical = l.safeV)) {
+            if (l.isPhone) {
+                left()
+                Spacer(Modifier.height(16.dp))
+                SourceList(result, failed, query?.imdbId?.isBlank() == true, firstFocus, { s, list -> play(s, list = list) }, { linkTarget = it }, Modifier.fillMaxWidth().weight(1f), audioKinds)
+            } else {
+                Row(Modifier.fillMaxSize()) {
+                    left()
+                    Spacer(Modifier.width(28.dp))
+                    SourceList(result, failed, query?.imdbId?.isBlank() == true, firstFocus, { s, list -> play(s, list = list) }, { linkTarget = it }, Modifier.weight(1f).fillMaxHeight(), audioKinds)
+                }
+            }
+        }
+
+        resolving?.let { src ->
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.7f)), contentAlignment = Alignment.Center) {
+                GlassPanel(Modifier.padding(24.dp)) {
+                    Column(Modifier.padding(36.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Loading(label = when {
+                            autoIndex >= 0 -> "Autoplay: trying source ${autoIndex + 1} of $autoTotal…"
+                            src.isDirect -> "Opening ${src.provider}…"
+                            else -> "Getting the link from " + (src.cachedOn.mapNotNull { result?.debridNames?.get(it) }.firstOrNull() ?: "your debrid") + "…"
+                        })
+                        Spacer(Modifier.height(10.dp))
+                        Text(src.name, color = VF.TextFaint, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(420.dp))
+                    }
+                }
+            }
+        }
+
+        linkTarget?.let { d ->
+            if (d is DeviceLinkable && d.codeLinking) {
+                LinkDialog(d.name, start = { d.startDeviceLink() }, missingSetupHint = null,
+                    onLinked = { reload++ }, onDismiss = { linkTarget = null })
+            } else if (d is KeyLinkable) {
+                InputDialog(
+                    title = "Link ${d.name}",
+                    help = "Paste your ${d.name} API key. You'll find it at ${d.keyUrl.removePrefix("https://")}",
+                    onDismiss = { linkTarget = null },
+                    onSubmit = { key -> if (key.isBlank()) "Enter a key first." else d.linkWithKey(key).also { if (it == null) reload++ } },
+                )
+            }
+        }
+
+        askFor?.let { req ->
+            Dialog(onDismissRequest = { askFor = null }) {
+                val fr = remember { FocusRequester() }
+                GlassPanel(Modifier.background(Color(0xFF1C1C22), RoundedCornerShape(20.dp))) {
+                    Column(Modifier.padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Play with", color = VF.Text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(20.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            PillButton("ValFlix Player", onClick = { askFor = null; Playback.builtIn(context, req) }, focusRequester = fr, primary = true)
+                            PillButton("Another app", onClick = { askFor = null; Playback.external(context, req) })
+                        }
+                        RequestFocusOnce(fr)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScrapeStatusList(statuses: List<Triple<String, Int, Boolean>>, result: ScrapeResult?, failed: List<String>) {
+    val l = LocalLayout.current
+    val shown = result?.sources?.filter { it.key !in failed }.orEmpty()
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        statuses.forEach { (name, count, done) ->
+            // "found · shown": duplicates, uncached and over-size results don't make the list.
+            val shownHere = if (result == null) null else shown.count { name in it.providers }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (done) Text(if (count > 0) "●" else "○", color = if (count > 0) VF.Cached else VF.TextFaint, fontSize = l.small, modifier = Modifier.width(20.dp))
+                else CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(12.dp))
+                if (!done) Spacer(Modifier.width(8.dp))
+                Text(name, color = VF.TextDim, fontSize = l.small, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    when {
+                        !done -> ""
+                        shownHere == null || count == 0 -> "$count"
+                        else -> "$count · $shownHere shown"
+                    },
+                    color = VF.TextFaint, fontSize = l.small,
+                )
+            }
+        }
+        if (result != null) {
+            Spacer(Modifier.height(6.dp))
+            val debrids = if (result.linkedDebrids.isEmpty()) "No debrid linked" else "Checked on " + result.linkedDebrids.joinToString(", ")
+            Text("${result.totalFound} found · ${result.sources.size} shown\n$debrids", color = VF.TextFaint, fontSize = l.small, lineHeight = l.small * 1.4f)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SourceList(
+    result: ScrapeResult?,
+    failed: List<String>,
+    noImdb: Boolean,
+    firstFocus: FocusRequester,
+    /** The row picked, and the list it was picked from (what's on screen with the current filter). */
+    onPlay: (Source, List<Source>) -> Unit,
+    onLink: (DebridService) -> Unit,
+    modifier: Modifier,
+    /** Anime with a dub/sub preference set: label DUB / DUAL releases. */
+    showAudioKind: Boolean = false,
+) {
+    val l = LocalLayout.current
+    val graph = LocalContext.current.graph
+    val shown = result?.sources?.filter { it.key !in failed }.orEmpty()
+    val hidden = result?.hidden?.filter { it.key !in failed }.orEmpty()
+    // "all", "hidden", "p:<scraper>" or "d:<debrid id>".
+    var filter by remember { mutableStateOf("all") }
+    val pool = if (filter == "hidden") hidden else shown
+    val visible = when {
+        filter.startsWith("p:") -> shown.filter { filter.removePrefix("p:") in it.providers }
+        // A debrid's tab: every row shows and plays through that debrid only.
+        filter.startsWith("d:") -> filter.removePrefix("d:").let { id ->
+            shown.filter { id in it.cachedOn }.map { if (it.pinned == id) it else it.copy(cachedOn = setOf(id), pinned = id) }
+        }
+        else -> pool
+    }
+    val chips = buildList {
+        add(Triple("all", "All", shown.size))
+        result?.let { r ->
+            shown.flatMap { it.cachedOn }.distinct().sorted().forEach { id ->
+                add(Triple("d:$id", r.debridNames[id] ?: id.uppercase(), shown.count { id in it.cachedOn }))
+            }
+        }
+        shown.flatMap { it.providers }.distinct().forEach { p -> add(Triple("p:$p", p, shown.count { p in it.providers })) }
+        if (hidden.isNotEmpty()) add(Triple("hidden", "Hidden by settings", hidden.size))
+    }
+    Box(modifier) {
+        when {
+            result == null -> Loading(Modifier.align(Alignment.Center), "Searching for sources…")
+            noImdb && shown.isEmpty() && hidden.isEmpty() -> Text(
+                "This title has no IMDb ID yet, so it was searched by name, and nothing was found.",
+                color = VF.TextDim, fontSize = l.body,
+            )
+            shown.isEmpty() && hidden.isEmpty() && result.noDebrid -> Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                val fr = remember { FocusRequester() }
+                Text("Link a debrid service", color = VF.Text, fontSize = l.pageTitle, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "${result.totalFound} sources were found, but torrents only play through a debrid service. Link one and they'll show up here.",
+                    color = VF.TextDim, fontSize = l.body, textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = 460.dp),
+                )
+                Spacer(Modifier.height(18.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    graph.debrids.forEachIndexed { i, d ->
+                        PillButton(d.name, onClick = { onLink(d) }, focusRequester = if (i == 0) fr else null, primary = i == 0)
+                    }
+                }
+                RequestFocusOnce(fr)
+            }
+            shown.isEmpty() && hidden.isEmpty() -> Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("No sources", color = VF.Text, fontSize = l.pageTitle, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    when {
+                        result.totalFound == 0 -> "None of the scrapers returned anything for this title."
+                        result.hiddenBySize > 0 -> "${result.totalFound} were found; ${result.hiddenBySize} are over your size limit (Settings › Sources & Playback)."
+                        else -> "${result.totalFound} were found, but none are cached on " + result.linkedDebrids.joinToString(", ") + " or they're hidden by your filters."
+                    },
+                    color = VF.TextDim, fontSize = l.body, textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = 480.dp),
+                )
+            }
+            else -> Column {
+                // Filter: everything, one debrid, one scraper, or what your settings hid.
+                androidx.compose.foundation.lazy.LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                ) {
+                    items(chips.size, key = { chips[it].first }) { i ->
+                        val (id, label, count) = chips[i]
+                        FilterChip("$label  $count", selected = filter == id) { filter = id }
+                    }
+                }
+                if (filter == "hidden") Text(
+                    "Uncached, over your size limit, a quality you turned off, 3D or a trailer. Uncached ones are sent to your debrid to download first.",
+                    color = VF.TextFaint, fontSize = l.small, modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+                )
+                if (visible.isEmpty()) {
+                    Text(
+                        if (shown.isEmpty()) "Nothing passed your settings. Open \"Hidden by settings\" to see what was found." else "Nothing here.",
+                        color = VF.TextDim, fontSize = l.body, modifier = Modifier.padding(12.dp),
+                    )
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 8.dp, horizontal = 8.dp)) {
+                        itemsIndexed(visible, key = { _, s -> s.key }) { i, s ->
+                            SourceRow(s, result.debridNames, if (i == 0) firstFocus else null, showAudioKind) { onPlay(s, visible) }
+                        }
+                    }
+                }
+                RequestFocusOnce(firstFocus, result to failed.size)
+            }
+        }
+    }
+}
+
+/** Colour per debrid so you can tell at a glance where a source plays from. */
+private fun debridColor(id: String): Color = when (id) {
+    "rd" -> Color(0xFFFF9F43)
+    "pm" -> Color(0xFFFF6B6B)
+    "ad" -> Color(0xFFFECA57)
+    "tb" -> Color(0xFFA29BFE)
+    "oc" -> Color(0xFF54A0FF)
+    else -> VF.Cached
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SourceRow(s: Source, debridNames: Map<String, String>, focusRequester: FocusRequester?, showAudioKind: Boolean = false, onClick: () -> Unit) {
+    val l = LocalLayout.current
+    Focusable(onClick = onClick, focusRequester = focusRequester, scale = 1.02f, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) { focused ->
+        Row(
+            Modifier.fillMaxWidth().background(if (focused) Color.White.copy(alpha = 0.22f) else VF.Glass).padding(horizontal = 14.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // Left column: quality on top, where it plays from underneath.
+            Column(Modifier.width(l.rowTitle.value.dp * 7f)) {
+                Text(s.quality, color = if (s.quality == "4K") VF.Accent else VF.Text, fontSize = l.rowTitle, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                if (s.isDirect) {
+                    Badge("Ready to play", VF.Cached, Color.Black)
+                } else if (s.cachedOn.isEmpty()) {
+                    Badge("UNCACHED", VF.GlassStrong)
+                    // Group sources off: which debrid this uncached row would download on.
+                    s.pinned?.let { Spacer(Modifier.height(3.dp)); Badge(debridNames[it] ?: it.uppercase(), debridColor(it), Color.Black) }
+                } else {
+                    s.cachedOn.sorted().forEach { id ->
+                        Badge(debridNames[id] ?: id.uppercase(), debridColor(id), Color.Black)
+                        Spacer(Modifier.height(3.dp))
+                    }
+                }
+            }
+            Column(Modifier.weight(1f)) {
+                Text(s.name, color = VF.Text, fontSize = l.cardTitle, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = l.cardTitle * 1.3f)
+                Spacer(Modifier.height(5.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (showAudioKind) com.adamsbuilds.valflix.scrape.AnimeAudio.kind(s.name)?.let { Badge(it, VF.Accent, Color.Black) }
+                    com.adamsbuilds.valflix.player.Codecs.unsupportedReason(s.name)?.let { Badge("$it · NOT SUPPORTED HERE", VF.Warn, Color.Black) }
+                    if (s.pack == "season") Badge("SEASON PACK")
+                    if (s.pack == "show") Badge("SHOW PACK")
+                    s.tags.take(6).forEach { Badge(it) }
+                }
+            }
+            Spacer(Modifier.width(16.dp))
+            Column(horizontalAlignment = Alignment.End) {
+                if (s.sizeGb > 0) Text("%.2f GB".format(s.sizeGb), color = VF.Text, fontSize = l.meta, fontWeight = FontWeight.SemiBold)
+                Text(
+                    s.providers.take(2).joinToString(" · ").uppercase() + if (s.providers.size > 2) " +${s.providers.size - 2}" else "",
+                    color = VF.TextFaint, fontSize = l.small, fontWeight = FontWeight.Bold, maxLines = 1,
+                )
+                if (s.seeders > 0) Text("${s.seeders} seeds", color = VF.TextFaint, fontSize = l.small)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val l = LocalLayout.current
+    Focusable(onClick = onClick, shape = RoundedCornerShape(50), scale = 1.05f, ring = false) { focused ->
+        Text(
+            label,
+            color = when { focused -> Color.Black; selected -> Color.White; else -> VF.TextDim },
+            fontSize = l.small, fontWeight = FontWeight.SemiBold, maxLines = 1,
+            modifier = Modifier
+                .background(when { focused -> Color.White; selected -> VF.GlassStrong; else -> VF.Glass })
+                .padding(horizontal = 14.dp, vertical = 7.dp),
+        )
+    }
+}

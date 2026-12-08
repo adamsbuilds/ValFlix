@@ -1,0 +1,218 @@
+package com.adamsbuilds.valflix.scrape
+
+import com.adamsbuilds.valflix.player.Codecs
+import com.adamsbuilds.valflix.core.AppLog
+
+import com.adamsbuilds.valflix.core.Prefs
+import com.adamsbuilds.valflix.debrid.DebridService
+import com.adamsbuilds.valflix.debrid.TorBox
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
+
+data class ScrapeResult(
+    val sources: List<Source>,
+    /** Everything found before filters, so the screen can say "120 found, 30 shown". */
+    val totalFound: Int,
+    val linkedDebrids: List<String>,
+    /** debrid id -> display name, for the provider label on each source */
+    val debridNames: Map<String, String> = emptyMap(),
+    /** No debrid linked, so only ready-to-play add-on links could be shown. */
+    val noDebrid: Boolean = false,
+    /** Sources hidden by the size limits in Settings › Sources & Playback. */
+    val hiddenBySize: Int = 0,
+    /** Playable sources your settings hid (uncached, over the size limit, quality turned off). */
+    val hidden: List<Source> = emptyList(),
+)
+
+/** Scrape -> debrid cache check -> filter -> sort, the same order Red Light's sources.py uses. */
+class SourceEngine(
+    private val prefs: Prefs,
+    val scrapers: Scrapers,
+    private val debrids: List<DebridService>,
+    private val torbox: TorBox,
+) {
+    init { scrapers.nzbPlayable = { torbox.linked } }
+
+    fun linkedDebrids(): List<DebridService> = debrids.filter { it.linked }
+
+    /**
+     * Everything you can play from (id to name): linked debrids, Easynews, and Usenet through TorBox,
+     * in your priority order (Settings › Sources › Service priority), new ones at the end.
+     */
+    fun services(): List<Pair<String, String>> {
+        val all = linkedDebrids().map { it.id to it.name } +
+            listOfNotNull(
+                if (scrapers.easynews.active) "easynews" to "Easynews" else null,
+                if (torbox.linked && scrapers.usenet.enabled) "usenet" to "Usenet (TorBox)" else null,
+            )
+        val order = prefs.servicePriority
+        if (order.isEmpty()) return all
+        return all.sortedBy { (id, _) -> order.indexOf(id).let { if (it < 0) Int.MAX_VALUE else it } }
+    }
+
+    /** Position in your priority list (lower first); everything ranks the same until you set one. */
+    private fun priorityOf(id: String, order: List<String>): Int = order.indexOf(id).let { if (it < 0) 900 else it }
+
+    /**
+     * Group sources off: a torrent becomes one row per debrid, each playing through that debrid only
+     * (an uncached one, one row per linked debrid, so you choose which one downloads it).
+     */
+    private fun split(list: List<Source>, linked: List<DebridService>): List<Source> {
+        if (prefs.groupSources) return list
+        return list.flatMap { s ->
+            when {
+                s.isDirect || s.kind != SourceKind.TORRENT || s.pinned != null -> listOf(s)
+                s.cachedOn.isNotEmpty() -> s.cachedOn.map { id -> s.copy(cachedOn = setOf(id), pinned = id) }
+                else -> linked.map { d -> s.copy(pinned = d.id) }.ifEmpty { listOf(s) }
+            }
+        }
+    }
+
+    private fun serviceRank(s: Source, order: List<String>): Int = when {
+        s.pinned != null -> priorityOf(s.pinned, order)
+        s.kind == SourceKind.EASYNEWS -> priorityOf("easynews", order)
+        s.kind == SourceKind.NZB -> priorityOf("usenet", order)
+        // Add-on links that play as they are.
+        s.directUrl != null -> 950
+        else -> s.cachedOn.minOfOrNull { priorityOf(it, order) } ?: 990
+    }
+
+    suspend fun find(q: ScrapeQuery): ScrapeResult = coroutineScope {
+        AppLog.i("search", "${q.title} (${q.year}) ${q.imdbId}" + (if (q.isMovie) "" else " S${q.season}E${q.episode}") + (if (q.isAnime) " [anime]" else ""))
+        val found = scrapers.scrape(q)
+        val linked = linkedDebrids()
+        val hashes = found.filter { !it.isDirect && it.kind == SourceKind.TORRENT }.map { it.hash }
+        val nzbs = found.filter { it.kind == SourceKind.NZB }.map { it.hash }
+        val nzbCached = async {
+            if (nzbs.isEmpty() || !torbox.linked) emptySet()
+            else withTimeoutOrNull(20_000L) { runCatching { torbox.usenetCached(nzbs) }.getOrNull() } ?: emptySet()
+        }
+        val cacheMaps: Map<String, Set<String>> = if (hashes.isEmpty()) emptyMap() else linked.map { d ->
+            async { d.id to (withTimeoutOrNull(20_000L) { runCatching { d.checkCached(hashes, q) }.getOrNull() } ?: emptySet()) }
+        }.associate { it.await() }
+        val usenetReady = nzbCached.await()
+
+        val withCache = found.map { s ->
+            val on = if (s.kind == SourceKind.NZB) (if (s.hash in usenetReady) setOf(torbox.id) else emptySet())
+            else cacheMaps.filterValues { s.hash in it }.keys
+            if (on.isEmpty()) s else s.copy(cachedOn = on)
+        }
+
+        // Torrents only play through a linked debrid, so without one only add-on links are usable.
+        val playable = withCache.filter { s ->
+            when {
+                s.isDirect -> true
+                // Usenet plays through TorBox only.
+                s.kind == SourceKind.NZB -> torbox.linked && (!prefs.hideUncached || s.cachedOn.isNotEmpty())
+                linked.isEmpty() -> false
+                prefs.hideUncached -> s.cachedOn.isNotEmpty()
+                else -> true
+            }
+        }
+        val limit = prefs.sizeLimitGb(q.isMovie)
+        val withinSize = playable.filter { s -> limit <= 0.0 || s.sizeGb <= 0.0 || s.sizeGb <= limit }
+        // Trailers and 3D releases (unless switched on) go under "Hidden by settings" with the rest.
+        val titles = listOf(q.title) + q.aliases
+        val extras = withinSize.mapNotNull { s ->
+            val why = when {
+                !prefs.show3d && "3D" in s.tags -> "3D"
+                !prefs.showTrailers -> Extras.trailerReason(s.name, titles, s.sizeGb, q.isMovie)?.let { "trailer ($it)" }
+                else -> null
+            } ?: return@mapNotNull null
+            s.hash to why
+        }.toMap()
+        if (extras.isNotEmpty()) AppLog.i("search", "hidden as extras: " + extras.entries.take(8).joinToString(" · ") { (h, why) ->
+            "${withinSize.first { it.hash == h }.name.take(60)} [$why]"
+        } + if (extras.size > 8) " +${extras.size - 8} more" else "")
+        val filtered = withinSize.filter { prefs.qualityEnabled(it.quality) && it.hash !in extras }
+        val shownHashes = filtered.map { it.hash }.toSet()
+        val couldPlay = withCache.filter { s ->
+            s.hash !in shownHashes && when {
+                s.isDirect -> true
+                s.kind == SourceKind.NZB -> torbox.linked
+                else -> linked.isNotEmpty()
+            }
+        }
+        AppLog.i(
+            "search", "found ${found.size}, cached ${withCache.count { it.cachedOn.isNotEmpty() }}, shown ${filtered.size}, hidden ${couldPlay.size} · " +
+                cacheMaps.entries.joinToString { "${it.key} ${it.value.size}" },
+        )
+        ScrapeResult(
+            hidden = sort(split(couldPlay, linked), q.isAnime),
+            sources = sort(split(filtered, linked), q.isAnime),
+            totalFound = found.size,
+            linkedDebrids = linked.map { it.short },
+            debridNames = debrids.associate { it.id to it.name },
+            noDebrid = linked.isEmpty(),
+            hiddenBySize = playable.size - withinSize.size,
+        )
+    }
+
+    fun sort(list: List<Source>, anime: Boolean = false): List<Source> {
+        val playableFirst = compareByDescending<Source> { it.isDirect || it.cachedOn.isNotEmpty() }
+        // Anime with a dub/sub preference: those releases move up (nothing is hidden).
+        val preference = if (anime) prefs.animeAudio else ""
+        // Video this device can't decode smoothly (AV1 beyond its decoders, 10-bit H.264 on most TVs)
+        // goes below everything else that plays.
+        val playable = playableFirst.thenBy { if (Codecs.unsupportedReason(it.name) != null) 1 else 0 }
+        val cachedFirst = if (preference.isBlank()) playable else playable.thenBy { AnimeAudio.rank(it.name, preference) }
+        // Service priority (only once you've set one): ranks sources of the same quality.
+        val order = prefs.servicePriority
+        val rank = compareBy<Source> { serviceRank(it, order) }
+        val byMode = if (order.isEmpty()) when (prefs.sortMode) {
+            1 -> cachedFirst.thenByDescending { it.sizeGb }
+            2 -> cachedFirst.thenByDescending { it.seeders }
+            else -> cachedFirst.thenBy { it.qualityRank }.thenByDescending { it.sizeGb }
+        } else when (prefs.sortMode) {
+            1 -> cachedFirst.thenByDescending { it.sizeGb }.then(rank)
+            2 -> cachedFirst.thenByDescending { it.seeders }.then(rank)
+            else -> cachedFirst.thenBy { it.qualityRank }.then(rank).thenByDescending { it.sizeGb }
+        }
+        return list.sortedWith(byMode)
+    }
+
+    /**
+     * Gets a playable link. Pre-resolved add-on links play as they are; torrents only go to the
+     * linked debrids that said they're cached (others too only when uncached sources are shown,
+     * since sending an uncached torrent starts a download in that account).
+     */
+    /** [allowUncached]: you picked it from "Hidden", so uncached torrents may be sent to the debrid. */
+    /**
+     * [avoid]: a service whose server couldn't be reached just now. It's tried last, after any other
+     * linked service the file is cached on.
+     */
+    suspend fun resolve(source: Source, q: ScrapeQuery, allowUncached: Boolean = false, avoid: String? = null): Pair<String, String>? {
+        AppLog.i("resolve", "${source.provider} · ${source.kind} · ${source.name.take(120)} · cached on ${source.cachedOn}" +
+            (source.pinned?.let { " · pinned to $it" } ?: "") + (avoid?.let { " · $it last" } ?: ""))
+        val r = runCatching { resolveInner(source, q, allowUncached, avoid) }.onFailure { AppLog.e("resolve", "error", it) }.getOrNull()
+        if (r == null) AppLog.w("resolve", "no link") else AppLog.i("resolve", "ok via ${r.second} → ${runCatching { java.net.URI(r.first).host }.getOrNull()}")
+        if (r != null) lastVia = r.second
+        return r
+    }
+
+    /** The service the last link came from (the player starts with the link made just before it). */
+    @Volatile var lastVia: String? = null
+
+    private suspend fun resolveInner(source: Source, q: ScrapeQuery, allowUncached: Boolean, avoid: String?): Pair<String, String>? {
+        source.directUrl?.let { return it to source.provider }
+        when (source.kind) {
+            SourceKind.EASYNEWS -> return source.link?.let { scrapers.easynews.resolve(it) }?.let { it to "Easynews" }
+            SourceKind.NZB -> return source.link?.let { runCatching { torbox.resolveNzb(it, source.name, q) }.getOrNull() }?.let { it to torbox.name }
+            SourceKind.TORRENT -> {}
+        }
+        // Cached on more than one: your priority order decides which plays it.
+        val order = prefs.servicePriority
+        // A pinned row (a debrid filter, or Group sources off) plays through that debrid and no other.
+        val linked = linkedDebrids().let { l -> if (order.isEmpty()) l else l.sortedBy { priorityOf(it.id, order) } }
+            .let { l -> source.pinned?.let { p -> l.filter { it.id == p } } ?: l }
+        val cached = linked.filter { it.id in source.cachedOn }
+        val all = if (prefs.hideUncached && !allowUncached) cached else cached + linked.filter { it.id !in source.cachedOn }
+        val ordered = if (avoid == null) all else all.filter { it.name != avoid } + all.filter { it.name == avoid }
+        for (d in ordered) {
+            val url = runCatching { d.resolve(source, q) }.getOrNull()
+            if (!url.isNullOrBlank()) return url to d.name
+        }
+        return null
+    }
+}

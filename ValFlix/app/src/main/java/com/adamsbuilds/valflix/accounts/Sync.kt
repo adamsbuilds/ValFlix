@@ -1,0 +1,114 @@
+package com.adamsbuilds.valflix.accounts
+
+import com.adamsbuilds.valflix.tmdb.MediaType
+
+/**
+ * A service that keeps watch history: ValFlix itself (this device), Trakt, Simkl, MDBList or PunchPlay.
+ * Each one fills in what it supports; the rest keep their do-nothing defaults. One of them is the
+ * watch provider (Settings › Accounts), which drives what's shown (check marks, resume points, Next Up,
+ * personal rows); see [WatchProviders].
+ */
+interface WatchTracker {
+    val id: String
+    val name: String
+    val linked: Boolean
+
+    /** Movie, one episode, a whole season (no episode), or a whole show (no season). */
+    suspend fun markWatched(type: MediaType, tmdbId: Int, season: Int? = null, episode: Int? = null): Boolean
+    suspend fun markUnwatched(type: MediaType, tmdbId: Int, season: Int? = null, episode: Int? = null): Boolean
+    suspend fun clearPlayback(type: MediaType, tmdbId: Int, season: Int? = null, episode: Int? = null)
+
+    /** Sent once when playback stops: [WatchEvent.progressPct] of 100 (or past the credits) means watched. True when it was taken. */
+    suspend fun scrobble(event: WatchEvent): Boolean = true
+
+    // ---- What's watched, for check marks and progress bars (null = couldn't tell) ----
+
+    /** TMDb ids of every watched movie. */
+    suspend fun watchedMovieIds(): Set<Int>? = null
+    /** Resume points: "m:<tmdb>" or "e:<showTmdb>:<s>:<e>" -> percent watched. */
+    suspend fun playbackProgress(): Map<String, Float>? = null
+    /** Watched episodes of one show as "season:episode". */
+    suspend fun showWatchedEpisodes(tmdbId: Int, imdbId: String?): Set<String>? = null
+
+    /**
+     * Every show with watched episodes, in one go: show TMDb id -> its watched "season:episode"
+     * (specials left out). Null when the service can't list them all at once.
+     */
+    suspend fun watchedShows(): Map<Int, Set<String>>? = null
+    /** Whether [watchedShows] is filled in (so a missing answer means it failed, worth trying again). */
+    val listsWatchedShows: Boolean get() = false
+
+    // ---- Watchlist ----
+
+    val hasWatchlist: Boolean get() = false
+    suspend fun inWatchlist(type: MediaType, tmdbId: Int): Boolean? = null
+    suspend fun addToWatchlist(type: MediaType, tmdbId: Int): Boolean = false
+    suspend fun removeFromWatchlist(type: MediaType, tmdbId: Int): Boolean = false
+
+    // ---- Personal rows ----
+
+    /** One of the personal rows (Continue Watching, Next Episode, watchlists…), or null when it has nothing for it. */
+    suspend fun row(kind: RowKind): List<RowEntry>? = null
+    /** The whole of a personal row, for scrolling past what [row] gave (by default the same). */
+    suspend fun rowAll(kind: RowKind): List<RowEntry>? = row(kind)
+    /**
+     * A stamp that changes whenever anything watched or paused changes on the service, so ValFlix can
+     * skip reloading watched lists when nothing has (null: unknown, always reload).
+     */
+    suspend fun activityStamp(): String? = null
+    /** The personal rows this service can fill (offered as its own rows in Appearance › Rows). */
+    val rowKinds: Set<RowKind> get() = emptySet()
+}
+
+/** What a list change came back with. [error] is the service's reason when it refused. */
+data class ListResult(val ok: Boolean, val error: String? = null)
+
+/**
+ * A service with lists of titles (Trakt, MDBList, PunchPlay). Menus ask every linked one, so
+ * "Add to list…" shows each service's lists under its name.
+ */
+interface ListService {
+    /** Same id as the service's account ("trakt", "mdblist"…); also [TraktList.service]. */
+    val id: String
+    val name: String
+    val linked: Boolean
+    /** Lists can be liked (Trakt). */
+    val canLike: Boolean
+    /** New lists can be made from ValFlix. */
+    val canCreate: Boolean get() = false
+    suspend fun myLists(): List<TraktList>
+    suspend fun listItems(user: String, listId: String): List<Ref>
+    suspend fun addToList(list: TraktList, type: MediaType, tmdbId: Int): ListResult
+    suspend fun removeFromList(list: TraktList, type: MediaType, tmdbId: Int): ListResult
+    /** Makes a new (private) list; the result carries the list when it worked. */
+    suspend fun createList(name: String): Pair<ListResult, TraktList?> = ListResult(false, "Not supported") to null
+    suspend fun likedLists(): List<TraktList> = emptyList()
+    suspend fun like(list: TraktList): ListResult = ListResult(false, "Not supported")
+    suspend fun unlike(list: TraktList): ListResult = ListResult(false, "Not supported")
+    /** Public lists matching [query] (empty when the service has no list search). */
+    suspend fun searchLists(query: String): List<TraktList> = emptyList()
+}
+
+/** The id [WatchlistAsList] gives a service's watchlist, so "Add to list…" can show it beside the real lists. */
+const val WATCHLIST_ID = "__watchlist__"
+
+/** A service's watchlist dressed as a list, for "Add to list…". */
+class WatchlistAsList(private val tracker: WatchTracker) : ListService {
+    override val id get() = tracker.id
+    override val name get() = tracker.name
+    override val linked get() = tracker.linked
+    override val canLike = false
+    private val list get() = TraktList("Watchlist", "", "", WATCHLIST_ID, 0, 0, "", service = tracker.id)
+
+    override suspend fun myLists(): List<TraktList> = listOf(list)
+
+    override suspend fun listItems(user: String, listId: String): List<Ref> =
+        (tracker.row(RowKind.WATCHLIST_MOVIES).orEmpty() + tracker.row(RowKind.WATCHLIST_SHOWS).orEmpty())
+            .map { it.type to it.tmdbId }.distinct()
+
+    override suspend fun addToList(list: TraktList, type: MediaType, tmdbId: Int): ListResult =
+        if (tracker.addToWatchlist(type, tmdbId)) ListResult(true) else ListResult(false, "${tracker.name} didn't accept that")
+
+    override suspend fun removeFromList(list: TraktList, type: MediaType, tmdbId: Int): ListResult =
+        if (tracker.removeFromWatchlist(type, tmdbId)) ListResult(true) else ListResult(false, "${tracker.name} didn't accept that")
+}

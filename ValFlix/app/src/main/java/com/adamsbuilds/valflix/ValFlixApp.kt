@@ -1,0 +1,108 @@
+package com.adamsbuilds.valflix
+
+import android.app.Application
+import android.content.Context
+import com.adamsbuilds.valflix.accounts.ListService
+import com.adamsbuilds.valflix.accounts.LocalTracker
+import com.adamsbuilds.valflix.accounts.MdbListAccount
+import com.adamsbuilds.valflix.accounts.MetaAccount
+import com.adamsbuilds.valflix.accounts.PersonalRows
+import com.adamsbuilds.valflix.accounts.PunchPlay
+import com.adamsbuilds.valflix.accounts.Simkl
+import com.adamsbuilds.valflix.accounts.Trakt
+import com.adamsbuilds.valflix.accounts.WatchProviders
+import com.adamsbuilds.valflix.accounts.WatchState
+import com.adamsbuilds.valflix.core.Prefs
+import com.adamsbuilds.valflix.debrid.AllDebrid
+import com.adamsbuilds.valflix.debrid.DebridService
+import com.adamsbuilds.valflix.debrid.Offcloud
+import com.adamsbuilds.valflix.debrid.Premiumize
+import com.adamsbuilds.valflix.debrid.RealDebrid
+import com.adamsbuilds.valflix.debrid.TorBox
+import com.adamsbuilds.valflix.scrape.Scrapers
+import com.adamsbuilds.valflix.scrape.Easynews
+import com.adamsbuilds.valflix.scrape.Usenet
+import com.adamsbuilds.valflix.scrape.SourceEngine
+import com.adamsbuilds.valflix.tmdb.Tmdb
+import com.adamsbuilds.valflix.update.Updater
+
+class ValFlixApp : Application() {
+    lateinit var graph: AppGraph
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        com.adamsbuilds.valflix.core.AppLog.init(this)
+        CrashLog.install(this)
+        graph = AppGraph(this)
+        // Settle the watch provider now (an existing install keeps Trakt), not part-way through loading a screen.
+        runCatching { graph.providers.selectedId }
+    }
+}
+
+/**
+ * Keeps the details of the last crash in a file so ValFlix can show them on the next start
+ * (a photo of that screen is enough to track the problem down).
+ */
+object CrashLog {
+    private fun file(context: Context) = java.io.File(context.filesDir, "last_crash.txt")
+
+    fun install(context: Context) {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            // Keep the system log from this session; after the crash it's gone otherwise.
+            runCatching { com.adamsbuilds.valflix.core.AppLog.saveSystemLog() }
+            runCatching {
+                val trace = java.io.StringWriter().also { error.printStackTrace(java.io.PrintWriter(it)) }.toString()
+                file(context).writeText(
+                    "ValFlix ${BuildConfig.VERSION_NAME} · Android ${android.os.Build.VERSION.RELEASE} · ${android.os.Build.MODEL}\n" +
+                        "Thread: ${thread.name}\n\n" + trace.take(6000)
+                )
+            }
+            previous?.uncaughtException(thread, error)
+        }
+    }
+
+    /** The saved crash report, if ValFlix crashed since it was last shown. */
+    fun read(context: Context): String? = file(context).takeIf { it.exists() }?.readText()?.ifBlank { null }
+
+    fun clear(context: Context) { file(context).delete() }
+}
+
+class AppGraph(context: Context) {
+    val prefs = Prefs(context)
+    val tmdb = Tmdb(prefs)
+
+    val trakt = Trakt(prefs)
+    val simkl = Simkl(prefs, tmdb)
+    val mdblist = MdbListAccount(prefs, tmdb)
+    val punchplay = PunchPlay(prefs, tmdb)
+    val metaAccounts: List<MetaAccount> = listOf(trakt, simkl, mdblist, punchplay)
+    /** The watch provider (ValFlix, Trakt, Simkl, MDBList or PunchPlay) and where watched changes go. */
+    val providers = WatchProviders(prefs, listOf(trakt, simkl, mdblist, punchplay), LocalTracker(prefs, tmdb))
+    val watch = WatchState(prefs, providers, tmdb)
+    /** Exact air times for upcoming episodes (Trakt or Simkl; TMDb only has dates). */
+    val airTimes = com.adamsbuilds.valflix.accounts.AirTimes(trakt, simkl, providers)
+    val personal = PersonalRows(prefs, tmdb) { providers.current }
+    /** Favorites (this device only), shown in Library. */
+    val favorites = com.adamsbuilds.valflix.core.Favorites(prefs)
+    /** Every linked service with lists. */
+    fun listServices(): List<ListService> = listOf<ListService>(trakt, mdblist, punchplay).filter { it.linked }
+    fun listService(id: String): ListService? = listOf<ListService>(trakt, mdblist, punchplay).firstOrNull { it.id == id }
+    val updater = Updater(prefs)
+
+    val torbox = TorBox(prefs)
+    // Also the default order (until Service priority is set): which debrid plays a source cached on
+    // several, and the order in the priority list. TorBox first, Real-Debrid last.
+    val debrids: List<DebridService> = listOf(
+        torbox, Premiumize(prefs), AllDebrid(prefs), Offcloud(prefs), RealDebrid(prefs),
+    )
+
+    val easynews = Easynews(prefs)
+    val usenet = Usenet(prefs)
+    val scrapers = Scrapers(prefs, easynews, usenet)
+    val subtitles = com.adamsbuilds.valflix.subs.OpenSubtitles(prefs)
+    val sources = SourceEngine(prefs, scrapers, debrids, torbox)
+}
+
+val Context.graph: AppGraph get() = (applicationContext as ValFlixApp).graph

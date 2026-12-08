@@ -1,0 +1,203 @@
+package com.adamsbuilds.valflix.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.foundation.layout.padding
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.unit.sp
+import com.adamsbuilds.valflix.tmdb.Details
+import com.adamsbuilds.valflix.tmdb.Episode
+import com.adamsbuilds.valflix.tmdb.MediaItem
+import com.adamsbuilds.valflix.tmdb.MediaType
+import com.adamsbuilds.valflix.tmdb.Shelf
+import java.util.concurrent.ConcurrentHashMap
+
+sealed interface Screen {
+    val key: String
+
+    data object Main : Screen { override val key = "main" }
+
+    data class Detail(val type: MediaType, val id: Int) : Screen {
+        override val key = "detail:${type.path}:$id"
+    }
+
+    /** [startOver]: ignore the resume point. [resumePercent]: a linked account's resume point, when ValFlix has none. */
+    data class Sources(val details: Details, val episode: Episode?, val startOver: Boolean = false, val resumePercent: Float? = null, val autoStart: Boolean = false, val choose: Boolean = false) : Screen {
+        override val key = "sources:${details.item.id}:${episode?.season}:${episode?.number}"
+    }
+
+    /** A cast member's page. */
+    data class Person(val id: Int, val name: String) : Screen {
+        override val key = "person:$id"
+    }
+
+    /** A plain grid of items, e.g. one MDBList list. */
+    data class Grid(val title: String, val sourceId: String) : Screen {
+        override val key = "grid:$sourceId"
+    }
+}
+
+class Nav(private val stack: SnapshotStateList<Screen>) {
+    fun push(screen: Screen) {
+        if (stack.lastOrNull()?.key != screen.key) stack.add(screen)
+    }
+    /** Swaps the top screen for another (e.g. the next episode's sources). */
+    fun replace(screen: Screen) {
+        if (stack.size > 1) stack[stack.lastIndex] = screen else stack.add(screen)
+    }
+    fun back() {
+        if (stack.size > 1) stack.removeAt(stack.lastIndex)
+    }
+    fun open(item: MediaItem) = push(Screen.Detail(item.type, item.id))
+}
+
+val LocalNav = staticCompositionLocalOf<Nav> { error("No Nav") }
+
+/** Small process-wide cache so going back to a tab doesn't refetch account rows. */
+object UiCache {
+    private val shelves = ConcurrentHashMap<String, Pair<Long, List<Shelf>>>()
+    fun get(key: String, maxAgeMs: Long = 10 * 60_000L): List<Shelf>? =
+        shelves[key]?.takeIf { System.currentTimeMillis() - it.first < maxAgeMs }?.second
+    fun put(key: String, value: List<Shelf>) { shelves[key] = System.currentTimeMillis() to value }
+    fun clear() = shelves.clear()
+    fun clearPrefix(prefix: String) { shelves.keys.removeAll { it.startsWith(prefix) } }
+}
+
+@Composable
+fun App() {
+    val stack = remember { mutableStateListOf<Screen>(Screen.Main) }
+    val nav = remember { Nav(stack) }
+    val holder = rememberSaveableStateHolder()
+
+    BackHandler(enabled = stack.size > 1) { nav.back() }
+
+    // Opened from the TV's home row, TV search or a link: show that title; a search goes to Search.
+    val launch = com.adamsbuilds.valflix.tv.Launch.request
+    LaunchedEffect(launch) {
+        when (launch) {
+            is com.adamsbuilds.valflix.tv.LaunchRequest.OpenItem -> {
+                com.adamsbuilds.valflix.tv.Launch.request = null
+                nav.push(Screen.Detail(launch.type, launch.id))
+            }
+            is com.adamsbuilds.valflix.tv.LaunchRequest.Search -> while (stack.size > 1) stack.removeAt(stack.lastIndex)
+            null -> {}
+        }
+    }
+
+    CompositionLocalProvider(LocalNav provides nav) {
+        Box(Modifier.fillMaxSize().background(VF.Bg)) {
+            val top = stack.last()
+            holder.SaveableStateProvider(top.key) {
+                when (top) {
+                    is Screen.Main -> MainScreen()
+                    is Screen.Detail -> DetailsScreen(top.type, top.id)
+                    is Screen.Sources -> SourcesScreen(top.details, top.episode, top.startOver, top.resumePercent, top.autoStart, top.choose)
+                    is Screen.Grid -> GridScreen(top.title, top.sourceId)
+                    is Screen.Person -> PersonScreen(top.id, top.name)
+                }
+            }
+            UpdatePrompt()
+            CrashNotice()
+            CardMenuHost()
+            QuickPlayHost()
+            if (ExitPrompt.visible) {
+                val activity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
+                ConfirmDialog(
+                    "Exit ValFlix?", "You held Back. Exit the app?", "Exit",
+                    onConfirm = { ExitPrompt.visible = false; activity?.finish() },
+                    onDismiss = { ExitPrompt.visible = false },
+                )
+            }
+        }
+    }
+}
+
+/** After a crash, shows what went wrong once, so it can be photographed and sent over. */
+@Composable
+private fun CrashNotice() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var report by remember { mutableStateOf(com.adamsbuilds.valflix.CrashLog.read(context)) }
+    val text = report ?: return
+    val close = { com.adamsbuilds.valflix.CrashLog.clear(context); report = null }
+    val okFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    VfDialog(onDismiss = close) {
+        androidx.compose.material3.Text("ValFlix closed unexpectedly", color = VF.Text, fontSize = 22.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+        androidx.compose.foundation.layout.Spacer(Modifier.height(8.dp))
+        androidx.compose.material3.Text("Press Send log to send it to the developer, or take a photo of this.", color = VF.TextDim, fontSize = 15.sp)
+        androidx.compose.foundation.layout.Spacer(Modifier.height(12.dp))
+        // The report scrolls: press Up from OK to get into it, then Up/Down to move through it.
+        val scroll = androidx.compose.foundation.rememberScrollState()
+        val scope = androidx.compose.runtime.rememberCoroutineScope()
+        var boxFocused by remember { mutableStateOf(false) }
+        val step = with(androidx.compose.ui.platform.LocalDensity.current) { 90.dp.toPx() }
+        androidx.compose.foundation.layout.Box(
+            Modifier
+                .heightIn(max = 300.dp)
+                .border(if (boxFocused) 2.dp else 1.dp, if (boxFocused) androidx.compose.ui.graphics.Color.White else VF.GlassBorder, androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+                .onFocusChanged { boxFocused = it.isFocused }
+                .onPreviewKeyEvent { e ->
+                    if (e.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (e.key) {
+                        androidx.compose.ui.input.key.Key.DirectionDown ->
+                            if (scroll.value < scroll.maxValue) { scope.launch { scroll.animateScrollBy(step) }; true } else false
+                        androidx.compose.ui.input.key.Key.DirectionUp ->
+                            if (scroll.value > 0) { scope.launch { scroll.animateScrollBy(-step) }; true } else false
+                        else -> false
+                    }
+                }
+                .focusable()
+                .verticalScroll(scroll)
+                .padding(8.dp)
+        ) {
+            androidx.compose.material3.Text(
+                text.trimEnd(),
+                color = VF.Text, fontSize = 11.sp, lineHeight = 14.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+            )
+        }
+        androidx.compose.foundation.layout.Spacer(Modifier.height(6.dp))
+        androidx.compose.material3.Text(
+            if (boxFocused) "Up / Down scrolls the report" else "Press Up to scroll through the whole report",
+            color = VF.TextFaint, fontSize = 13.sp,
+        )
+        androidx.compose.foundation.layout.Spacer(Modifier.height(12.dp))
+        var sendLog by remember { mutableStateOf(false) }
+        androidx.compose.foundation.layout.Row {
+            PillButton("OK", onClick = close, focusRequester = okFocus, primary = true)
+            androidx.compose.foundation.layout.Spacer(Modifier.width(12.dp))
+            PillButton("Send log", onClick = { sendLog = true })
+        }
+        if (sendLog) SendLogDialog { sendLog = false; close() }
+        RequestFocusOnce(okFocus)
+    }
+}
+
+/** Holding Back anywhere asks whether to exit (a normal press never exits). */
+object ExitPrompt {
+    var visible by mutableStateOf(false)
+}

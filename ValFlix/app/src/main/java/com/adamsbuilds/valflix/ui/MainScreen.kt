@@ -1,0 +1,582 @@
+package com.adamsbuilds.valflix.ui
+
+import androidx.compose.ui.focus.onFocusChanged
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.adamsbuilds.valflix.AppGraph
+import com.adamsbuilds.valflix.graph
+import com.adamsbuilds.valflix.tmdb.Details
+import com.adamsbuilds.valflix.tmdb.MediaItem
+import com.adamsbuilds.valflix.tmdb.MediaType
+import com.adamsbuilds.valflix.tmdb.Shelf
+import com.adamsbuilds.valflix.tmdb.Tmdb
+import kotlinx.coroutines.delay
+import androidx.compose.foundation.layout.BoxScope
+import coil.request.ImageRequest
+import coil.imageLoader
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+
+/** The tabs by key, with their names; Anime shows only while it's switched on in Settings. */
+private val TAB_NAMES = linkedMapOf(
+    "home" to "Home", "movies" to "Movies", "tv" to "TV Shows", "anime" to "Anime",
+    "library" to "Library", "search" to "Search", "settings" to "Settings",
+)
+
+fun tabKeys(showAnime: Boolean): List<String> = TAB_NAMES.keys.filter { it != "anime" || showAnime }
+
+/** Bottom edge of the tab bar; page content starts below it. */
+val Layout.barBottom: Dp get() = topInset + if (isPhone) 58.dp else safeV + 46.dp
+
+/** Where the rows start on Home/Movies/TV on a TV; everything above is the hero. (Touch screens have no hero.) */
+val Layout.rowsTop: Dp get() = if (isPhone) barBottom + 190.dp else screenH * 0.47f
+
+@Composable
+fun MainScreen() {
+    val graph = LocalContext.current.graph
+    val prefsVersion by graph.prefs.version.collectAsState()
+    val keys = tabKeys(graph.prefs.animeTab)
+    var tabKey by rememberSaveable { mutableStateOf("home") }
+    // The Anime tab was switched off while open: back to Home.
+    LaunchedEffect(keys) { if (tabKey !in keys) tabKey = "home" }
+    val tab = keys.indexOf(tabKey).coerceAtLeast(0)
+    // Voice search / "search for … on ValFlix": go to the Search tab (it picks the request up).
+    val launch = com.adamsbuilds.valflix.tv.Launch.request
+    LaunchedEffect(launch) { if (launch is com.adamsbuilds.valflix.tv.LaunchRequest.Search) tabKey = "search" }
+    var grabbedInitialFocus by rememberSaveable { mutableStateOf(false) }
+
+    // TV: Back goes up to the menu, onto the tab you're in. It never exits: holding Back asks to exit instead.
+    // Phones and tablets (no long-press Back there): Back goes to Home, then on Home a second press within
+    // two seconds exits, with a "Press back again to exit" message after the first.
+    val tabFocus = remember(keys.size) { List(keys.size) { FocusRequester() } }
+    val tvLayout = LocalLayout.current.isTv
+    val context = LocalContext.current
+    var lastBack by remember { mutableStateOf(0L) }
+    BackHandler {
+        when {
+            tvLayout -> runCatching { tabFocus[tab].requestFocus() }
+            tabKey != "home" -> { tabKey = "home"; lastBack = 0L }
+            android.os.SystemClock.elapsedRealtime() - lastBack < 2000L -> (context as? android.app.Activity)?.finish()
+            else -> {
+                lastBack = android.os.SystemClock.elapsedRealtime()
+                android.widget.Toast.makeText(context, "Press back again to exit", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    // Trakt turned this device's sign-in down: say so once (rows would just be empty otherwise).
+    LaunchedEffect(Unit) {
+        var told = false
+        graph.trakt.rejectedNow.collect { bad ->
+            if (bad && !told) {
+                told = true
+                android.widget.Toast.makeText(context, "Trakt isn't accepting this device's sign-in anymore. Link Trakt again in Settings › Accounts.", android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        val hasKey = remember(prefsVersion) { graph.tmdb.hasKey }
+        when {
+            !hasKey && tabKey != "settings" -> Welcome(onOpenSettings = { tabKey = "settings" })
+            tabKey == "home" -> BrowseTab("home", grabFocus = !grabbedInitialFocus, onGrabbed = { grabbedInitialFocus = true })
+            tabKey == "movies" || tabKey == "tv" || tabKey == "anime" -> BrowseTab(tabKey)
+            tabKey == "library" -> LibraryTab()
+            tabKey == "search" -> SearchTab()
+            else -> SettingsTab()
+        }
+        TopTabs(tab, keys.map { TAB_NAMES.getValue(it) }, tabFocus) { tabKey = keys[it] }
+    }
+}
+
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+@Composable
+fun TopTabs(
+    selected: Int,
+    labels: List<String> = tabKeys(showAnime = true).map { TAB_NAMES.getValue(it) },
+    focus: List<FocusRequester>? = null,
+    onSelect: (Int) -> Unit,
+) {
+    val l = LocalLayout.current
+    val scroll = rememberScrollState()
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = l.topInset + if (l.isPhone) 10.dp else l.safeV)
+            .then(if (l.isPhone) Modifier.horizontalScroll(scroll) else Modifier),
+        horizontalArrangement = if (l.isPhone) Arrangement.Start else Arrangement.Center,
+    ) {
+        if (l.isPhone) Spacer(Modifier.width(l.edge))
+        val tabFocus = focus ?: remember(labels.size) { List(labels.size) { FocusRequester() } }
+        val current by rememberUpdatedState(selected)
+        Row(
+            Modifier
+                // Coming up from the page always lands on the tab you're in, never the nearest one
+                // (which switched you to Home when the first card sat under it).
+                .focusProperties { enter = { tabFocus[current] } }
+                .focusGroup()
+                .clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.45f)).padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            labels.forEachIndexed { i, label ->
+                Focusable(
+                    // Nothing above the tabs: Up stays put.
+                    modifier = Modifier.focusProperties { up = FocusRequester.Cancel },
+                    focusRequester = tabFocus[i],
+                    onClick = { onSelect(i) },
+                    onFocus = { if (i != selected) onSelect(i) },
+                    shape = RoundedCornerShape(50),
+                    scale = 1.05f,
+                    ring = false,
+                ) { focused ->
+                    val bg = when {
+                        focused -> Color.White
+                        i == selected -> Color.White.copy(alpha = 0.2f)
+                        else -> Color.Transparent
+                    }
+                    Text(
+                        label,
+                        color = if (focused) Color.Black else if (i == selected) Color.White else VF.TextDim,
+                        fontSize = l.tab,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        modifier = Modifier.background(bg).padding(horizontal = 16.dp, vertical = 7.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Welcome(onOpenSettings: () -> Unit) {
+    val l = LocalLayout.current
+    val fr = remember { FocusRequester() }
+    Box(Modifier.fillMaxSize().background(VF.Bg), contentAlignment = Alignment.Center) {
+        Column(Modifier.padding(horizontal = l.edge).widthIn(max = 560.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("Welcome to ValFlix", color = VF.Text, fontSize = l.heroTitle, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "ValFlix couldn't load its built-in TMDb key. Add your own free TMDb key under Settings › API Keys.",
+                color = VF.TextDim, fontSize = l.body,
+            )
+            Spacer(Modifier.height(22.dp))
+            PillButton("Open Settings", onClick = onOpenSettings, focusRequester = fr, primary = true)
+            RequestFocusOnce(fr)
+        }
+    }
+}
+
+@Composable
+private fun BrowseTab(key: String, grabFocus: Boolean = false, onGrabbed: () -> Unit = {}) {
+    val context = LocalContext.current
+    val graph = context.graph
+    val nav = LocalNav.current
+    var shelves by remember(key) { mutableStateOf<List<Shelf>?>(null) }
+    var hero by remember(key) { mutableStateOf<MediaItem?>(null) }
+    // What the info panel shows: the focused title once its details and logo are in (or after a short
+    // wait), so the panel changes once, with a fade, instead of the logo popping in after the text.
+    var heroInfo by remember(key) { mutableStateOf<HeroInfo?>(null) }
+    var restoreKey by rememberSaveable(key) { mutableStateOf<String?>(null) }
+    // The row you opened it from: coming back returns there, not to the same title in another row.
+    var restoreRow by rememberSaveable(key) { mutableStateOf<String?>(null) }
+    // Focus goes back to that card once per return, never again while you move around.
+    var restoreDone by rememberSaveable(key) { mutableStateOf(false) }
+    // Where that card sat in its row, and the row's first card on screen, so the row comes back as it was.
+    var restoreIndex by rememberSaveable(key) { mutableStateOf(-1) }
+    var restoreFirstVisible by rememberSaveable(key) { mutableStateOf(-1) }
+    val listState = rememberLazyListState()
+    val firstFocus = remember { FocusRequester() }
+    val restoreScope = rememberCoroutineScope()
+
+    LaunchedEffect(key, Rows.version) {
+        launch { graph.watch.refresh() }
+        // Rows show as they come in, except when coming back to a card: then the page waits for all of
+        // them (mostly cached by then), so the rows don't shift under the card focus is going back to.
+        val returning = restoreKey != null && !restoreDone
+        val loaded = Rows.loadEach(graph, Section.of(key)) { partial ->
+            if (!returning) {
+                shelves = partial
+                if (hero == null) hero = partial.firstOrNull { it.items.isNotEmpty() }?.items?.firstOrNull()
+            }
+        }
+        shelves = loaded
+        // Coming back: the info panel and background start on the card you left from (not the first
+        // row's first card), so there's no flash of another title's backdrop as the page fades in.
+        if (hero == null && returning) hero = returnCard(loaded, restoreKey, restoreRow, restoreIndex)
+        if (hero == null) hero = loaded.firstOrNull { it.items.isNotEmpty() }?.items?.firstOrNull()
+    }
+    // Logo, runtime and genres for the hero once focus rests on an item (TV only; touch screens have no hero).
+    val tvLayout = LocalLayout.current.isTv
+    LaunchedEffect(hero?.key(), tvLayout) {
+        if (!tvLayout) return@LaunchedEffect
+        val item = hero ?: return@LaunchedEffect
+        if (heroInfo == null) heroInfo = HeroInfo(item, null)
+        delay(200)
+        val loading = async {
+            graph.tmdb.details(item.type, item.id)?.also { d ->
+                Tmdb.img(d.logoPath, "w500")?.let { url ->
+                    runCatching { context.imageLoader.execute(ImageRequest.Builder(context).data(url).build()) }
+                }
+            }
+        }
+        // Wait a little for the details and logo; a slow answer doesn't hold the panel on the old title.
+        val d = withTimeoutOrNull(500) { loading.await() }
+        heroInfo = HeroInfo(item, d)
+        if (d == null) heroInfo = HeroInfo(item, loading.await())
+    }
+    if (grabFocus && shelves != null && restoreKey == null) {
+        LaunchedEffect(Unit) {
+            delay(150)
+            runCatching { firstFocus.requestFocus() }
+            onGrabbed()
+        }
+    }
+
+    // Back from a title: the page stays hidden while it puts itself back (row to the top, row scrolled,
+    // focus on the card), then fades in already in place, so the jump isn't seen. Shown anyway after 1.5 s.
+    var revealed by remember(key) { mutableStateOf(!(restoreKey != null && !restoreDone)) }
+    // Revealed once focus is back on the card and its backdrop, logo and details are in (at most 0.7 s more).
+    LaunchedEffect(restoreDone) {
+        if (!restoreDone || revealed) return@LaunchedEffect
+        withTimeoutOrNull(700) {
+            androidx.compose.runtime.snapshotFlow { heroInfo?.let { it.details != null && it.item.key() == hero?.key() } == true }
+                .first { it }
+        }
+        revealed = true
+    }
+    LaunchedEffect(shelves != null) {
+        if (shelves != null && !revealed) { delay(1500); revealed = true }
+    }
+    val pageAlpha by androidx.compose.animation.core.animateFloatAsState(
+        if (revealed) 1f else 0f, androidx.compose.animation.core.tween(if (revealed) 200 else 0), label = "returnFade",
+    )
+
+    Box(Modifier.graphicsLayer { alpha = pageAlpha }) {
+    HomeLayout(
+        shelves = shelves,
+        hero = hero,
+        heroInfo = heroInfo,
+        onFocus = { hero = it },
+        onClick = { restoreKey = it.key(); restoreDone = false; nav.open(it) },
+        onDirectClick = { restoreKey = it.key(); restoreDone = false; QuickPlay.start(context, nav, it) },
+        onRowClick = { restoreRow = it },
+        onPicked = { index, firstVisible -> restoreIndex = index; restoreFirstVisible = firstVisible },
+        restoreIndex = restoreIndex,
+        restoreFirstVisible = restoreFirstVisible,
+        restoreKey = if (restoreDone) null else restoreKey,
+        onRestored = {
+            restoreDone = true
+            // A moment later, where focus is (the info panel follows the focused card): shows if something took it away.
+            // The card focus went back to (the info panel follows it): the same title, or the one now in its place.
+            val wanted = hero?.key()
+            restoreScope.launch {
+                delay(800)
+                com.adamsbuilds.valflix.core.AppLog.i("nav", "back: 0.8 s later the focused card is \"${hero?.title}\"" + if (hero?.key() == wanted) " (still there)" else " (moved away)")
+            }
+        },
+        restoreRow = restoreRow,
+        firstFocus = firstFocus,
+        listState = listState,
+        onListClick = { list ->
+            restoreKey = "list:${list.user}/${list.id}"
+            restoreDone = false
+            restoreIndex = -1
+            nav.push(Screen.Grid(listTitle(list), listPath(list)))
+        },
+    )
+    }
+}
+
+/** The card a return goes back to: the same title in its row (or anywhere), or the one now in its place. */
+private fun returnCard(shelves: List<Shelf>, key: String?, row: String?, index: Int): MediaItem? {
+    if (key == null) return null
+    val inRow = shelves.firstOrNull { it.title == row }
+    inRow?.let { r -> (r.feed?.items ?: r.items).firstOrNull { it.key() == key }?.let { return it } }
+    shelves.forEach { r -> r.items.firstOrNull { it.key() == key }?.let { return it } }
+    val cards = inRow?.let { it.feed?.items ?: it.items }.orEmpty()
+    return if (index >= 0 && cards.isNotEmpty()) cards[index.coerceAtMost(cards.lastIndex)] else null
+}
+
+/** Stateless Home/Movies/TV page: backdrop, hero info, then rows (just rows on phones and tablets). */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun HomeLayout(
+    shelves: List<Shelf>?,
+    hero: MediaItem?,
+    /** What the info panel shows (it follows [hero] once that title's details are in). */
+    heroInfo: HeroInfo?,
+    onFocus: (MediaItem) -> Unit,
+    onClick: (MediaItem) -> Unit,
+    restoreKey: String? = null,
+    firstFocus: FocusRequester? = null,
+    listState: LazyListState = rememberLazyListState(),
+    onRowClick: (String) -> Unit = {},
+    restoreRow: String? = null,
+    /** A Trakt list tile was picked (opens the list). */
+    onListClick: (com.adamsbuilds.valflix.accounts.TraktList) -> Unit = {},
+    /** A card in a row that goes straight to sources. */
+    onDirectClick: (MediaItem) -> Unit = onClick,
+    /** Focus is back on the [restoreKey] card. */
+    onRestored: () -> Unit = {},
+    /** A card was picked: its place in its row and that row's first card on screen. */
+    onPicked: (index: Int, firstVisible: Int) -> Unit = { _, _ -> },
+    restoreIndex: Int = -1,
+    restoreFirstVisible: Int = -1,
+) {
+    val l = LocalLayout.current
+    val scope = rememberCoroutineScope()
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    // Phones and tablets: just rows. The hero follows remote focus, which a touch screen doesn't have,
+    // so there it would only ever show the first item.
+    val showHero = l.isTv
+    Box(Modifier.fillMaxSize()) {
+        if (showHero) {
+            // The background changes with the logo and plot, once focus rests on a title (holding
+            // left/right through a row doesn't load every backdrop on the way).
+            val settled = heroInfo?.item ?: hero
+            Crossfade(targetState = settled?.backdropPath, animationSpec = tween(400), label = "heroBg") { path ->
+                BackdropLayer(Tmdb.img(path, if (l.isPhone) "w780" else "w1280"))
+            }
+        }
+        if (shelves == null) {
+            Loading(Modifier.align(Alignment.Center))
+            return@Box
+        }
+        Column(Modifier.fillMaxSize()) {
+            Spacer(Modifier.height(l.barBottom))
+            if (showHero) Hero(heroInfo, Modifier.fillMaxWidth().height(l.rowsTop - l.barBottom))
+            else Spacer(Modifier.height(if (l.isPhone) 4.dp else 12.dp))
+            val rowSpec = LocalBringIntoViewSpec.current
+            // The page itself never scrolls to follow focus: when a row takes focus it's put exactly where
+            // the first row sits (its top at the top of the list), so no sliver of the row above shows.
+            CompositionLocalProvider(LocalBringIntoViewSpec provides noAutoScroll) {
+                val rows = shelves.distinctBy { it.title }
+                // Each row's first card, and whether it currently exists on the page.
+                // Kept as rows arrive (they show as they load), so a row's requester never changes under it.
+                val firstCards = remember { HashMap<String, FocusRequester>() }
+                val firstOnPage = remember { mutableStateMapOf<String, Boolean>() }
+                fun firstCardOf(index: Int): FocusRequester =
+                    if (index == 0 && firstFocus != null) firstFocus else firstCards.getOrPut(rows[index].title) { FocusRequester() }
+                // Up/Down always goes to the very next row's first card, even when that row is short.
+                // Left to itself, Android TV prefers a card straight above, which skipped short rows.
+                fun goToRow(index: Int, up: Boolean) {
+                    val title = rows[index].title
+                    val target = firstCardOf(index)
+                    // The card is already built (on screen or just off it): focus it in this same key press.
+                    if (firstOnPage[title] == true && runCatching { target.requestFocus() }.isSuccess) return
+                    // Otherwise bring the row in first, then focus its first card as soon as it exists.
+                    scope.launch {
+                        listState.scrollToItem(index)
+                        var frames = 0
+                        while (firstOnPage[title] != true && frames++ < 30) withFrameNanos { }
+                        val moved = firstOnPage[title] == true && runCatching { target.requestFocus() }.isSuccess
+                        // Never leave you stuck: if the row still isn't ready, do an ordinary move instead.
+                        if (!moved) focusManager.moveFocus(if (up) FocusDirection.Up else FocusDirection.Down)
+                    }
+                }
+                // Back from a title: bring its row to the top (where a focused row always sits) first.
+                LaunchedEffect(restoreKey, rows.size) {
+                    if (restoreKey == null) return@LaunchedEffect
+                    val at = rows.indexOfFirst { it.title == restoreRow }.takeIf { it >= 0 }
+                        ?: rows.indexOfFirst { r -> r.items.any { it.key() == restoreKey } || r.lists.orEmpty().any { "list:${it.user}/${it.id}" == restoreKey } }
+                    if (at >= 0 && listState.firstVisibleItemIndex != at) listState.scrollToItem(at)
+                }
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    // TV: room below so the last row can pin to the top. Touch: just a little space at the end.
+                    contentPadding = PaddingValues(bottom = if (showHero) l.screenH * 0.5f else 24.dp),
+                ) {
+                    itemsIndexed(rows, key = { _, it -> it.title }) { index, shelf ->
+                        // Cards inside a row scroll normally; only the rows themselves pin to the top.
+                        CompositionLocalProvider(LocalBringIntoViewSpec provides rowSpec) {
+                            Box(Modifier.onFocusChanged { f ->
+                                if (f.hasFocus) scope.launch { listState.smoothScrollToItem(index) }
+                            }) {
+                            ShelfRow(
+                                title = shelf.title,
+                                items = shelf.items,
+                                feed = shelf.feed,
+                                onClick = { onRowClick(shelf.title); if (shelf.direct) onDirectClick(it) else onClick(it) },
+                                onFocus = onFocus,
+                                direct = shelf.direct,
+                                restoreKey = if (restoreRow == null || restoreRow == shelf.title) restoreKey else null,
+                                firstFocus = firstCardOf(index),
+                                posters = if (shelf.landscape && LocalContext.current.graph.prefs.progressRowsLandscape) false else null,
+                                lists = shelf.lists,
+                                onListClick = { list -> onRowClick(shelf.title); onListClick(list) },
+                                onFirstCardAttached = { firstOnPage[shelf.title] = it },
+                                onRestored = onRestored,
+                                onPicked = onPicked,
+                                restoreIndex = if (restoreRow == shelf.title) restoreIndex else -1,
+                                restoreFirstVisible = if (restoreRow == shelf.title) restoreFirstVisible else -1,
+                                onVerticalKey = { up ->
+                                    val target = if (up) index - 1 else index + 1
+                                    when {
+                                        target < 0 -> false // up from the first row: on to the tabs
+                                        target > rows.lastIndex -> true // nothing below the last row
+                                        else -> { goToRow(target, up); true }
+                                    }
+                                },
+                            )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+internal val noAutoScroll = object : androidx.compose.foundation.gestures.BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = 0f
+}
+
+/** A title for the info panel, with its details once they're in. */
+data class HeroInfo(val item: MediaItem, val details: Details?)
+
+/** Title area above the rows: logo, info line and description, fading from one title to the next. */
+@Composable
+fun Hero(info: HeroInfo?, modifier: Modifier) {
+    val l = LocalLayout.current
+    Crossfade(targetState = info, animationSpec = tween(250), label = "heroInfo", modifier = modifier.clipToBounds().padding(horizontal = l.edge)) { shown ->
+        Box(Modifier.fillMaxSize()) {
+            if (shown != null) HeroBody(shown.item, shown.details)
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.HeroBody(item: MediaItem, details: Details?) {
+    val l = LocalLayout.current
+        Column(
+            Modifier
+                .fillMaxWidth(if (l.isPhone) 1f else 0.5f)
+                .align(Alignment.BottomStart)
+                .padding(bottom = 10.dp),
+        ) {
+            val d = details?.takeIf { it.item.id == item.id }
+            val logo = Tmdb.img(d?.logoPath, "w500")
+            // A fixed-size slot: the logo once it's known; the title as text only when there's no logo.
+            Box(Modifier.height(if (l.isPhone) 48.dp else 60.dp).fillMaxWidth(), contentAlignment = Alignment.BottomStart) {
+                if (logo != null) {
+                    AsyncImage(
+                        model = logo, contentDescription = item.title, contentScale = ContentScale.Fit,
+                        alignment = Alignment.BottomStart,
+                        modifier = Modifier.fillMaxHeight().widthIn(max = 280.dp).fillMaxWidth(),
+                    )
+                } else if (d != null) {
+                    Text(item.title, color = VF.Text, fontSize = l.heroTitle, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(metaLine(item, d), color = VF.TextDim, fontSize = l.meta, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(6.dp))
+            // Always the same height (4 lines on TV), scrolling when there's more.
+            AutoScrollText(
+                item.overview, color = VF.TextDim, fontSize = l.body, lineHeight = l.body * 1.35f,
+                maxLines = if (l.isPhone) 3 else 4, fixedHeight = true,
+            )
+        }
+}
+
+/**
+ * Year · rating · runtime or seasons · ★ score · genre. Movie/TV Show isn't spelled out (runtime or
+ * seasons already says which), and the score comes before the genres so a long genre can't push it off.
+ */
+fun metaLine(item: MediaItem, d: Details?, genres: Int = 1, star: Boolean = true): String {
+    val parts = mutableListOf<String>()
+    if (item.year.isNotBlank()) parts += item.year
+    if (d != null) {
+        if (d.certification.isNotBlank()) parts += d.certification
+        if (item.type == MediaType.MOVIE && d.runtime > 0) parts += "%dh %02dm".format(d.runtime / 60, d.runtime % 60)
+        if (item.type == MediaType.TV && d.seasons.isNotEmpty()) {
+            val n = d.seasons.count { it.number > 0 }
+            parts += if (n == 1) "1 Season" else "$n Seasons"
+        }
+    }
+    if (star && item.rating > 0) parts += "★ %.1f".format(item.rating)
+    if (d != null) parts += mainGenres(d, genres)
+    return parts.joinToString("  ·  ")
+}
+
+/**
+ * TMDb's genres, main one first, with its long TV names shortened. "Animation" is skipped for anime
+ * (the Anime tab already says so) when there's another genre to show.
+ */
+fun mainGenres(d: Details, count: Int): List<String> {
+    val all = d.genres.map { GENRE_SHORT[it] ?: it }.distinct()
+    val picked = if (d.isAnime && all.size > 1) all.filter { it != "Animation" } else all
+    return picked.take(count)
+}
+
+private val GENRE_SHORT = mapOf(
+    "Action & Adventure" to "Action",
+    "Sci-Fi & Fantasy" to "Sci-Fi/Fantasy",
+    "Science Fiction" to "Sci-Fi",
+    "War & Politics" to "War",
+)

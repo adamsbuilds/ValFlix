@@ -1,0 +1,157 @@
+package com.adamsbuilds.valflix.core
+
+import android.content.Context
+import android.util.Log
+import com.adamsbuilds.valflix.AppGraph
+import com.adamsbuilds.valflix.BuildConfig
+import com.adamsbuilds.valflix.CrashLog
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * What ValFlix has been doing (searches, scrapers, links, player errors), kept for Settings ›
+ * Send log. Lines also go to the system log, which is included in the report.
+ */
+object AppLog {
+    private const val MAX = 800
+    private val lines = ArrayDeque<String>()
+    private val time = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+
+    // Kept on disk too, so a log sent after a restart (or a crash) still has the previous session.
+    private var dir: java.io.File? = null
+    private var out: java.io.Writer? = null
+    private var written = 0L
+    private const val MAX_FILE = 600_000L
+
+    /** At app start: this session's files become "previous", and a new session starts. */
+    fun init(context: Context) = runCatching {
+        val d = java.io.File(context.filesDir, "applog").apply { mkdirs() }
+        dir = d
+        for (name in listOf("app", "system")) {
+            val cur = java.io.File(d, "$name.log")
+            val prev = java.io.File(d, "$name-previous.log")
+            if (cur.exists() && cur.length() > 0) { prev.delete(); cur.renameTo(prev) } else cur.delete()
+        }
+        out = java.io.FileWriter(java.io.File(d, "app.log"), true).buffered()
+        written = 0
+        i("app", "session started · ${com.adamsbuilds.valflix.update.Updater.versionLabel}")
+    }
+
+    /** Snapshot of the system log for this session (when ValFlix goes to the background, or crashes). */
+    fun saveSystemLog() {
+        val d = dir ?: return
+        runCatching { java.io.File(d, "system.log").writeText(systemLog()) }
+    }
+
+    private fun systemLog(): String = runCatching {
+        val proc = Runtime.getRuntime().exec(arrayOf("logcat", "-d", "-v", "time", "-t", "1500", "--pid=${android.os.Process.myPid()}"))
+        proc.inputStream.bufferedReader().useLines { seq -> seq.joinToString("\n") { redact(it) } }
+    }.getOrElse { "(not available: ${it.message})" }
+
+    private fun previous(name: String): String? =
+        dir?.let { java.io.File(it, "$name-previous.log") }?.takeIf { it.exists() }?.readText()?.ifBlank { null }
+
+    fun i(tag: String, msg: String) = add("I", tag, msg)
+    fun w(tag: String, msg: String) = add("W", tag, msg)
+    fun e(tag: String, msg: String, t: Throwable? = null) =
+        add("E", tag, msg + (t?.let { " — ${it.javaClass.simpleName}: ${it.message}" } ?: ""))
+
+    fun add(level: String, tag: String, msg: String) {
+        val line = "${time.format(Date())} $level/$tag: ${redact(msg)}"
+        synchronized(lines) {
+            lines.addLast(line)
+            while (lines.size > MAX) lines.removeFirst()
+            out?.let { w ->
+                if (written < MAX_FILE) runCatching { w.write(line); w.write("\n"); w.flush(); written += line.length + 1 }
+            }
+        }
+        runCatching {
+            when (level) {
+                "E" -> Log.e("ValFlix/$tag", msg)
+                "W" -> Log.w("ValFlix/$tag", msg)
+                else -> Log.i("ValFlix/$tag", msg)
+            }
+        }
+    }
+
+    private val secretParams = Regex("""(?i)\b([a-z_]*(?:key|token|secret|password|pass|auth|code))=([^&\s"']+)""")
+    private val bearer = Regex("""(?i)(bearer|basic)\s+[A-Za-z0-9._\-+/=]+""")
+    private val userInfo = Regex("""//[^/\s:@]+:[^/\s@]+@""")
+    private val jsonSecrets = Regex("""(?i)"([a-z_]*(?:token|apikey|api_key|secret|password))"\s*:\s*"[^"]*"""")
+
+    /** Strips sign-in tokens, passwords and keys from anything that goes in a log. */
+    fun redact(s: String): String = s
+        .replace(secretParams) { "${it.groupValues[1]}=***" }
+        .replace(bearer) { "${it.groupValues[1]} ***" }
+        .replace(userInfo, "//***:***@")
+        .replace(jsonSecrets) { "\"${it.groupValues[1]}\":\"***\"" }
+
+    /** The full report: device, settings summary, ValFlix's own log, last crash and system log. */
+    fun report(context: Context, graph: AppGraph): String {
+        val sb = StringBuilder()
+        sb.appendLine("ValFlix ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+        sb.appendLine("Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT}) · ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
+        sb.appendLine("Report made ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", Locale.US).format(Date())}")
+        sb.appendLine()
+        sb.appendLine("== Setup")
+        runCatching {
+            sb.appendLine("Accounts: " + graph.metaAccounts.joinToString { "${it.name} ${if (it.needsRelink) "linked (sign-in refused, needs relinking)" else if (it.linked) "linked" else "-"}" })
+            sb.appendLine("Watch provider: ${graph.providers.current.name}")
+            sb.appendLine("Debrid: " + graph.debrids.joinToString { "${it.name} ${if (it.linked) "linked" else "-"}" })
+            sb.appendLine("Scrapers on: " + graph.scrapers.enabledNames().joinToString())
+            val p = graph.prefs
+            sb.appendLine("Player mode ${p.playerMode} · autoplay ${p.autoplay} · remember source ${p.rememberSource} · match frame rate ${p.matchFrameRate} · audio sync ${p.audioOffsetMs} ms")
+            sb.appendLine("Subtitles ${p.subtitleMode} · foreign ${p.foreignSubs.ifBlank { "off" }} · auto-fetch ${p.subsAuto} · sound ${p.soundMode} · picture ${p.aspectMode} · DV ${p.dolbyVision} · OpenSubtitles ${if (graph.subtitles.signedIn) "signed in" else "anonymous"}")
+        }
+        sb.appendLine()
+        sb.appendLine("== ValFlix log (this session)")
+        synchronized(lines) { lines.forEach { sb.appendLine(it) } }
+        CrashLog.read(context)?.let {
+            sb.appendLine()
+            sb.appendLine("== Last crash")
+            sb.appendLine(it)
+        }
+        sb.appendLine()
+        sb.appendLine("== System log (this session)")
+        sb.appendLine(systemLog())
+        previous("app")?.let {
+            sb.appendLine()
+            sb.appendLine("== ValFlix log (previous session)")
+            sb.appendLine(it.lines().takeLast(MAX).joinToString("\n"))
+        }
+        previous("system")?.let {
+            sb.appendLine()
+            sb.appendLine("== System log (previous session)")
+            sb.appendLine(it)
+        }
+        return sb.toString()
+    }
+
+    /** ValFlix's own log drop (a Cloudflare Worker); only the developer can read what's sent. */
+    private const val DROP_URL = "https://valflix-logs.logs-valflix.workers.dev/upload"
+    // Upload-only key for the log drop, from a build secret (it can't read anything).
+    private val DROP_KEY get() = com.adamsbuilds.valflix.BuildConfig.LOG_UPLOAD_KEY
+
+    /**
+     * Sends [issue] (what the tester typed) with the report to the log drop. Returns the log's
+     * short code, or null if it couldn't be sent.
+     */
+    suspend fun send(issue: String, report: String): String? {
+        val note = issue.trim().take(2_000)
+        val text = "Issue: $note\n\n$report"
+        // The drop takes up to 1 MB: keep the start (setup, issue) and the newest part of the log.
+        val body = if (text.length > 900_000) text.take(60_000) + "\n…\n" + text.takeLast(820_000) else text
+        val headers = mapOf(
+            "Content-Type" to "text/plain; charset=utf-8",
+            "X-ValFlix-Key" to DROP_KEY,
+            "X-ValFlix-Version" to com.adamsbuilds.valflix.update.Updater.versionLabel,
+            "X-ValFlix-Device" to "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} - Android ${android.os.Build.VERSION.RELEASE}",
+            "X-ValFlix-Note" to java.net.URLEncoder.encode(note.take(200), "UTF-8").replace("+", "%20"),
+        ).mapValues { (_, v) -> v.map { if (it.code in 0x20..0x7e) it else '?' }.joinToString("") } // headers must be plain ASCII
+        val r = Http.postJson(DROP_URL, body, headers, timeoutSec = 30)
+        if (!r.ok) { w("log", "send failed: ${r.code}"); return null }
+        return runCatching { JSONObject(r.body).optString("code") }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+}

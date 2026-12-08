@@ -1,0 +1,556 @@
+{
+ "home": [
+  {
+   "row": "Continue Watching",
+   "on": true
+  },
+  {
+   "row": "Trending This Week",
+   "on": true
+  },
+  {
+   "row": "Next Episode",
+   "on": true
+  },
+  {
+   "row": "Watchlist · Movies",
+   "on": true
+  },
+  {
+   "row": "Watchlist · Shows",
+   "on": true
+  },
+  {
+   "row": "Recommended Movies",
+   "on": true
+  },
+  {
+   "row": "Recommended Shows",
+   "on": true
+  },
+  {
+   "row": "Popular Movies",
+   "on": true
+  },
+  {
+   "row": "Popular Shows",
+   "on": true
+  },
+  {
+   "row": "In Theaters",
+   "on": false
+  },
+  {
+   "row": "Airing This Week",
+   "on": false
+  },
+  {
+   "row": "Top Rated Movies",
+   "on": true
+  },
+  {
+   "row": "Top Rated Shows",
+   "on": true
+  },
+  {
+   "row": "Movies in Progress",
+   "on": false
+  },
+  {
+   "row": "Recently Watched Movies",
+   "on": false
+  },
+  {
+   "row": "Recently Watched Shows",
+   "on": false
+  },
+  {
+   "row": "Movie Collection",
+   "on": false
+  },
+  {
+   "row": "TV Show Collection",
+   "on": false
+  },
+  {
+   "row": "My Trakt lists",
+   "on": false
+  },
+  {
+   "row": "Liked Trakt lists",
+   "on": false
+  },
+  {
+   "row": "Each of your Trakt lists",
+   "on": false
+  },
+  {
+   "row": "MDBList lists",
+   "on": false
+  },
+  {
+   "row": "My MDBList lists",
+   "on": false
+  },
+  {
+   "row": "My PunchPlay lists",
+   "on": false
+  },
+  {
+   "row": "Other services' rows",
+   "on": false
+  }
+ ],
+ "movies": [
+  {
+   "row": "In Progress",
+   "on": true
+  },
+  {
+   "row": "Recently Watched",
+   "on": true
+  },
+  {
+   "row": "Watchlist",
+   "on": true
+  },
+  {
+   "row": "Trending Movies",
+   "on": true
+  },
+  {
+   "row": "Popular",
+   "on": true
+  },
+  {
+   "row": "In Theaters",
+   "on": false
+  },
+  {
+   "row": "Coming Soon",
+   "on": false
+  },
+  {
+   "row": "Top Rated",
+   "on": true
+  },
+  {
+   "row": "Action",
+   "on": true
+  },
+  {
+   "row": "Adventure",
+   "on": false
+  },
+  {
+   "row": "Animation",
+   "on": true
+  },
+  {
+   "row": "Comedy",
+   "on": true
+  },
+  {
+   "row": "Crime",
+   "on": false
+  },
+  {
+   "row": "Dark Fantasy",
+   "on": false
+  },
+  {
+   "row": "Documentary",
+   "on": true
+  },
+  {
+   "row": "Drama",
+   "on": false
+  },
+  {
+   "row": "Epic Fantasy",
+   "on": false
+  },
+  {
+   "row": "Family",
+   "on": true
+  },
+  {
+   "row": "Fantasy",
+   "on": false
+  },
+  {
+   "row": "History",
+   "on": false
+  },
+  {
+   "row": "Horror",
+   "on": true
+  },
+  {
+   "row": "Music",
+   "on": false
+  },
+  {
+   "row": "Mystery",
+   "on": false
+  },
+  {
+   "row": "Romance",
+   "on": true
+  },
+  {
+   "row": "Science Fiction",
+   "on": true
+  },
+  {
+   "row": "Thriller",
+   "on": true
+  },
+  {
+   "row": "True Crime",
+   "on": false
+  },
+  {
+   "row": "War",
+   "on": false
+  },
+  {
+   "row": "Western",
+   "on": false
+  },
+  {
+   "row": "Recommended for You",
+   "on": true
+  },
+  {
+   "row": "MDBList lists",
+   "on": false
+  },
+  {
+   "row": "Collection",
+   "on": false
+  },
+  {
+   "row": "Other services' rows",
+   "on": false
+  }
+ ],
+ "tv": [
+  {
+   "row": "Next Episode",
+   "on": true
+  },
+  {
+   "row": "Recently Watched",
+   "on": true
+  },
+  {
+   "row": "Watchlist",
+   "on": true
+  },
+  {
+   "row": "Trending Shows",
+   "on": true
+  },
+  {
+   "row": "Popular",
+   "on": true
+  },
+  {
+   "row": "Airing Today",
+   "on": true
+  },
+  {
+   "row": "On The Air",
+   "on": true
+  },
+  {
+   "row": "Top Rated",
+   "on": true
+  },
+  {
+   "row": "Action & Adventure",
+   "on": false
+  },
+  {
+   "row": "Animation",
+   "on": true
+  },
+  {
+   "row": "Comedy",
+   "on": true
+  },
+  {
+   "row": "Crime",
+   "on": true
+  },
+  {
+   "row": "Dark Fantasy",
+   "on": false
+  },
+  {
+   "row": "Documentary",
+   "on": false
+  },
+  {
+   "row": "Drama",
+   "on": true
+  },
+  {
+   "row": "Epic Fantasy",
+   "on": false
+  },
+  {
+   "row": "Family",
+   "on": false
+  },
+  {
+   "row": "Kids",
+   "on": false
+  },
+  {
+   "row": "Mystery",
+   "on": false
+  },
+  {
+   "row": "News",
+   "on": false
+  },
+  {
+   "row": "Reality",
+   "on": true
+  },
+  {
+   "row": "Sci-Fi & Fantasy",
+   "on": true
+  },
+  {
+   "row": "Soap",
+   "on": false
+  },
+  {
+   "row": "Talk",
+   "on": false
+  },
+  {
+   "row": "True Crime",
+   "on": false
+  },
+  {
+   "row": "War & Politics",
+   "on": false
+  },
+  {
+   "row": "Western",
+   "on": false
+  },
+  {
+   "row": "Recommended for You",
+   "on": true
+  },
+  {
+   "row": "MDBList lists",
+   "on": false
+  },
+  {
+   "row": "Collection",
+   "on": false
+  },
+  {
+   "row": "Other services' rows",
+   "on": false
+  }
+ ],
+ "anime": [
+  {
+   "row": "Continue Watching",
+   "on": false
+  },
+  {
+   "row": "Next Episode",
+   "on": true
+  },
+  {
+   "row": "Recently Watched",
+   "on": true
+  },
+  {
+   "row": "Watchlist",
+   "on": true
+  },
+  {
+   "row": "Trending Anime",
+   "on": true
+  },
+  {
+   "row": "Popular Anime",
+   "on": true
+  },
+  {
+   "row": "New Episodes Today",
+   "on": false
+  },
+  {
+   "row": "Airing This Season",
+   "on": false
+  },
+  {
+   "row": "Top Rated",
+   "on": true
+  },
+  {
+   "row": "Popular Anime Movies",
+   "on": true
+  },
+  {
+   "row": "Top Rated Anime Movies",
+   "on": true
+  },
+  {
+   "row": "Recommended for You",
+   "on": true
+  },
+  {
+   "row": "Action & Adventure",
+   "on": false
+  },
+  {
+   "row": "Comedy",
+   "on": false
+  },
+  {
+   "row": "Crime",
+   "on": false
+  },
+  {
+   "row": "Dark Fantasy",
+   "on": false
+  },
+  {
+   "row": "Drama",
+   "on": false
+  },
+  {
+   "row": "Epic Fantasy",
+   "on": false
+  },
+  {
+   "row": "Family",
+   "on": false
+  },
+  {
+   "row": "Fantasy Movies",
+   "on": false
+  },
+  {
+   "row": "Horror Movies",
+   "on": false
+  },
+  {
+   "row": "Kids",
+   "on": false
+  },
+  {
+   "row": "Mystery",
+   "on": false
+  },
+  {
+   "row": "Romance Movies",
+   "on": false
+  },
+  {
+   "row": "Sci-Fi & Fantasy",
+   "on": false
+  },
+  {
+   "row": "Collection",
+   "on": false
+  },
+  {
+   "row": "MDBList lists",
+   "on": false
+  },
+  {
+   "row": "Other services' rows",
+   "on": false
+  }
+ ],
+ "library": [
+  {
+   "row": "Favorites",
+   "on": true
+  },
+  {
+   "row": "Continue Watching",
+   "on": true
+  },
+  {
+   "row": "Watchlist · Movies",
+   "on": true
+  },
+  {
+   "row": "Watchlist · Shows",
+   "on": true
+  },
+  {
+   "row": "Next Episode",
+   "on": false
+  },
+  {
+   "row": "Recently Watched Shows",
+   "on": false
+  },
+  {
+   "row": "Movies in Progress",
+   "on": false
+  },
+  {
+   "row": "Recently Watched Movies",
+   "on": false
+  },
+  {
+   "row": "Recommended Movies",
+   "on": false
+  },
+  {
+   "row": "Recommended Shows",
+   "on": false
+  },
+  {
+   "row": "Movie Collection",
+   "on": false
+  },
+  {
+   "row": "TV Show Collection",
+   "on": false
+  },
+  {
+   "row": "Other services' rows",
+   "on": false
+  },
+  {
+   "row": "My Trakt lists",
+   "on": false
+  },
+  {
+   "row": "Liked Trakt lists",
+   "on": false
+  },
+  {
+   "row": "Each of your Trakt lists",
+   "on": false
+  },
+  {
+   "row": "MDBList lists",
+   "on": false
+  },
+  {
+   "row": "My MDBList lists",
+   "on": false
+  },
+  {
+   "row": "My PunchPlay lists",
+   "on": false
+  }
+ ]
+}

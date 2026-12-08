@@ -1,0 +1,556 @@
+package com.adamsbuilds.valflix.ui
+
+import android.widget.Toast
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.adamsbuilds.valflix.AppGraph
+import com.adamsbuilds.valflix.accounts.ListService
+import com.adamsbuilds.valflix.accounts.WatchlistAsList
+import com.adamsbuilds.valflix.accounts.WATCHLIST_ID
+import com.adamsbuilds.valflix.accounts.NextUp
+import com.adamsbuilds.valflix.accounts.TraktList
+import com.adamsbuilds.valflix.graph
+import com.adamsbuilds.valflix.tmdb.Details
+import com.adamsbuilds.valflix.tmdb.Episode
+import com.adamsbuilds.valflix.tmdb.MediaItem
+import com.adamsbuilds.valflix.tmdb.MediaType
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+
+private val background = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
+
+/**
+ * Where a card sits, so its hold-OK menu can offer what fits there: "Remove from list" inside one
+ * of your own lists, "Go to show/movie" on cards that skip the details page.
+ */
+data class CardContext(val list: TraktList? = null, val direct: Boolean = false)
+
+val LocalCardContext = compositionLocalOf { CardContext() }
+
+/** The hold-OK menu for any card: which card (or season, or list tile) it was opened on. */
+object CardMenu {
+    data class Target(
+        val item: MediaItem,
+        val episode: Episode? = null,
+        /** A whole season of the show (the season row on a show page). */
+        val season: Int? = null,
+        val context: CardContext = CardContext(),
+    )
+
+    var target by mutableStateOf<Target?>(null)
+        private set
+
+    /** A list tile (a Trakt list as a card). */
+    var list by mutableStateOf<TraktList?>(null)
+        private set
+
+    fun open(item: MediaItem, episode: Episode? = null, context: CardContext = CardContext()) { target = Target(item, episode, context = context) }
+    fun openSeason(item: MediaItem, season: Int) { target = Target(item, season = season) }
+    fun openList(list: TraktList) { this.list = list }
+    fun close() { target = null; list = null }
+}
+
+/**
+ * What's on each of your lists this session, so "Add to list…" can tick the ones a title is already on
+ * without asking Trakt for every list each time. Changes made here keep it up to date.
+ */
+object ListMembership {
+    private val items = HashMap<String, MutableSet<Pair<MediaType, Int>>>()
+    private fun key(l: TraktList) = l.service + ":" + l.user + "/" + l.id
+
+    suspend fun of(service: ListService, l: TraktList): Set<Pair<MediaType, Int>> =
+        items[key(l)] ?: service.listItems(l.user, l.id).toMutableSet().also { items[key(l)] = it }
+
+    fun added(l: TraktList, ref: Pair<MediaType, Int>) { items[key(l)]?.add(ref) }
+    fun removed(l: TraktList, ref: Pair<MediaType, Int>) { items[key(l)]?.remove(ref) }
+    fun forget(l: TraktList) { items.remove(key(l)) }
+    /** A service's watchlist changed outside "Add to list…". */
+    fun forgetWatchlist(serviceId: String) { items.keys.removeAll { it.startsWith("$serviceId:") && it.endsWith("/$WATCHLIST_ID") } }
+}
+
+/** Where a list opens as a grid: "trakt:<owner>/<id>" for Trakt, "list:<service>:<id>" for the others. */
+fun listPath(list: TraktList): String =
+    if (list.service == "trakt") "trakt:${list.user}/${list.id}" else "list:${list.service}:${list.id}"
+
+/** A list's title on its grid page: "Name · owner" when someone else's. */
+fun listTitle(list: TraktList): String = if (list.userName.isNotBlank()) "${list.name} · ${list.userName}" else list.name
+
+
+/** What "Add to list…" offers, service by service: its watchlist first, then its lists. */
+fun AppGraph.listTargets(): List<ListService> = providers.linkedServices().flatMap { t ->
+    listOfNotNull<ListService>(
+        if (t.hasWatchlist) WatchlistAsList(t) else null,
+        listServices().firstOrNull { it.id == t.id },
+    )
+}
+
+/** "S2 E4" on a personal-row card -> (2, 4). */
+private fun episodeFromLabel(label: String): Pair<Int, Int>? =
+    Regex("""S(\d+)\s*E(\d+)""").find(label)?.let { it.groupValues[1].toInt() to it.groupValues[2].toInt() }
+
+/** The episode Play would start (the shared next-episode check): in progress, next aired, or S1 E1 to rewatch. */
+suspend fun nextEpisode(graph: AppGraph, d: Details): Episode? = NextUp.plan(graph, d).episode
+
+/** The episode a card is about, if any: an episode card, or a "S2 E4" card in a personal row. */
+fun episodeOfCard(item: MediaItem): Pair<Int, Int>? = if (item.type == MediaType.TV) episodeFromLabel(item.subtitle) else null
+
+/** Re-read watched state and rows so check marks, progress bars and personal rows update. */
+private fun refreshAfterChange(graph: AppGraph, type: MediaType, id: Int) {
+    background.launch {
+        if (type == MediaType.TV) runCatching {
+            val imdb = graph.tmdb.details(MediaType.TV, id)?.imdbId
+            graph.watch.loadShow(id, imdb, force = true)
+        }
+        runCatching { graph.watch.refresh(force = true) }
+        Rows.invalidatePersonal()
+    }
+}
+
+/** Has this episode aired (or has no date, so we can't tell)? */
+private fun aired(ep: Episode): Boolean = ep.airDate.isBlank() || ep.airDate <= java.time.LocalDate.now().toString()
+
+@Composable
+fun CardMenuHost() {
+    CardMenu.list?.let { ListTileMenu(it); return }
+    val t = CardMenu.target ?: return
+    if (t.season != null) { SeasonMenu(t.item, t.season); return }
+    var addToList by remember(t) { mutableStateOf(false) }
+    if (addToList) { AddToListDialog(t.item, onDone = { CardMenu.close() }); return }
+    TitleMenu(t, onAddToList = { addToList = true })
+}
+
+@Composable
+private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit) {
+    val context = LocalContext.current
+    val graph = context.graph
+    val nav = LocalNav.current
+    val l = LocalLayout.current
+    val scope = rememberCoroutineScope()
+    val item = t.item
+    val epNumbers = t.episode?.let { it.season to it.number } ?: episodeOfCard(item)
+    val mark = when {
+        item.type == MediaType.MOVIE -> graph.watch.movie(item.id)
+        epNumbers != null -> graph.watch.episode(item.id, epNumbers.first, epNumbers.second)
+        else -> null
+    }
+    // The watchlist button is the watch provider's (other services' watchlists are under Add to list…).
+    val provider = graph.providers.current
+    var onWatchlist by remember(item.id) { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(item.id) {
+        if (provider.hasWatchlist) onWatchlist = runCatching { provider.inWatchlist(item.type, item.id) }.getOrNull()
+    }
+    val firstFocus = remember { FocusRequester() }
+    val what = when {
+        epNumbers != null -> "S${epNumbers.first} E${epNumbers.second}"
+        item.type == MediaType.TV -> "show"
+        else -> "movie"
+    }
+    val sync = graph.providers
+
+    fun done(message: String) {
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        CardMenu.close()
+        refreshAfterChange(graph, item.type, item.id)
+    }
+    fun meta() = listOf(item.type.path, item.id.toString(), item.title, item.backdropPath ?: "", item.posterPath ?: "").joinToString("|")
+
+    VfDialog(onDismiss = { CardMenu.close() }) {
+        Text(item.title, color = VF.Text, fontSize = l.pageTitle * 0.8f, fontWeight = FontWeight.Bold, maxLines = 2)
+        if (epNumbers != null) Text(what, color = VF.TextDim, fontSize = l.meta)
+        Spacer(Modifier.height(16.dp))
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.widthIn(min = 300.dp).heightIn(max = l.screenH * 0.7f).verticalScroll(rememberScrollState()),
+        ) {
+            PillButton(if (epNumbers != null) "Choose source for $what" else "Choose source", focusRequester = firstFocus, primary = true, onClick = {
+                scope.launch {
+                    val details = runCatching { graph.tmdb.details(item.type, item.id) }.getOrNull()
+                    if (details == null) { Toast.makeText(context, "Couldn't load this title.", Toast.LENGTH_SHORT).show(); return@launch }
+                    val ep = when {
+                        item.type == MediaType.MOVIE -> null
+                        epNumbers != null -> t.episode ?: graph.tmdb.season(item.id, epNumbers.first).firstOrNull { it.number == epNumbers.second }
+                        else -> nextEpisode(graph, details)
+                    }
+                    if (item.type == MediaType.TV && ep == null) { Toast.makeText(context, "Couldn't find the next episode.", Toast.LENGTH_SHORT).show(); return@launch }
+                    CardMenu.close()
+                    nav.push(Screen.Sources(details, ep, choose = true))
+                }
+            })
+            // Cards that skip the details page still get there from here.
+            if (t.context.direct) PillButton(if (item.type == MediaType.TV) "Go to show" else "Go to movie", onClick = {
+                CardMenu.close()
+                nav.open(item)
+            })
+            if (mark != null) {
+                val key = graph.prefs.progressKey(item.id, epNumbers?.first, epNumbers?.second)
+                if (!mark.watched) PillButton("Mark $what as watched", onClick = {
+                    graph.prefs.saveProgress(key, 1, 1, meta())
+                    scope.launch {
+                        sync.markWatched(item.type, item.id, epNumbers?.first, epNumbers?.second)
+                        done("Marked as watched")
+                    }
+                }) else PillButton("Mark $what as unwatched", onClick = {
+                    graph.prefs.clearProgress(key)
+                    scope.launch {
+                        sync.markUnwatched(item.type, item.id, epNumbers?.first, epNumbers?.second)
+                        done("Marked as unwatched")
+                    }
+                })
+            } else {
+                // A whole show: every aired episode at once.
+                PillButton("Mark show as watched", onClick = {
+                    scope.launch {
+                        val ok = sync.markWatched(MediaType.TV, item.id)
+                        done(if (ok) "Every aired episode marked as watched" else "Couldn't mark every episode. Try again")
+                    }
+                })
+                PillButton("Mark show as unwatched", onClick = {
+                    graph.prefs.allProgress().filter { it.key.startsWith("e:${item.id}:") }.forEach { graph.prefs.clearProgress(it.key) }
+                    scope.launch {
+                        sync.markUnwatched(MediaType.TV, item.id)
+                        done("Marked as unwatched")
+                    }
+                })
+            }
+            PillButton("Clear progress", onClick = {
+                val prefix = if (item.type == MediaType.MOVIE) "m:${item.id}" else if (epNumbers != null) "e:${item.id}:${epNumbers.first}:${epNumbers.second}" else "e:${item.id}:"
+                graph.prefs.allProgress().filter { it.key == prefix || (epNumbers == null && it.key.startsWith(prefix)) }
+                    .forEach { graph.prefs.clearProgress(it.key) }
+                scope.launch {
+                    sync.clearPlayback(item.type, item.id, epNumbers?.first, epNumbers?.second)
+                    done("Progress cleared")
+                }
+            })
+            if (provider.hasWatchlist) {
+                val on = onWatchlist
+                PillButton(
+                    when (on) { null -> "Watchlist…"; true -> "Remove from Watchlist"; false -> "Add to Watchlist" },
+                    onClick = {
+                        if (on != null) scope.launch {
+                            val ok = if (on) provider.removeFromWatchlist(item.type, item.id) else provider.addToWatchlist(item.type, item.id)
+                            if (ok) { UiCache.clear(); ListMembership.forgetWatchlist(provider.id) }
+                            done(if (!ok) "${provider.name} didn't accept that" else if (on) "Removed from your watchlist" else "Added to your watchlist")
+                        }
+                    },
+                )
+            }
+            // Favorites are this device's own (Library); an episode card favorites its show.
+            val fav = graph.favorites.has(item.type, item.id)
+            PillButton(if (fav) "Remove from Favorites" else "Add to Favorites", onClick = {
+                scope.launch {
+                    val now = toggleFavorite(graph, item)
+                    Toast.makeText(context, if (now) "Added to your favorites" else "Removed from your favorites", Toast.LENGTH_SHORT).show()
+                    CardMenu.close()
+                }
+            })
+            if (graph.listTargets().isNotEmpty()) {
+                // An episode goes on a list as its show.
+                PillButton("Add to list…", onClick = onAddToList)
+            }
+            // Inside one of your own lists: take it off.
+            val inList = t.context.list
+            val service = inList?.let { l0 -> graph.listServices().firstOrNull { it.id == l0.service } }
+            if (inList != null && service != null) {
+                PillButton("Remove from ${inList.name}", onClick = {
+                    scope.launch {
+                        val r = service.removeFromList(inList, item.type, item.id)
+                        if (r.ok) {
+                            ListMembership.removed(inList, item.type to item.id)
+                            ListEvents.changed(inList, item.type to item.id)
+                        }
+                        Toast.makeText(context, if (r.ok) "Removed from ${inList.name}" else r.error ?: "That didn't work", Toast.LENGTH_SHORT).show()
+                        CardMenu.close()
+                    }
+                })
+            }
+        }
+        RequestFocusOnce(firstFocus)
+    }
+}
+
+/** Tells open list grids and rows that a list's contents changed. */
+object ListEvents {
+    var version by androidx.compose.runtime.mutableIntStateOf(0)
+        private set
+    var last: TraktList? = null
+        private set
+    /** The title just taken off [last], if that's what changed. */
+    var removed: Pair<MediaType, Int>? = null
+        private set
+
+    fun changed(list: TraktList, removedRef: Pair<MediaType, Int>? = null) {
+        last = list
+        removed = removedRef
+        // Something was added: an open copy of that list would be missing it.
+        if (removedRef == null) GridCache.drop(listPath(list))
+        UiCache.clearPrefix("p:tl:")
+        UiCache.clearPrefix("p:trakt_")
+        UiCache.clearPrefix("p:lists:")
+        UiCache.clearPrefix("p:svc:")
+        UiCache.clearPrefix("mdblist")
+        UiCache.clearPrefix("grid:trakt:")
+        UiCache.clearPrefix("grid:list:")
+        version++
+    }
+}
+
+/** Your lists with a tick on the ones this title is already on. Picking one adds it, or takes it off if ticked. */
+@Composable
+private fun AddToListDialog(item: MediaItem, onDone: () -> Unit) {
+    val context = LocalContext.current
+    val graph = context.graph
+    val l = LocalLayout.current
+    val scope = rememberCoroutineScope()
+    val ref = item.type to item.id
+    // Each service's lists, and which already have this title (null = still checking).
+    var lists by remember { mutableStateOf<List<Pair<ListService, TraktList>>?>(null) }
+    val onList = remember { mutableStateMapOf<String, Boolean>() }
+    var busy by remember { mutableStateOf<String?>(null) }
+    fun key(lst: TraktList) = lst.service + ":" + lst.user + "/" + lst.id
+    LaunchedEffect(item.id) {
+        val all = graph.listTargets().flatMap { s -> runCatching { s.myLists() }.getOrDefault(emptyList()).map { s to it } }
+        lists = all
+        coroutineScope {
+            all.map { (s, lst) -> async { onList[key(lst)] = runCatching { ref in ListMembership.of(s, lst) }.getOrDefault(false) } }.awaitAll()
+        }
+    }
+    val firstFocus = remember { FocusRequester() }
+    // "New … list": name it, it's made on that service and the title goes straight on it.
+    var naming by remember { mutableStateOf<ListService?>(null) }
+    val creators = graph.listServices().filter { it.canCreate }
+    naming?.let { service ->
+        InputDialog(
+            title = "New ${service.name} list",
+            help = "Name your new ${service.name} list. ${item.title} will be added to it. New lists are private.",
+            onDismiss = { naming = null },
+            submitLabel = "Create",
+            busyLabel = "Creating…",
+            placeholder = "List name",
+        ) { name ->
+            if (name.isBlank()) return@InputDialog "Type a name for the list"
+            val (made, lst) = service.createList(name)
+            if (!made.ok || lst == null) return@InputDialog made.error ?: "That didn't work"
+            val added = service.addToList(lst, item.type, item.id)
+            lists = lists.orEmpty() + (service to lst)
+            onList[key(lst)] = added.ok
+            ListEvents.changed(lst)
+            Rows.invalidatePersonal()
+            UiCache.clearPrefix("p:trakt_lists")
+            UiCache.clearPrefix("p:lists:")
+            UiCache.clearPrefix("mdblist")
+            Toast.makeText(
+                context,
+                if (added.ok) "Made ${lst.name} and added ${item.title}" else "Made ${lst.name}, but adding didn't work: ${added.error ?: ""}",
+                Toast.LENGTH_LONG,
+            ).show()
+            null
+        }
+        return
+    }
+    VfDialog(onDismiss = onDone) {
+        Text("Add to list", color = VF.Text, fontSize = l.pageTitle * 0.8f, fontWeight = FontWeight.Bold)
+        Text(item.title, color = VF.TextDim, fontSize = l.meta, maxLines = 1)
+        Spacer(Modifier.height(16.dp))
+        val all = lists
+        when {
+            all == null -> Loading()
+            all.isEmpty() -> {
+                Text("You don't have any lists yet.", color = VF.TextDim, fontSize = l.body)
+                Spacer(Modifier.height(16.dp))
+                creators.forEachIndexed { i, svc ->
+                    PillButton("+  New ${svc.name} list…", onClick = { naming = svc },
+                        focusRequester = if (i == 0) firstFocus else null, primary = i == 0)
+                }
+            }
+            else -> Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.widthIn(min = 320.dp).heightIn(max = l.screenH * 0.65f).verticalScroll(rememberScrollState()),
+            ) {
+                val services = all.map { it.first.name }.distinct()
+                all.forEachIndexed { index, (service, lst) ->
+                    if (services.size > 1 && (index == 0 || all[index - 1].first.name != service.name)) {
+                        Text(service.name, color = VF.TextFaint, fontSize = l.small, fontWeight = FontWeight.Bold)
+                    }
+                    val k = key(lst)
+                    val state = onList[k]
+                    val label = when {
+                        busy == k -> "Saving…  ${lst.name}"
+                        state == null -> lst.name + "  …"
+                        state -> "✓  ${lst.name}"
+                        else -> lst.name
+                    }
+                    PillButton(label, focusRequester = if (index == 0) firstFocus else null, onClick = {
+                        if (state == null || busy != null) return@PillButton
+                        busy = k
+                        scope.launch {
+                            val r = if (state) service.removeFromList(lst, item.type, item.id) else service.addToList(lst, item.type, item.id)
+                            busy = null
+                            if (r.ok) {
+                                onList[k] = !state
+                                if (state) ListMembership.removed(lst, ref) else ListMembership.added(lst, ref)
+                                ListEvents.changed(lst, if (state) ref else null)
+                                Toast.makeText(context, if (state) "Removed from ${lst.name}" else "Added to ${lst.name}", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, r.error ?: "That didn't work", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    })
+                }
+                creators.forEach { svc -> PillButton("+  New ${svc.name} list…", onClick = { naming = svc }) }
+            }
+        }
+        RequestFocusOnce(firstFocus, key = lists == null)
+    }
+}
+
+/** Hold OK on a season: mark every aired episode in it watched or unwatched. */
+@Composable
+private fun SeasonMenu(item: MediaItem, season: Int) {
+    val context = LocalContext.current
+    val graph = context.graph
+    val l = LocalLayout.current
+    val scope = rememberCoroutineScope()
+    var episodes by remember { mutableStateOf<List<Episode>?>(null) }
+    LaunchedEffect(item.id, season) { episodes = runCatching { graph.tmdb.season(item.id, season) }.getOrDefault(emptyList()) }
+    val firstFocus = remember { FocusRequester() }
+    val sync = graph.providers
+    val name = if (season == 0) "Specials" else "Season $season"
+    fun meta() = listOf(item.type.path, item.id.toString(), item.title, item.backdropPath ?: "", item.posterPath ?: "").joinToString("|")
+    fun done(message: String) {
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        CardMenu.close()
+        refreshAfterChange(graph, MediaType.TV, item.id)
+    }
+    VfDialog(onDismiss = { CardMenu.close() }) {
+        Text(item.title, color = VF.Text, fontSize = l.pageTitle * 0.8f, fontWeight = FontWeight.Bold, maxLines = 2)
+        Text(name, color = VF.TextDim, fontSize = l.meta)
+        Spacer(Modifier.height(16.dp))
+        val eps = episodes
+        if (eps == null) Loading() else {
+            val airedEps = eps.filter(::aired)
+            val watched = airedEps.count { graph.watch.episode(item.id, it.season, it.number).watched }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.widthIn(min = 300.dp)) {
+                val allWatched = airedEps.isNotEmpty() && watched == airedEps.size
+                if (!allWatched) PillButton("Mark $name as watched", focusRequester = firstFocus, primary = true, onClick = {
+                    // Oldest first, so the newest episode counts as the last one watched.
+                    graph.prefs.markWatchedLocally(airedEps.map { graph.prefs.progressKey(item.id, it.season, it.number) }, meta())
+                    scope.launch {
+                        sync.markWatched(MediaType.TV, item.id, season, null)
+                        done("$name marked as watched")
+                    }
+                })
+                if (watched > 0) PillButton("Mark $name as unwatched", focusRequester = if (allWatched) firstFocus else null, primary = allWatched, onClick = {
+                    graph.prefs.allProgress().filter { it.key.startsWith("e:${item.id}:$season:") }.forEach { graph.prefs.clearProgress(it.key) }
+                    scope.launch {
+                        sync.markUnwatched(MediaType.TV, item.id, season, null)
+                        done("$name marked as unwatched")
+                    }
+                })
+                if (airedEps.isEmpty()) {
+                    Text("Nothing in this season has aired yet.", color = VF.TextDim, fontSize = l.body)
+                    PillButton("OK", focusRequester = firstFocus, onClick = { CardMenu.close() })
+                }
+            }
+            RequestFocusOnce(firstFocus)
+        }
+    }
+}
+
+/** Hold OK on a list tile: like or unlike it (lists you made can't be liked), or open it. */
+@Composable
+private fun ListTileMenu(list: TraktList) {
+    val context = LocalContext.current
+    val graph = context.graph
+    val nav = LocalNav.current
+    val l = LocalLayout.current
+    val scope = rememberCoroutineScope()
+    val firstFocus = remember { FocusRequester() }
+    val trakt = graph.trakt
+    // Liking is a Trakt thing; lists from other services just open.
+    val isTrakt = list.service == "trakt"
+    val mine = !isTrakt || trakt.cachedMyLists().any { it.id == list.id && it.user == list.user }
+    var liked by remember(list.id) { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(list.id) {
+        if (trakt.linked && !mine) liked = runCatching { trakt.likedLists().any { it.id == list.id } }.getOrNull() ?: false
+    }
+    var busy by remember { mutableStateOf(false) }
+    VfDialog(onDismiss = { CardMenu.close() }) {
+        Text(list.name, color = VF.Text, fontSize = l.pageTitle * 0.8f, fontWeight = FontWeight.Bold, maxLines = 2)
+        if (list.userName.isNotBlank()) Text("by ${list.userName}", color = VF.TextDim, fontSize = l.meta)
+        Spacer(Modifier.height(16.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.widthIn(min = 300.dp)) {
+            PillButton("Open list", focusRequester = firstFocus, primary = true, onClick = {
+                CardMenu.close()
+                nav.push(Screen.Grid(listTitle(list), listPath(list)))
+            })
+            when {
+                mine -> {}
+                !trakt.linked -> PillButton("Like list (link Trakt first)", onClick = {
+                    CardMenu.close()
+                    Toast.makeText(context, "Link Trakt in Settings > Accounts to like lists.", Toast.LENGTH_LONG).show()
+                })
+                else -> {
+                    val on = liked
+                    PillButton(
+                        when { busy -> "Saving…"; on == null -> "Like…"; on -> "Unlike list"; else -> "Like list" },
+                        onClick = {
+                            if (on == null || busy) return@PillButton
+                            busy = true
+                            scope.launch {
+                                val r = if (on) trakt.unlike(list) else trakt.like(list)
+                                busy = false
+                                if (r.ok) {
+                                    UiCache.clearPrefix("p:trakt_liked")
+                                    Rows.invalidatePersonal()
+                                }
+                                Toast.makeText(context, if (!r.ok) r.error ?: "That didn't work" else if (on) "Unliked ${list.name}" else "Liked ${list.name}", Toast.LENGTH_SHORT).show()
+                                CardMenu.close()
+                            }
+                        },
+                    )
+                }
+            }
+        }
+        RequestFocusOnce(firstFocus)
+    }
+}
+
+/**
+ * Adds a title to favorites, or takes it off; true when it's now a favorite. Whether it goes under
+ * Favorite Anime is worked out when it's added (from TMDb when the card doesn't say).
+ */
+suspend fun toggleFavorite(graph: AppGraph, item: MediaItem): Boolean {
+    if (graph.favorites.has(item.type, item.id)) {
+        graph.favorites.remove(item.type, item.id)
+        Rows.invalidateFavorites()
+        return false
+    }
+    val full = if (item.genreIds.isEmpty()) runCatching { graph.tmdb.basic(item.type, item.id) }.getOrNull() ?: item else item
+    val anime = runCatching { com.adamsbuilds.valflix.tmdb.AnimeRule.isAnime(graph.tmdb, full) }.getOrDefault(false)
+    graph.favorites.add(item.type, item.id, anime)
+    Rows.invalidateFavorites()
+    return true
+}
