@@ -58,7 +58,7 @@ jobs:
       - name: Rename APK and record its version
         run: |
           cp app/build/outputs/apk/release/app-release.apk ValFlix.apk
-          CODE=$(( ${{ github.run_number }} + 120 ))
+          CODE=$(( ${{ github.run_number }} + 240 ))
           NAME=$(grep '^name=' version.properties | cut -d= -f2)
           CHANNEL=$(grep '^channel=' version.properties | cut -d= -f2)
           [ "$CHANNEL" = "test" ] && NAME="$NAME-test$CODE"

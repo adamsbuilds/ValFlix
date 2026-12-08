@@ -30,10 +30,10 @@ android {
         applicationId = "com.adamsbuilds.valflix"
         minSdk = 23
         targetSdk = 35
-        // versionCode is the CI run number plus 120, so it always goes up (Android never installs a lower one).
-        // The 120 carries on from the builds made before ValFlix moved to its own repo (they reached 118).
+        // versionCode is the CI run number plus 240, so it always goes up (Android never installs a lower one).
+        // The 240 carries on from the builds made before this repository went public (they reached 235).
         // The name comes from version.properties: published builds get its name as-is, test builds a -test label.
-        val run = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1) + 120
+        val run = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1) + 240
         val ver = Properties().apply { rootProject.file("version.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) } }
         val channel = ver.getProperty("channel", "test")
         val baseName = ver.getProperty("name", "0.1.$run")
