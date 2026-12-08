@@ -151,7 +151,10 @@ fun UpdateDialog(onDismiss: () -> Unit) {
 
     suspend fun installNow(apk: java.io.File) {
         // Android closes ValFlix to update it: a Trakt renewal under way finishes and is saved first.
-        kotlinx.coroutines.withTimeoutOrNull(15_000) { context.graph.trakt.awaitRenewal() }
+        kotlinx.coroutines.withTimeoutOrNull(15_000) {
+            context.graph.trakt.awaitRenewal()
+            com.adamsbuilds.valflix.accounts.SignIn.awaitAll()
+        }
         // Out of the way once Android has the update, so it can't be pressed again meanwhile.
         onDismiss()
         if (android.os.Build.VERSION.SDK_INT >= 31 && updater.reopensByItself(context))

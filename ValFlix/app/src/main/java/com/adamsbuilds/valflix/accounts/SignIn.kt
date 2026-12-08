@@ -1,0 +1,160 @@
+package com.adamsbuilds.valflix.accounts
+
+import com.adamsbuilds.valflix.core.AppLog
+import com.adamsbuilds.valflix.core.HttpResult
+import com.adamsbuilds.valflix.core.Prefs
+import com.adamsbuilds.valflix.core.str
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
+
+/**
+ * Keeps one service's code sign-in renewed without losing it (PunchPlay, MDBList, Simkl, Real-Debrid;
+ * Trakt has its own copy of the same rules).
+ *
+ * At most services a renewal code works once: the service swaps it for a new pair, and sending the old
+ * one again later ends the whole sign-in. So a renewal is sent once (never quietly resent by the
+ * network library), runs one at a time, and its new pair is on storage before anything else happens,
+ * so an update or Android closing ValFlix a moment later can't lose it. A renewal that got no answer
+ * is resent with the same code only where the service allows it within a short window ([quickRetries],
+ * PunchPlay: 60 seconds); otherwise it waits a minute.
+ *
+ * When the service says the sign-in is gone, ValFlix stops sending it requests, Settings says
+ * "Sign-in expired", and Home says so once, until it's linked again.
+ */
+class SignIn(
+    private val prefs: Prefs,
+    /** Settings prefix and log tag, e.g. "punchplay". */
+    private val tag: String,
+    val service: String,
+    private val tokenKey: String,
+    private val refreshKey: String,
+    private val expiresKey: String,
+    /** How long before the access token runs out it's renewed. */
+    private val earlySec: Long,
+    /** Resends of a renewal that got no answer, a few seconds apart, with the same code. */
+    private val quickRetries: Int = 0,
+    /** Sends the renewal once (Http.postJsonOnce / postFormOnce). */
+    private val send: suspend (code: String) -> HttpResult,
+    /** What to store from a new sign-in (linked or renewed). */
+    private val values: (JSONObject) -> Map<String, Any?>,
+) {
+    enum class Renewal { RENEWED, NOT_DUE, GONE, NO_ANSWER }
+
+    private val lock = Mutex()
+    @Volatile private var pausedUntil = 0L
+    @Volatile private var forcedAt = 0L
+    @Volatile private var lastForced = Renewal.NOT_DUE
+    private val rejectedKey = "$tag.rejected"
+
+    init { all += this }
+
+    /** The service no longer accepts this sign-in: it has to be linked again. */
+    val rejected: Boolean get() = prefs.bool(rejectedKey, false)
+
+    /** A new sign-in (linked or renewed), on storage at once. */
+    fun save(o: JSONObject) {
+        prefs.setNow(values(o) + (rejectedKey to null))
+        pausedUntil = 0L
+        alerts.value = alerts.value - service
+    }
+
+    /** Unlinked: forget that it was refused. */
+    fun forget() {
+        prefs.remove(rejectedKey)
+        alerts.value = alerts.value - service
+    }
+
+    private fun reject(why: String) {
+        if (!rejected) {
+            prefs.setNow(mapOf(rejectedKey to true))
+            AppLog.w(tag, "$why: no more $service requests until it's linked again")
+        }
+        alerts.value = alerts.value + service
+    }
+
+    /** Renews when it's due (or [force], at most once a minute). */
+    suspend fun ensureFresh(force: Boolean = false): Renewal = lock.withLock {
+        if (rejected) return@withLock Renewal.GONE
+        val code = prefs.str(refreshKey)
+        if (code.isBlank() || prefs.str(tokenKey).isBlank()) return@withLock Renewal.NOT_DUE
+        val now = System.currentTimeMillis()
+        if (now < pausedUntil) return@withLock Renewal.NO_ANSWER
+        if (force) {
+            // Several calls refused at once: one renewal is enough.
+            if (now - forcedAt < 60_000) return@withLock lastForced
+            forcedAt = now
+        } else {
+            val expires = prefs.long(expiresKey)
+            if (expires == 0L || now / 1000 < expires - earlySec) return@withLock Renewal.NOT_DUE
+        }
+        renew(code).also { if (force) lastForced = it }
+    }
+
+    private suspend fun renew(code: String): Renewal {
+        var last = ""
+        for (attempt in 0..quickRetries) {
+            if (attempt > 0) delay(5_000L * attempt)
+            val r = send(code)
+            val o = r.obj()?.takeIf { it.str("access_token") != null }
+            if (o != null) {
+                save(o)
+                val until = prefs.long(expiresKey).takeIf { it > 0 }?.let {
+                    " (good until " + java.text.SimpleDateFormat("MMM d HH:mm", java.util.Locale.US).format(java.util.Date(it * 1000)) + ")"
+                }.orEmpty()
+                AppLog.i(tag, "sign-in renewed" + (if (attempt > 0) " on try ${attempt + 1}" else "") + until)
+                return Renewal.RENEWED
+            }
+            last = "HTTP ${r.code} ${r.body.take(160)}"
+            // A clear refusal: the code is spent or the sign-in was ended on the service.
+            if (r.code in listOf(400, 401, 403)) {
+                reject("$service ended this sign-in ($last)")
+                return Renewal.GONE
+            }
+            // Too many requests: the code wasn't used, so wait rather than resend.
+            if (r.code == 429) break
+            // No answer or a server error: the service may have taken the code, so resend it while that's allowed.
+        }
+        pausedUntil = System.currentTimeMillis() + 60_000
+        AppLog.w(tag, "couldn't renew the sign-in: $last (trying again in a minute)")
+        return Renewal.NO_ANSWER
+    }
+
+    /**
+     * A signed-in request: renewed first when due; a 401 renews once and tries again. Nothing is sent
+     * once the sign-in is known to be gone.
+     */
+    suspend fun call(request: suspend () -> HttpResult): HttpResult {
+        if (rejected) {
+            alerts.value = alerts.value + service
+            return HttpResult(401, """{"error":"signin_expired","message":"$service sign-in expired. Link $service again in Settings › Accounts"}""")
+        }
+        ensureFresh()
+        var r = request()
+        if (r.code == 401) {
+            when (ensureFresh(force = true)) {
+                Renewal.RENEWED -> {
+                    r = request()
+                    if (r.code == 401) AppLog.w(tag, "still refused after renewing the sign-in: ${r.body.take(160)}")
+                }
+                Renewal.NOT_DUE, Renewal.NO_ANSWER -> Unit
+                Renewal.GONE -> return HttpResult(401, """{"error":"signin_expired","message":"$service sign-in expired. Link $service again in Settings › Accounts"}""")
+            }
+        }
+        return r
+    }
+
+    /** Waits for a renewal that's under way to finish and be saved (before an update closes ValFlix). */
+    suspend fun await() { lock.withLock { } }
+
+    companion object {
+        private val all = java.util.concurrent.CopyOnWriteArrayList<SignIn>()
+
+        /** Services whose sign-in was found gone this session (Home tells the user once). */
+        val alerts = MutableStateFlow<Set<String>>(emptySet())
+
+        suspend fun awaitAll() { all.forEach { it.await() } }
+    }
+}

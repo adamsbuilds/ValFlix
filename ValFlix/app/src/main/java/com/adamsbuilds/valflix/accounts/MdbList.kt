@@ -35,7 +35,7 @@ object RatingSources {
         "myanimelist" to "MyAnimeList",
     )
 
-    /** The setting for one source; every source starts switched on. */
+    /** The setting for one source; every source starts switched on, except Roger Ebert and MyAnimeList on new installs. */
     fun key(source: String) = "ratings.src.$source"
 }
 
@@ -60,8 +60,31 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
     override val linked: Boolean get() = token.isNotBlank() || key.isNotBlank()
     override fun unlink() {
         prefs.remove("mdblist.key", "mdblist.token", "mdblist.refresh", "mdblist.expires")
+        signIn.forget()
         watched.drop(); playback.drop(); watchlist.drop()
     }
+
+    override val needsRelink: Boolean get() = token.isNotBlank() && signIn.rejected
+
+    /** A code sign-in lasts about 30 days and is renewed a day early; a key link needs no renewing. */
+    private val signIn = SignIn(
+        prefs, "mdblist", "MDBList", "mdblist.token", "mdblist.refresh", "mdblist.expires",
+        earlySec = 86400,
+        send = { code -> Http.postFormOnce("${api}oauth/token/", listOf("grant_type" to "refresh_token", "refresh_token" to code, "client_id" to clientId)) },
+        values = { o ->
+            buildMap {
+                put("mdblist.token", o.optString("access_token"))
+                o.str("refresh_token")?.let { put("mdblist.refresh", it) }
+                put("mdblist.expires", System.currentTimeMillis() / 1000 + o.optLong("expires_in", 2_592_000L))
+                // The token takes over from a key linked before.
+                put("mdblist.key", null)
+            }
+        },
+    )
+
+    /** Code sign-ins go through [signIn]; a key link is sent as it is. */
+    private suspend fun authed(request: suspend () -> HttpResult): HttpResult =
+        if (token.isNotBlank()) signIn.call(request) else request()
 
     /** Signed in with a code: the token goes in a header. Linked with a key: the key goes on the address. */
     private fun url(path: String): String =
@@ -70,17 +93,13 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
     private fun headers(): Map<String, String> =
         if (token.isNotBlank()) mapOf("Authorization" to "Bearer $token") else emptyMap()
 
-    private suspend fun get(path: String): HttpResult {
-        ensureFresh()
-        return reads.call { Http.get(url(path), headers(), timeoutSec = 45) }
-            .also { if (!it.ok) AppLog.w("mdblist", "GET ${path.substringBefore('?')} -> HTTP ${it.code} ${it.body.take(160)}") }
-    }
+    private suspend fun get(path: String): HttpResult =
+        authed { reads.call { Http.get(url(path), headers(), timeoutSec = 45) } }
+            .also { if (!it.ok && !it.body.contains("signin_expired")) AppLog.w("mdblist", "GET ${path.substringBefore('?')} -> HTTP ${it.code} ${it.body.take(160)}") }
 
-    private suspend fun post(path: String, body: JSONObject): HttpResult {
-        ensureFresh()
-        return writes.call { Http.postJson(url(path), body.toString(), headers()) }
-            .also { if (!it.ok) AppLog.w("mdblist", "POST $path -> HTTP ${it.code} ${it.body.take(160)}") }
-    }
+    private suspend fun post(path: String, body: JSONObject): HttpResult =
+        authed { writes.call { Http.postJson(url(path), body.toString(), headers()) } }
+            .also { if (!it.ok && !it.body.contains("signin_expired")) AppLog.w("mdblist", "POST $path -> HTTP ${it.code} ${it.body.take(160)}") }
 
     // ---- Sign-in: device code (with QR), or an API key as the fallback ----
 
@@ -110,7 +129,7 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
             )
             val body = r.obj()
             when (body?.str("error")) {
-                null -> if (body?.str("access_token") != null) { saveToken(body); PollResult.DONE } else PollResult.PENDING
+                null -> if (body?.str("access_token") != null) { signIn.save(body); PollResult.DONE } else PollResult.PENDING
                 "authorization_pending", "slow_down" -> PollResult.PENDING
                 "expired_token" -> { reason = "The code expired before it was approved. Close this and try again."; PollResult.FAILED }
                 "access_denied" -> { reason = "The sign-in was turned down on MDBList."; PollResult.FAILED }
@@ -120,30 +139,11 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
         }
     }
 
-    private fun saveToken(o: JSONObject) {
-        prefs.set("mdblist.token", o.optString("access_token"))
-        o.str("refresh_token")?.let { prefs.set("mdblist.refresh", it) }
-        prefs.set("mdblist.expires", System.currentTimeMillis() / 1000 + o.optLong("expires_in", 2_592_000L))
-        // The token takes over from a key linked before.
-        prefs.remove("mdblist.key")
-    }
-
-    private val refreshLock = kotlinx.coroutines.sync.Mutex()
-
-    /** Renews a code sign-in shortly before it runs out (they last about 30 days). */
-    private suspend fun ensureFresh() = refreshLock.withLock {
-        val refresh = prefs.str("mdblist.refresh")
-        val expires = prefs.long("mdblist.expires")
-        if (token.isBlank() || refresh.isBlank() || expires == 0L || System.currentTimeMillis() / 1000 < expires - 86400) return@withLock
-        val r = Http.postForm("${api}oauth/token/", listOf("grant_type" to "refresh_token", "refresh_token" to refresh, "client_id" to clientId))
-        r.obj()?.takeIf { it.str("access_token") != null }?.let { saveToken(it) }
-            ?: AppLog.w("mdblist", "refresh -> HTTP ${r.code} ${r.body.take(160)}")
-    }
-
     override suspend fun linkWithKey(key: String): String? {
         val res = Http.get("${api}user?apikey=${key.trim().urlEncode()}")
         if (!res.ok || res.obj()?.has("error") == true) return "MDBList didn't accept that key."
         prefs.remove("mdblist.token", "mdblist.refresh", "mdblist.expires")
+        signIn.forget()
         prefs.set("mdblist.key", key.trim())
         return null
     }

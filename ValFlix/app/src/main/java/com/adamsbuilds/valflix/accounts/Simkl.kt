@@ -32,10 +32,33 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
     override val linked: Boolean get() = prefs.str("simkl.token").isNotBlank()
     override fun unlink() {
         prefs.remove("simkl.token", "simkl.refresh", "simkl.expires")
+        signIn.forget()
         library.drop(); playback.drop()
     }
 
     private val ua = "ValFlix/${BuildConfig.VERSION_NAME}"
+
+    override val needsRelink: Boolean get() = linked && signIn.rejected
+
+    /** Access tokens last 7 days and are renewed a day early; refresh tokens last 180 days and roll on. */
+    private val signIn = SignIn(
+        prefs, "simkl", "Simkl", "simkl.token", "simkl.refresh", "simkl.expires",
+        earlySec = 86400,
+        send = { code ->
+            Http.postFormOnce(
+                "${api}oauth2/token",
+                listOf("grant_type" to "refresh_token", "client_id" to clientId, "refresh_token" to code),
+                mapOf("User-Agent" to ua),
+            )
+        },
+        values = { o ->
+            buildMap {
+                put("simkl.token", o.optString("access_token"))
+                o.str("refresh_token")?.let { put("simkl.refresh", it) }
+                put("simkl.expires", System.currentTimeMillis() / 1000 + o.optLong("expires_in", 7 * 86400L))
+            }
+        },
+    )
 
     /** The IMDb id Simkl has for a TMDb title. Needs no sign-in, only ValFlix's own Client ID. */
     suspend fun imdbFor(isMovie: Boolean, tmdbId: Int): String? {
@@ -83,18 +106,14 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
         return h
     }
 
-    private suspend fun get(path: String): HttpResult {
-        ensureFresh()
-        return reads.call { Http.get(url(path), headers(), timeoutSec = 45) }.also { logFail("GET $path", it) }
-    }
+    private suspend fun get(path: String): HttpResult =
+        signIn.call { reads.call { Http.get(url(path), headers(), timeoutSec = 45) } }.also { logFail("GET $path", it) }
 
-    private suspend fun post(path: String, body: JSONObject): HttpResult {
-        ensureFresh()
-        return writes.call { Http.postJson(url(path), body.toString(), headers()) }.also { logFail("POST $path", it) }
-    }
+    private suspend fun post(path: String, body: JSONObject): HttpResult =
+        signIn.call { writes.call { Http.postJson(url(path), body.toString(), headers()) } }.also { logFail("POST $path", it) }
 
     private fun logFail(what: String, r: HttpResult) {
-        if (!r.ok) AppLog.w("simkl", "$what -> HTTP ${r.code} ${r.body.take(160)}")
+        if (!r.ok && !r.body.contains("signin_expired")) AppLog.w("simkl", "$what -> HTTP ${r.code} ${r.body.take(160)}")
     }
 
     // ---- Sign-in ----
@@ -129,7 +148,7 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
             val body = r.obj()
             val error = body?.str("error")
             when {
-                r.ok && body?.str("access_token") != null -> { save(body); PollResult.DONE }
+                r.ok && body?.str("access_token") != null -> { signIn.save(body); PollResult.DONE }
                 // Waiting for approval (Simkl never says "denied": the dialog's own timeout ends it).
                 error == "authorization_pending" || error == "slow_down" || r.code == -1 || r.code == 429 -> PollResult.PENDING
                 error == "expired_token" -> { reason = "The code expired before it was approved. Close this and try again."; PollResult.FAILED }
@@ -137,27 +156,6 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
                 else -> PollResult.PENDING
             }
         }
-    }
-
-    private fun save(o: JSONObject) {
-        prefs.set("simkl.token", o.optString("access_token"))
-        o.str("refresh_token")?.let { prefs.set("simkl.refresh", it) }
-        // Access tokens last 7 days; refresh a day early.
-        prefs.set("simkl.expires", System.currentTimeMillis() / 1000 + o.optLong("expires_in", 7 * 86400L))
-    }
-
-    /** Refreshes the access token when it's close to running out (refresh tokens last 180 days and roll on). */
-    private suspend fun ensureFresh() {
-        if (!linked) return
-        val refresh = prefs.str("simkl.refresh")
-        val expires = prefs.long("simkl.expires")
-        if (refresh.isBlank() || expires == 0L || System.currentTimeMillis() / 1000 < expires - 86400) return
-        val r = Http.postForm(
-            "${api}oauth2/token",
-            listOf("grant_type" to "refresh_token", "client_id" to clientId, "refresh_token" to refresh),
-            mapOf("User-Agent" to ua),
-        )
-        r.obj()?.takeIf { it.str("access_token") != null }?.let { save(it) } ?: logFail("refresh", r)
     }
 
     override suspend fun status(): String? {
@@ -368,8 +366,7 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
                 showId(o) == tmdbId && (season == null || (ep?.optInt("season") == season && ep.optInt("number") == episode))
             }
             if (match) o.optLong("id").takeIf { it > 0 }?.let { id ->
-                ensureFresh()
-                writes.call { Http.delete(url("sync/playback/$id"), headers()) }
+                signIn.call { writes.call { Http.delete(url("sync/playback/$id"), headers()) } }
             }
         }
         changed()

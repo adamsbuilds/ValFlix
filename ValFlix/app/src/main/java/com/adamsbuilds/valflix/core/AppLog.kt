@@ -99,7 +99,7 @@ object AppLog {
         runCatching {
             sb.appendLine("Accounts: " + graph.metaAccounts.joinToString { "${it.name} ${if (it.needsRelink) "linked (sign-in refused, needs relinking)" else if (it.linked) "linked" else "-"}" })
             sb.appendLine("Watch provider: ${graph.providers.current.name}")
-            sb.appendLine("Debrid: " + graph.debrids.joinToString { "${it.name} ${if (it.linked) "linked" else "-"}" })
+            sb.appendLine("Debrid: " + graph.debrids.joinToString { "${it.name} ${if (it.needsRelink) "linked (sign-in refused, needs relinking)" else if (it.linked) "linked" else "-"}" })
             sb.appendLine("Scrapers on: " + graph.scrapers.enabledNames().joinToString())
             val p = graph.prefs
             sb.appendLine("Player mode ${p.playerMode} · autoplay ${p.autoplay} · remember source ${p.rememberSource} · match frame rate ${p.matchFrameRate} · audio sync ${p.audioOffsetMs} ms")

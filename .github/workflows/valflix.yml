@@ -84,7 +84,7 @@ jobs:
           # Screenshots are drawn for beta and official builds only; the other tests run every time.
           SCREENS="--tests '*ScreenshotTest*'"
           grep -q '^channel=test' version.properties && SCREENS=""
-          eval gradle testDebugUnitTest --no-daemon $SCREENS --tests "'*NextUpTest*'" --tests "'*ProvidersTest*'" --tests "'*SubtitlesTest*'" --tests "'*MediaInfoTest*'" --tests "'*CastTest*'" --tests "'*RowsTest*'" --tests "'*ExtrasTest*'" --tests "'*NameSearchTest*'" || status=$?
+          eval gradle testDebugUnitTest --no-daemon $SCREENS --tests "'*NextUpTest*'" --tests "'*ProvidersTest*'" --tests "'*SubtitlesTest*'" --tests "'*MediaInfoTest*'" --tests "'*CastTest*'" --tests "'*RowsTest*'" --tests "'*ExtrasTest*'" --tests "'*NameSearchTest*'" --tests "'*SignInTest*'" || status=$?
           mkdir -p app/build/screens
           for f in app/build/test-results/testDebugUnitTest/*.xml; do
             grep -o '<testsuite [^>]*>' "$f" | head -1

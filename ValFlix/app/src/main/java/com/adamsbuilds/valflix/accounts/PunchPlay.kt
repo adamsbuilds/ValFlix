@@ -9,15 +9,14 @@ import com.adamsbuilds.valflix.core.str
 import com.adamsbuilds.valflix.core.urlEncode
 import com.adamsbuilds.valflix.tmdb.MediaType
 import com.adamsbuilds.valflix.tmdb.Tmdb
-import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
  * PunchPlay.tv, signed in with a device code: history, resume points, Continue Watching, the
- * watchlist ("Planning") and lists, all by TMDb id. Refresh tokens rotate, so each new pair is saved
- * straight away. Some response shapes aren't spelled out in PunchPlay's docs, so they're read
- * leniently and anything unexpected is written to the log.
+ * watchlist ("Planning") and lists, all by TMDb id. Refresh tokens rotate on every use and an old one
+ * ends the whole connection, so renewals go through [SignIn]. Some response shapes aren't spelled out
+ * in PunchPlay's docs, so they're read leniently and anything unexpected is written to the log.
  */
 class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, DeviceLinkable, WatchTracker, ListService {
     override val id = "punchplay"
@@ -30,8 +29,28 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
     override val linked: Boolean get() = prefs.str("punchplay.token").isNotBlank()
     override fun unlink() {
         prefs.remove("punchplay.token", "punchplay.refresh", "punchplay.expires")
+        signIn.forget()
         history.drop(); inProgress.drop(); planning.drop(); collection.drop()
     }
+
+    override val needsRelink: Boolean get() = linked && signIn.rejected
+
+    /**
+     * Access tokens last an hour; refresh tokens rotate on every use. A renewal whose answer was lost
+     * may be resent with the same code within 60 seconds (PunchPlay's docs), so it's retried twice.
+     */
+    private val signIn = SignIn(
+        prefs, "punchplay", "PunchPlay", "punchplay.token", "punchplay.refresh", "punchplay.expires",
+        earlySec = 120, quickRetries = 2,
+        send = { code -> Http.postJsonOnce(base + "auth/refresh", JSONObject().put("client_id", clientId).put("refresh_token", code).toString()) },
+        values = { o ->
+            buildMap {
+                put("punchplay.token", o.optString("access_token"))
+                o.str("refresh_token")?.let { put("punchplay.refresh", it) }
+                put("punchplay.expires", System.currentTimeMillis() / 1000 + o.optLong("expires_in", 3600))
+            }
+        },
+    )
 
     private fun headers(): Map<String, String> = mapOf(
         "Content-Type" to "application/json",
@@ -40,21 +59,20 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
     )
 
     private fun log(what: String, r: HttpResult) {
-        if (!r.ok) AppLog.w("punchplay", "$what -> HTTP ${r.code} ${r.body.take(200)}")
+        // Requests skipped because the sign-in is gone aren't logged one by one ([SignIn] says it once).
+        if (!r.ok && !r.body.contains("signin_expired")) AppLog.w("punchplay", "$what -> HTTP ${r.code} ${r.body.take(200)}")
     }
 
-    private suspend fun get(path: String): HttpResult {
-        ensureFresh()
-        return reads.call { Http.get(base + path, headers(), timeoutSec = 30) }.also { log("GET ${path.substringBefore('?')}", it) }
-    }
+    private suspend fun get(path: String): HttpResult =
+        signIn.call { reads.call { Http.get(base + path, headers(), timeoutSec = 30) } }.also { log("GET ${path.substringBefore('?')}", it) }
 
-    private suspend fun send(method: String, path: String, body: JSONObject?): HttpResult {
-        ensureFresh()
-        return writes.call {
-            if (method == "DELETE" && body == null) Http.delete(base + path, headers())
-            else Http.postJson(base + path, (body ?: JSONObject()).toString(), headers(), method = method)
+    private suspend fun send(method: String, path: String, body: JSONObject?): HttpResult =
+        signIn.call {
+            writes.call {
+                if (method == "DELETE" && body == null) Http.delete(base + path, headers())
+                else Http.postJson(base + path, (body ?: JSONObject()).toString(), headers(), method = method)
+            }
         }.also { log("$method $path", it) }
-    }
 
     // ---- Sign-in ----
 
@@ -82,30 +100,12 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
             val r = Http.postJson(base + "auth/device/token", body.toString())
             val err = r.obj()?.str("error").orEmpty()
             when {
-                r.ok && r.obj()?.str("access_token") != null -> { save(r.obj()!!); PollResult.DONE }
+                r.ok && r.obj()?.str("access_token") != null -> { signIn.save(r.obj()!!); PollResult.DONE }
                 err.contains("expired") -> { reason = "The code expired before it was approved. Close this and try again."; PollResult.FAILED }
                 err.contains("denied") -> { reason = "The sign-in was turned down on PunchPlay."; PollResult.FAILED }
                 r.code == 401 && err.contains("client") -> { reason = "PunchPlay rejected ValFlix's app ($err)."; PollResult.FAILED }
                 else -> PollResult.PENDING
             }
-        }
-    }
-
-    private fun save(o: JSONObject) {
-        prefs.set("punchplay.token", o.optString("access_token"))
-        o.str("refresh_token")?.let { prefs.set("punchplay.refresh", it) }
-        prefs.set("punchplay.expires", System.currentTimeMillis() / 1000 + o.optLong("expires_in", 3600))
-    }
-
-    private val refreshLock = kotlinx.coroutines.sync.Mutex()
-
-    /** Swaps the refresh token for a new pair shortly before the access token runs out. */
-    private suspend fun ensureFresh() = refreshLock.withLock {
-        val refresh = prefs.str("punchplay.refresh")
-        val expires = prefs.long("punchplay.expires")
-        if (linked && refresh.isNotBlank() && expires > 0 && System.currentTimeMillis() / 1000 >= expires - 120) {
-            val r = Http.postJson(base + "auth/refresh", JSONObject().put("client_id", clientId).put("refresh_token", refresh).toString())
-            r.obj()?.takeIf { it.str("access_token") != null }?.let { save(it) } ?: log("refresh", r)
         }
     }
 

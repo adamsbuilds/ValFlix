@@ -171,7 +171,7 @@ private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit) {
     val sync = graph.providers
 
     fun done(message: String) {
-        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, message, if (message.length > 40) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
         CardMenu.close()
         refreshAfterChange(graph, item.type, item.id)
     }
@@ -209,14 +209,14 @@ private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit) {
                 if (!mark.watched) PillButton("Mark $what as watched", onClick = {
                     graph.prefs.saveProgress(key, 1, 1, meta())
                     scope.launch {
-                        sync.markWatched(item.type, item.id, epNumbers?.first, epNumbers?.second)
-                        done("Marked as watched")
+                        val ok = sync.markWatched(item.type, item.id, epNumbers?.first, epNumbers?.second)
+                        done(sync.outcome(ok, "Marked as watched"))
                     }
                 }) else PillButton("Mark $what as unwatched", onClick = {
                     graph.prefs.clearProgress(key)
                     scope.launch {
-                        sync.markUnwatched(item.type, item.id, epNumbers?.first, epNumbers?.second)
-                        done("Marked as unwatched")
+                        val ok = sync.markUnwatched(item.type, item.id, epNumbers?.first, epNumbers?.second)
+                        done(sync.outcome(ok, "Marked as unwatched"))
                     }
                 })
             } else {
@@ -224,14 +224,14 @@ private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit) {
                 PillButton("Mark show as watched", onClick = {
                     scope.launch {
                         val ok = sync.markWatched(MediaType.TV, item.id)
-                        done(if (ok) "Every aired episode marked as watched" else "Couldn't mark every episode. Try again")
+                        done(if (ok) "Every aired episode marked as watched" else if (sync.refusedBy.isNotEmpty()) sync.outcome(false, "Marked as watched") else "Couldn't mark every episode. Try again")
                     }
                 })
                 PillButton("Mark show as unwatched", onClick = {
                     graph.prefs.allProgress().filter { it.key.startsWith("e:${item.id}:") }.forEach { graph.prefs.clearProgress(it.key) }
                     scope.launch {
-                        sync.markUnwatched(MediaType.TV, item.id)
-                        done("Marked as unwatched")
+                        val ok = sync.markUnwatched(MediaType.TV, item.id)
+                        done(sync.outcome(ok, "Marked as unwatched"))
                     }
                 })
             }
@@ -440,7 +440,7 @@ private fun SeasonMenu(item: MediaItem, season: Int) {
     val name = if (season == 0) "Specials" else "Season $season"
     fun meta() = listOf(item.type.path, item.id.toString(), item.title, item.backdropPath ?: "", item.posterPath ?: "").joinToString("|")
     fun done(message: String) {
-        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, message, if (message.length > 40) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
         CardMenu.close()
         refreshAfterChange(graph, MediaType.TV, item.id)
     }
@@ -458,15 +458,15 @@ private fun SeasonMenu(item: MediaItem, season: Int) {
                     // Oldest first, so the newest episode counts as the last one watched.
                     graph.prefs.markWatchedLocally(airedEps.map { graph.prefs.progressKey(item.id, it.season, it.number) }, meta())
                     scope.launch {
-                        sync.markWatched(MediaType.TV, item.id, season, null)
-                        done("$name marked as watched")
+                        val ok = sync.markWatched(MediaType.TV, item.id, season, null)
+                        done(sync.outcome(ok, "$name marked as watched"))
                     }
                 })
                 if (watched > 0) PillButton("Mark $name as unwatched", focusRequester = if (allWatched) firstFocus else null, primary = allWatched, onClick = {
                     graph.prefs.allProgress().filter { it.key.startsWith("e:${item.id}:$season:") }.forEach { graph.prefs.clearProgress(it.key) }
                     scope.launch {
-                        sync.markUnwatched(MediaType.TV, item.id, season, null)
-                        done("$name marked as unwatched")
+                        val ok = sync.markUnwatched(MediaType.TV, item.id, season, null)
+                        done(sync.outcome(ok, "$name marked as unwatched"))
                     }
                 })
                 if (airedEps.isEmpty()) {

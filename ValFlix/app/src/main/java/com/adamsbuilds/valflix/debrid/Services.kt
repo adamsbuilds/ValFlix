@@ -29,7 +29,35 @@ class RealDebrid(private val prefs: Prefs) : DebridService(), DeviceLinkable {
 
     override val linked: Boolean get() = prefs.str("rd.token").isNotBlank()
 
-    override fun unlink() = prefs.remove("rd.token", "rd.refresh", "rd.client_id", "rd.secret", "rd.expires")
+    override fun unlink() {
+        prefs.remove("rd.token", "rd.refresh", "rd.client_id", "rd.secret", "rd.expires")
+        signIn.forget()
+    }
+
+    override val needsRelink: Boolean get() = linked && signIn.rejected
+
+    /** Access tokens last about an hour; the renewal code comes with this device's own client id and secret. */
+    private val signIn = com.adamsbuilds.valflix.accounts.SignIn(
+        prefs, "rd", "Real-Debrid", "rd.token", "rd.refresh", "rd.expires",
+        earlySec = 120,
+        send = { code -> exchange(code) },
+        values = { o ->
+            buildMap {
+                put("rd.token", o.optString("access_token"))
+                o.str("refresh_token")?.let { put("rd.refresh", it) }
+                put("rd.expires", System.currentTimeMillis() / 1000 + o.optLong("expires_in", 3600))
+            }
+        },
+    )
+
+    private suspend fun exchange(code: String) = Http.postFormOnce(
+        "${oauth}token", listOf(
+            "client_id" to prefs.str("rd.client_id"),
+            "client_secret" to prefs.str("rd.secret"),
+            "code" to code,
+            "grant_type" to "http://oauth.net/grant_type/device/1.0",
+        )
+    )
 
     override suspend fun startDeviceLink(): DeviceCode? {
         val res = Http.get("${oauth}device/code?client_id=$openClientId&new_credentials=yes")
@@ -47,41 +75,23 @@ class RealDebrid(private val prefs: Prefs) : DebridService(), DeviceLinkable {
             val secret = cred?.str("client_secret")
             if (cid == null || secret == null) PollResult.PENDING
             else {
-                prefs.set("rd.client_id", cid)
-                prefs.set("rd.secret", secret)
-                prefs.set("rd.refresh", deviceCode)
-                if (refreshToken()) PollResult.DONE else PollResult.FAILED
+                prefs.setNow(mapOf("rd.client_id" to cid, "rd.secret" to secret, "rd.refresh" to deviceCode))
+                val o = exchange(deviceCode).obj()?.takeIf { it.str("access_token") != null }
+                if (o != null) { signIn.save(o); PollResult.DONE } else PollResult.FAILED
             }
         }
     }
 
-    private suspend fun refreshToken(): Boolean {
-        val res = Http.postForm(
-            "${oauth}token", listOf(
-                "client_id" to prefs.str("rd.client_id"),
-                "client_secret" to prefs.str("rd.secret"),
-                "code" to prefs.str("rd.refresh"),
-                "grant_type" to "http://oauth.net/grant_type/device/1.0",
-            )
-        )
-        val o = res.obj() ?: return false
-        val token = o.str("access_token") ?: return false
-        prefs.set("rd.token", token)
-        o.str("refresh_token")?.let { prefs.set("rd.refresh", it) }
-        prefs.set("rd.expires", System.currentTimeMillis() / 1000 + o.optLong("expires_in", 3600))
-        return true
-    }
-
     private suspend fun token(): String? {
-        if (!linked) return null
-        if (System.currentTimeMillis() / 1000 > prefs.long("rd.expires") - 120) refreshToken()
+        if (!linked || signIn.rejected) return null
+        signIn.ensureFresh()
         return prefs.str("rd.token").ifBlank { null }
     }
 
     private suspend fun auth(): Map<String, String> = mapOf("Authorization" to "Bearer ${token() ?: ""}")
 
     override suspend fun status(): String? {
-        val o = Http.get("${api}user", auth()).obj() ?: return null
+        val o = signIn.call { Http.get("${api}user", auth()) }.obj() ?: return null
         val until = o.str("expiration")?.take(10) ?: ""
         return "${o.optString("username")} · ${o.optString("type").replaceFirstChar { it.uppercase() }}" +
             if (until.isNotBlank()) " until $until" else ""
@@ -93,8 +103,9 @@ class RealDebrid(private val prefs: Prefs) : DebridService(), DeviceLinkable {
     }
 
     override suspend fun resolve(source: Source, q: ScrapeQuery): String? {
+        if (signIn.rejected) return null
+        val add = signIn.call { Http.postForm("${api}torrents/addMagnet", listOf("magnet" to source.magnet), auth()) }.obj() ?: return null
         val h = auth()
-        val add = Http.postForm("${api}torrents/addMagnet", listOf("magnet" to source.magnet), h).obj() ?: return null
         val torrentId = add.str("id") ?: return null
         try {
             val info = Http.get("${api}torrents/info/$torrentId", h).obj() ?: return null

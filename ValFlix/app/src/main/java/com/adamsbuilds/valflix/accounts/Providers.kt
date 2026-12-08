@@ -93,18 +93,26 @@ class WatchProviders(
         AppLog.i("watch", "${t.name}: $action -> ${if (ok) "saved" else "refused"}")
     }
 
-    /** True when every target took it. */
+    /** The services that turned down the last Mark as watched / unwatched (empty when all took it). */
+    @Volatile var refusedBy: List<String> = emptyList()
+        private set
+
+    /** True when every target took it ([refusedBy] names the ones that didn't). */
     suspend fun markWatched(type: MediaType, id: Int, season: Int? = null, episode: Int? = null): Boolean =
         writeTargets().map { t ->
-            runCatching { t.markWatched(type, id, season, episode) }.getOrDefault(false)
+            t to runCatching { t.markWatched(type, id, season, episode) }.getOrDefault(false)
                 .also { note(t, "marked ${what(type, id, season, episode)} watched", it) }
-        }.all { it }
+        }.let { results -> refusedBy = results.filter { !it.second }.map { it.first.name }; refusedBy.isEmpty() }
 
     suspend fun markUnwatched(type: MediaType, id: Int, season: Int? = null, episode: Int? = null): Boolean =
         writeTargets().map { t ->
-            runCatching { t.markUnwatched(type, id, season, episode) }.getOrDefault(false)
+            t to runCatching { t.markUnwatched(type, id, season, episode) }.getOrDefault(false)
                 .also { note(t, "marked ${what(type, id, season, episode)} unwatched", it) }
-        }.all { it }
+        }.let { results -> refusedBy = results.filter { !it.second }.map { it.first.name }; refusedBy.isEmpty() }
+
+    /** [done] when every service took it, otherwise which ones didn't. */
+    fun outcome(ok: Boolean, done: String): String =
+        if (ok) done else "$done here, but ${refusedBy.joinToString(" and ")} didn't take it. Check Settings › Accounts"
 
     suspend fun clearPlayback(type: MediaType, id: Int, season: Int? = null, episode: Int? = null) {
         writeTargets().forEach { t ->

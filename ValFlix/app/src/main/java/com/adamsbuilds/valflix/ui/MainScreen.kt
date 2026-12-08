@@ -137,6 +137,17 @@ fun MainScreen() {
         }
     }
 
+    // Another service's sign-in was found gone (PunchPlay, MDBList, Simkl, Real-Debrid): say so once each.
+    LaunchedEffect(Unit) {
+        val told = HashSet<String>()
+        com.adamsbuilds.valflix.accounts.SignIn.alerts.collect { gone ->
+            (gone - told).forEach { name ->
+                told += name
+                android.widget.Toast.makeText(context, "$name isn't accepting this device's sign-in anymore. Link $name again in Settings › Accounts.", android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     Box(Modifier.fillMaxSize()) {
         val hasKey = remember(prefsVersion) { graph.tmdb.hasKey }
         when {

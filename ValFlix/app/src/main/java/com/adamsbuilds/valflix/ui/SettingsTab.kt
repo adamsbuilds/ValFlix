@@ -711,7 +711,7 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
                             prefs.set("ratings.mdblist", !on)
                         }
                     }
-                    // One switch per source, shown while ratings are on (all start on).
+                    // One switch per source, shown while ratings are on (all start on, except Roger Ebert and MyAnimeList on new installs).
                     if (prefs.bool("ratings.mdblist", true)) {
                         com.adamsbuilds.valflix.accounts.RatingSources.ALL.forEach { (source, name) ->
                             item(key = "ui:rating:$source") {

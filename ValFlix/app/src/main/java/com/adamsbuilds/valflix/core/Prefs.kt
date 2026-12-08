@@ -38,7 +38,7 @@ class Prefs(context: Context) {
      */
     private fun baseline() {
         val version = sp.getInt("defaults.version", 0)
-        if (version >= 2) return
+        if (version >= 3) return
         val existing = sp.all.keys.any { it != "defaults.version" }
         val e = sp.edit()
         if (existing && version < 1) {
@@ -65,7 +65,13 @@ class Prefs(context: Context) {
             )
             for ((section, rows) in old) if (sp.getString("rows.$section", "").isNullOrBlank()) e.putString("rows.$section", rows.joinToString(","))
         }
-        e.putInt("defaults.version", 2).apply()
+        if (!existing) {
+            // From 0.1.114, new installs start with Roger Ebert and MyAnimeList ratings off, so the rest
+            // fit on one line (existing installs keep theirs).
+            e.putBoolean("ratings.src.rogerebert", false)
+            e.putBoolean("ratings.src.myanimelist", false)
+        }
+        e.putInt("defaults.version", 3).apply()
     }
 
     /**

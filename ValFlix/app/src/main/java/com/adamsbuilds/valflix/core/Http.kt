@@ -43,6 +43,19 @@ object Http {
             }
         }
 
+    /** A form POST that's sent exactly once (a sign-in renewal): no quiet resend after a dropped connection. */
+    suspend fun postFormOnce(url: String, form: List<Pair<String, String>>, headers: Map<String, String> = emptyMap()): HttpResult =
+        withContext(Dispatchers.IO) {
+            try {
+                val body = FormBody.Builder().apply { form.forEach { add(it.first, it.second) } }.build()
+                onceClient.newCall(builder(url, headers).post(body).build()).execute().use { r ->
+                    HttpResult(r.code, r.body?.string() ?: "", r.headers.toMultimap().mapKeys { it.key.lowercase() }.mapValues { it.value.firstOrNull().orEmpty() })
+                }
+            } catch (e: Exception) {
+                HttpResult(-1, e.message ?: "")
+            }
+        }
+
     private fun clientFor(timeoutSec: Int?): OkHttpClient =
         if (timeoutSec == null) client
         else client.newBuilder()
