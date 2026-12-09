@@ -78,6 +78,16 @@
             android:authorities="com.adamsbuilds.valflix.search"
             android:exported="true" />
 
+        <!-- ValFlix's Home rows for Adam's Launcher (the provider only answers that app). -->
+        <provider
+            android:name=".tv.LauncherRowsProvider"
+            android:authorities="com.adamsbuilds.valflix.launcherrows"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.adamsbuilds.launcher.ROWS" />
+            </intent-filter>
+        </provider>
+
         <activity
             android:name=".player.PlayerActivity"
             android:exported="false"
