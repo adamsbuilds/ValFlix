@@ -108,6 +108,8 @@ fun SourcesScreen(
     var pickedFrom by remember { mutableStateOf<List<Source>?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     var linkTarget by remember { mutableStateOf<DebridService?>(null) }
+    // A row's hold-OK menu: the row and the list it's in.
+    var sourceMenu by remember { mutableStateOf<Pair<Source, List<Source>>?>(null) }
     val firstFocus = remember { FocusRequester() }
 
     val subtitle = episode?.let { "S${it.season} E${it.number}  ·  ${it.name}" } ?: item.year
@@ -345,12 +347,12 @@ fun SourcesScreen(
             if (l.isPhone) {
                 left()
                 Spacer(Modifier.height(16.dp))
-                SourceList(result, failed, query?.imdbId?.isBlank() == true, firstFocus, { s, list -> play(s, list = list) }, { linkTarget = it }, Modifier.fillMaxWidth().weight(1f), audioKinds)
+                SourceList(result, failed, query?.imdbId?.isBlank() == true, firstFocus, { s, list -> play(s, list = list) }, { linkTarget = it }, Modifier.fillMaxWidth().weight(1f), audioKinds, onMenu = { s, list -> sourceMenu = s to list })
             } else {
                 Row(Modifier.fillMaxSize()) {
                     left()
                     Spacer(Modifier.width(28.dp))
-                    SourceList(result, failed, query?.imdbId?.isBlank() == true, firstFocus, { s, list -> play(s, list = list) }, { linkTarget = it }, Modifier.weight(1f).fillMaxHeight(), audioKinds)
+                    SourceList(result, failed, query?.imdbId?.isBlank() == true, firstFocus, { s, list -> play(s, list = list) }, { linkTarget = it }, Modifier.weight(1f).fillMaxHeight(), audioKinds, onMenu = { s, list -> sourceMenu = s to list })
                 }
             }
         }
@@ -383,6 +385,46 @@ fun SourcesScreen(
                     onDismiss = { linkTarget = null },
                     onSubmit = { key -> if (key.isBlank()) "Enter a key first." else d.linkWithKey(key).also { if (it == null) reload++ } },
                 )
+            }
+        }
+
+        sourceMenu?.let { (src, list) ->
+            val clouds = engine.cloud.active()
+            // Cached: straight into the cloud. Uncached (from Hidden): the debrid downloads it there first.
+            val targets = if (src.cloud != null) emptyList()
+            else if (src.cachedOn.isNotEmpty()) clouds.filter { it.id in src.cachedOn }
+            else clouds.filter { src.pinned == null || it.id == src.pinned }
+            Dialog(onDismissRequest = { sourceMenu = null }) {
+                val fr = remember { FocusRequester() }
+                GlassPanel(Modifier.background(Color(0xFF1C1C22), RoundedCornerShape(20.dp))) {
+                    Column(Modifier.padding(28.dp).widthIn(max = 560.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(src.name, color = VF.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.height(6.dp))
+                        PillButton("Play", focusRequester = fr, primary = true, onClick = { sourceMenu = null; play(src, list = list) })
+                        targets.forEach { d ->
+                            val label = if (src.cachedOn.isNotEmpty()) "Add to ${d.name} cloud" else "Add to ${d.name} cloud (downloads it first)"
+                            PillButton(label, onClick = {
+                                sourceMenu = null
+                                val q = query
+                                scope.launch {
+                                    val ok = engine.cloud.keep(d, src, q = q)
+                                    Toast.makeText(
+                                        context,
+                                        if (!ok) "${d.name} didn't take it. Try again later."
+                                        else if (src.cachedOn.isEmpty()) "Sent to your ${d.name} cloud. It'll be there once ${d.name} has downloaded it."
+                                        else "Added to your ${d.name} cloud",
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                            })
+                        }
+                        if (targets.isEmpty() && src.cloud == null && clouds.isEmpty()) Text(
+                            "Turn on Scrape debrid cloud (Settings › Sources & Playback) to add sources to your cloud.",
+                            color = VF.TextFaint, fontSize = 13.sp,
+                        )
+                        RequestFocusOnce(fr)
+                    }
+                }
             }
         }
 
@@ -450,6 +492,8 @@ internal fun SourceList(
     modifier: Modifier,
     /** Anime with a dub/sub preference set: label DUB / DUAL releases. */
     showAudioKind: Boolean = false,
+    /** Hold OK on a row: its menu (Play, Add to a debrid cloud). */
+    onMenu: ((Source, List<Source>) -> Unit)? = null,
 ) {
     val l = LocalLayout.current
     val graph = LocalContext.current.graph
@@ -534,7 +578,7 @@ internal fun SourceList(
                 } else {
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 8.dp, horizontal = 8.dp)) {
                         itemsIndexed(visible, key = { _, s -> s.key }) { i, s ->
-                            SourceRow(s, result.debridNames, if (i == 0) firstFocus else null, showAudioKind) { onPlay(s, visible) }
+                            SourceRow(s, result.debridNames, if (i == 0) firstFocus else null, showAudioKind, onLongClick = onMenu?.let { m -> { m(s, visible) } }) { onPlay(s, visible) }
                         }
                     }
                 }
@@ -556,9 +600,12 @@ private fun debridColor(id: String): Color = when (id) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SourceRow(s: Source, debridNames: Map<String, String>, focusRequester: FocusRequester?, showAudioKind: Boolean = false, onClick: () -> Unit) {
+private fun SourceRow(
+    s: Source, debridNames: Map<String, String>, focusRequester: FocusRequester?, showAudioKind: Boolean = false,
+    onLongClick: (() -> Unit)? = null, onClick: () -> Unit,
+) {
     val l = LocalLayout.current
-    Focusable(onClick = onClick, focusRequester = focusRequester, scale = 1.02f, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) { focused ->
+    Focusable(onClick = onClick, onLongClick = onLongClick, focusRequester = focusRequester, scale = 1.02f, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) { focused ->
         Row(
             Modifier.fillMaxWidth().background(if (focused) Color.White.copy(alpha = 0.22f) else VF.Glass).padding(horizontal = 14.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,

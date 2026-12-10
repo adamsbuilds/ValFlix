@@ -93,5 +93,20 @@ class SortPriorityTest {
         assertNull(NameSearch.releaseMatch("Street Fighter II: The Animated Movie 1994 [AI Remastered] 1080p", sf))
         assertNull(NameSearch.releaseMatch("Street.Fighter.1994.1080p.BluRay.x264", sf))
         assertEquals("", NameSearch.releaseMatch("Street.Fighter.2026.1080p.WEB-DL.x264", sf))
+        // A website in front of the name is skipped.
+        assertEquals("", NameSearch.releaseMatch("www.1TamilMV.ceo - Street Fighter (2026) HQ HDRip - 1080p - x264", sf))
+        // Dotted titles followed by " - " aren't mistaken for a website.
+        val nwh = ScrapeQuery("tt3", isMovie = true, title = "Spider-Man: No Way Home", year = 2021)
+        assertEquals("", NameSearch.releaseMatch("Spider-Man.No.Way.Home - 2021 1080p", nwh))
+    }
+
+    @Test fun trailersInsidePacksArentPlayed() {
+        val movie = ScrapeQuery("tt21357150", isMovie = true, title = "Avengers: Doomsday", year = 2026)
+        val teaser = listOf("Мстители [Avengers Doomsday] (2026)/02 AvengersDoomsday_TSR1.2_3840x1600_HEVC.mkv" to 500_000_000L)
+        assertNull(com.adamsbuilds.valflix.debrid.FilePick.choose(teaser, { it.first }, { it.second }, movie))
+        // A title that has "trailer" in it still plays.
+        val tpb = ScrapeQuery("tt0290988", isMovie = false, season = 1, episode = 1, title = "Trailer Park Boys")
+        val ep = listOf("Trailer.Park.Boys.S01E01.1080p.mkv" to 900_000_000L)
+        assertEquals(ep[0], com.adamsbuilds.valflix.debrid.FilePick.choose(ep, { it.first }, { it.second }, tpb))
     }
 }

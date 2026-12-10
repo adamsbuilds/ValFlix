@@ -26,6 +26,11 @@ object NameSearch {
         .trim()
 
     private val leadingTags = Regex("""^(\s*[\[(【][^\])】]*[\])】][\s._-]*)+""")
+    /** A website in front of the name ("www.1TamilMV.ceo - Street Fighter (2026)…"). */
+    private val sitePrefix = Regex(
+        """(?i)^\s*(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)?\.(?:com|net|org|io|ceo|to|me|tv|cc|ws|ru|pl|in|co|xyz|se|nl|info|biz|club|site|one|""" +
+            """li|pw|ag|lol|vip|pro|top|app|link|live|mx|uk|eu|ch|it|fr|de|es|pt|br|cz|sk|hu|ro|bz|is|re|si|lt|lv|fi|dk|no|at|be|cx|nu|ms|gg|sx|st)\s*[-–:|]+\s*""",
+    )
     private val yearRe = Regex("""(?<!\d)(19\d{2}|20\d{2})(?!\d)""")
     /** "season 2", "part 3", "cour 2", "vol 1", "movie 2", "S2", "3rd season": numbers that aren't episodes. */
     /** The season a cleaned name says it is: "season 2", "s2", "2nd season". */
@@ -60,7 +65,7 @@ object NameSearch {
 
     /** The release starts with the title (or an alias), after any [Group] tags. */
     fun titleMatches(release: String, q: ScrapeQuery): Boolean {
-        val r = clean(release.replace(leadingTags, ""))
+        val r = clean(release.replace(leadingTags, "").replace(sitePrefix, "").replace(leadingTags, ""))
         val titles = (listOf(q.title) + q.aliases).map(::clean).filter { it.isNotBlank() }.distinct()
         return titles.any { t ->
             val noThe = t.removePrefix("the ")

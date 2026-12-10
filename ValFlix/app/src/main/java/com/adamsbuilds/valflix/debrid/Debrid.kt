@@ -42,9 +42,20 @@ abstract class DebridService : Linkable {
 object FilePick {
     private val VIDEO = listOf(".mkv", ".mp4", ".avi", ".m4v", ".mov", ".ts", ".m2ts", ".wmv", ".webm", ".mpg", ".mpeg")
 
+    /** A video file (not a sample). Trailers and teasers are told apart in [choose], where the title is known. */
     fun isVideo(name: String): Boolean {
         val n = name.lowercase()
-        return VIDEO.any { n.endsWith(it) } && !n.contains("sample") && !n.contains("trailer")
+        return VIDEO.any { n.endsWith(it) } && !Regex("""(?<![a-z])sample(?![a-z])""").containsMatchIn(n.substringAfterLast('/'))
+    }
+
+    private val extraFile = Regex("""(?i)(?<![a-z])(trailer|teaser|tsr|tlr|featurette|promo)(?![a-z])""")
+
+    /** A trailer or teaser in a pack ("AvengersDoomsday_TSR1.2"), the title's own words left out ("Trailer Park Boys"). */
+    private fun isExtra(path: String, q: ScrapeQuery): Boolean {
+        var base = path.substringAfterLast('/').lowercase().replace(Regex("[._]+"), " ")
+        (listOf(q.title) + q.aliases).map { it.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim() }.filter { it.isNotBlank() }
+            .forEach { t -> base = base.replace(t, " ") }
+        return extraFile.containsMatchIn(base)
     }
 
     /** Largest video for movies; the file matching SxxEyy for episodes (Red Light's resolve_magnet rules). */
@@ -60,7 +71,7 @@ object FilePick {
 
     /** [pick] without the log line (the cloud search tries many). */
     fun <T> choose(files: List<T>, name: (T) -> String, size: (T) -> Long, q: ScrapeQuery): T? {
-        val videos = files.filter { isVideo(name(it)) }
+        val videos = files.filter { isVideo(name(it)) && !isExtra(name(it), q) }
         if (videos.isEmpty()) return null
         if (q.isMovie) return videos.maxByOrNull(size)
         val s = q.season ?: return videos.maxByOrNull(size)
