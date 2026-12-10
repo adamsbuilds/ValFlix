@@ -127,6 +127,43 @@ class RealDebrid(private val prefs: Prefs) : DebridService(), DeviceLinkable {
             Http.delete("${api}torrents/delete/$torrentId", h)
         }
     }
+
+    override val hasCloud: Boolean get() = true
+
+    override suspend fun cloudList(): List<CloudItem>? {
+        if (signIn.rejected) return null
+        val r = signIn.call { Http.get("${api}torrents?limit=2500", auth(), timeoutSec = 25) }
+        if (r.code == 204) return emptyList()
+        val arr = r.arr() ?: return null
+        return arr.objects().filter { it.optString("status") == "downloaded" }.map { o ->
+            CloudItem(id, o.optString("id"), o.optString("filename"), o.optLong("bytes"), hash = o.str("hash")?.lowercase())
+        }
+    }
+
+    /** A torrent's chosen files, each with its link (Real-Debrid lists links in the same order). */
+    override suspend fun cloudFiles(item: CloudItem): List<CloudFile> {
+        val info = Http.get("${api}torrents/info/${item.id}", auth()).obj() ?: return emptyList()
+        val links = info.optJSONArray("links")
+        return info.optJSONArray("files")?.objects().orEmpty().filter { it.optInt("selected") == 1 }.mapIndexed { i, f ->
+            CloudFile(f.optString("id"), f.optString("path").trimStart('/'), f.optLong("bytes"), links?.optString(i)?.takeIf { it.isNotBlank() })
+        }
+    }
+
+    override suspend fun cloudLink(ref: CloudRef): String? {
+        val link = ref.link ?: cloudFiles(CloudItem(id, ref.itemId, "", 0L)).firstOrNull { it.id == ref.fileId }?.link ?: return null
+        return Http.postForm("${api}unrestrict/link", listOf("link" to link), auth()).obj()?.str("download")
+    }
+
+    /** Added with every video file chosen, and left in your torrents. */
+    override suspend fun keepInCloud(source: Source): Boolean {
+        if (signIn.rejected) return false
+        val add = signIn.call { Http.postForm("${api}torrents/addMagnet", listOf("magnet" to source.magnet), auth()) }.obj() ?: return false
+        val torrentId = add.str("id") ?: return false
+        val info = Http.get("${api}torrents/info/$torrentId", auth()).obj()
+        val videos = info?.optJSONArray("files")?.objects().orEmpty().filter { FilePick.isVideo(it.optString("path")) }.map { it.optString("id") }
+        val r = Http.postForm("${api}torrents/selectFiles/$torrentId", listOf("files" to videos.joinToString(",").ifBlank { "all" }), auth())
+        return r.ok || r.code == 204
+    }
 }
 
 // ---------------------------------------------------------------- Premiumize
@@ -212,6 +249,35 @@ class Premiumize(private val prefs: Prefs) : DebridService(), DeviceLinkable, Ke
         val f = FilePick.pick(files, { it.optString("path") }, { it.optLong("size") }, q) ?: return null
         return f.str("link") ?: f.str("stream_link")
     }
+
+    override val hasCloud: Boolean get() = true
+
+    private fun withParam(path: String, param: String) = url(path).let { if ('?' in it) "$it&$param" else "$it?$param" }
+
+    /** Every file in your cloud; one item per top folder (a transfer), files at the top on their own. */
+    override suspend fun cloudList(): List<CloudItem>? {
+        val o = Http.get(url("item/listall"), auth(), timeoutSec = 30).obj() ?: return null
+        if (o.optString("status") != "success") return null
+        val files = o.optJSONArray("files")?.objects().orEmpty().map { f ->
+            val name = f.optString("name")
+            val path = f.optString("path").trim('/').let { p -> if (p.isBlank()) name else if (p.endsWith(name)) p else "$p/$name" }
+            CloudFile(f.optString("id"), path, f.optLong("size"))
+        }
+        return files.groupBy { it.path.substringBefore('/', "") }.flatMap { (folder, fs) ->
+            if (folder.isBlank()) fs.map { CloudItem(id, it.id, it.path, it.bytes, listOf(it)) }
+            else listOf(CloudItem(id, "folder:$folder", folder, fs.sumOf { it.bytes }, fs))
+        }
+    }
+
+    override suspend fun cloudLink(ref: CloudRef): String? {
+        val o = Http.get(withParam("item/details", "id=${ref.fileId.urlEncode()}"), auth()).obj() ?: return null
+        return o.str("link") ?: o.str("stream_link")
+    }
+
+    override suspend fun keepInCloud(source: Source): Boolean {
+        val o = Http.postForm(url("transfer/create"), listOf("src" to source.magnet), auth()).obj() ?: return false
+        return o.optString("status") == "success"
+    }
 }
 
 // ---------------------------------------------------------------- AllDebrid
@@ -288,6 +354,39 @@ class AllDebrid(private val prefs: Prefs) : DebridService(), DeviceLinkable {
         } finally {
             Http.get(url("magnet/delete", "&id=$magnetId"))
         }
+    }
+
+    override val hasCloud: Boolean get() = true
+
+    override suspend fun cloudList(): List<CloudItem>? {
+        val o = Http.get(url("magnet/status", "&status=ready"), timeoutSec = 25).obj() ?: return null
+        if (o.optString("status") != "success") return null
+        val data = o.optJSONObject("data")
+        val magnets = data?.optJSONArray("magnets")?.objects() ?: data?.optJSONObject("magnets")?.let { listOf(it) }.orEmpty()
+        return magnets.filter { it.optInt("statusCode", 4) == 4 }.map { m ->
+            val links = m.optJSONArray("links")?.objects()?.map { l ->
+                CloudFile(l.optString("link"), l.optString("filename"), l.optLong("size"), l.str("link"))
+            }?.takeIf { it.isNotEmpty() }
+            CloudItem(id, m.optString("id"), m.optString("filename"), m.optLong("size"), links, m.str("hash")?.lowercase())
+        }
+    }
+
+    override suspend fun cloudFiles(item: CloudItem): List<CloudFile> {
+        item.files?.let { return it }
+        val r = Http.postForm("${api}magnet/files?agent=$agent&apikey=${key.urlEncode()}", listOf("id[]" to item.id)).obj()
+        val files = mutableListOf<Triple<String, Long, String>>()
+        flatten(r?.optJSONObject("data")?.optJSONArray("magnets")?.optJSONObject(0)?.optJSONArray("files"), "", files)
+        return files.map { (path, size, link) -> CloudFile(link, path, size, link) }
+    }
+
+    override suspend fun cloudLink(ref: CloudRef): String? {
+        val link = ref.link ?: ref.fileId
+        return Http.get(url("link/unlock", "&link=" + link.urlEncode())).obj()?.optJSONObject("data")?.str("link")
+    }
+
+    override suspend fun keepInCloud(source: Source): Boolean {
+        val up = Http.get(url("magnet/upload", "&magnets[]=" + source.magnet.urlEncode())).obj()
+        return up?.optJSONObject("data")?.optJSONArray("magnets")?.optJSONObject(0)?.str("id") != null
     }
 }
 
@@ -405,6 +504,40 @@ class TorBox(private val prefs: Prefs) : DebridService(), DeviceLinkable, KeyLin
         } finally {
             if (torrentId !in before) runCatching { deleteTorrent(torrentId) }
         }
+    }
+
+    override val hasCloud: Boolean get() = true
+
+    /** Your finished torrents and Usenet downloads, with their files. */
+    override suspend fun cloudList(): List<CloudItem>? {
+        val t = Http.get("${api}torrents/mylist?bypass_cache=true", auth(), timeoutSec = 25).obj() ?: return null
+        if (!t.optBoolean("success")) return null
+        fun items(kind: String, arr: List<JSONObject>) = arr
+            .filter { it.optBoolean("download_finished") || it.optBoolean("download_present") }
+            .map { o ->
+                CloudItem(
+                    id, "$kind:${o.optLong("id")}", o.optString("name"), o.optLong("size"),
+                    o.optJSONArray("files")?.objects().orEmpty().map { f -> CloudFile(f.optInt("id").toString(), f.str("name") ?: f.optString("short_name"), f.optLong("size")) },
+                    o.str("hash")?.lowercase(),
+                )
+            }
+        val usenet = runCatching {
+            Http.get("${api}usenet/mylist?bypass_cache=true", auth(), timeoutSec = 25).obj()?.optJSONArray("data")?.objects().orEmpty()
+        }.getOrDefault(emptyList())
+        return items("t", t.optJSONArray("data")?.objects().orEmpty()) + items("u", usenet)
+    }
+
+    override suspend fun cloudLink(ref: CloudRef): String? {
+        val kind = ref.itemId.substringBefore(':')
+        val itemId = ref.itemId.substringAfter(':')
+        val url = if (kind == "u") "${api}usenet/requestdl?token=${key.urlEncode()}&usenet_id=$itemId&file_id=${ref.fileId}"
+        else "${api}torrents/requestdl?token=${key.urlEncode()}&torrent_id=$itemId&file_id=${ref.fileId}"
+        return Http.get(url, auth(), timeoutSec = 28).obj()?.str("data")
+    }
+
+    override suspend fun keepInCloud(source: Source): Boolean {
+        val o = Http.postForm("${api}torrents/createtorrent", listOf("magnet" to source.magnet, "seed" to "3", "allow_zip" to "false"), auth()).obj()
+        return o?.optBoolean("success") == true
     }
 
     // ---- Usenet (TorBox Pro): ported from Red Light's torbox_api usenet_hashes_cached / resolve_nzb ----
@@ -540,7 +673,8 @@ class Offcloud(private val prefs: Prefs) : DebridService(), DeviceLinkable, KeyL
         val link = runCatching { cloudLink(o, requestId, q) }.getOrNull()
         if (ours) {
             if (link == null) runCatching { removeFromCloud(requestId!!) }
-            else PlaybackCleanup.add("Offcloud item") { removeFromCloud(requestId!!) }
+            // Add packs to cloud keeps a pack; anything else is taken off when the player closes.
+            else if (!DebridCloud.keeps(prefs, id, source)) PlaybackCleanup.add("Offcloud item") { removeFromCloud(requestId!!) }
         }
         return link
     }
@@ -569,5 +703,35 @@ class Offcloud(private val prefs: Prefs) : DebridService(), DeviceLinkable, KeyL
 
     private suspend fun removeFromCloud(requestId: String) {
         Http.get(url("cloud/remove/$requestId"), auth(), timeoutSec = 15)
+    }
+
+    override val hasCloud: Boolean get() = true
+
+    override suspend fun cloudList(): List<CloudItem>? {
+        val arr = Http.get(url("cloud/history"), auth(), timeoutSec = 25).arr() ?: return null
+        return arr.objects().filter { it.optString("status") == "downloaded" }.map { o ->
+            val requestId = o.optString("requestId")
+            val name = o.optString("fileName")
+            val server = o.str("server")
+            // A single file's link is known; a folder's files come from cloud/explore.
+            val single = if (o.optBoolean("isDirectory") || server == null) null
+            else listOf(CloudFile("0", name, o.optLong("fileSize"), "https://$server.offcloud.com/cloud/download/$requestId/${name.urlEncode().replace("+", "%20")}"))
+            CloudItem(id, requestId, name, o.optLong("fileSize"), single)
+        }
+    }
+
+    override suspend fun cloudFiles(item: CloudItem): List<CloudFile> {
+        item.files?.let { return it }
+        val explore = Http.get(url("cloud/explore/${item.id}"), auth()).arr() ?: return emptyList()
+        return (0 until explore.length()).map { explore.optString(it) }.filter { it.startsWith("http") }.map { link ->
+            CloudFile(link, item.name + "/" + java.net.URLDecoder.decode(link.substringAfterLast('/'), "UTF-8"), 0L, link)
+        }
+    }
+
+    override suspend fun cloudLink(ref: CloudRef): String? = ref.link ?: ref.fileId.takeIf { it.startsWith("http") }
+
+    override suspend fun keepInCloud(source: Source): Boolean {
+        val o = Http.postJson(url("cloud"), JSONObject().put("url", source.magnet).toString(), auth()).obj() ?: return false
+        return o.str("requestId") != null
     }
 }

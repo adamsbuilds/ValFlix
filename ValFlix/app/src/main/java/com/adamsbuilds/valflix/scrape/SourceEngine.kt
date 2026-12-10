@@ -23,6 +23,8 @@ data class ScrapeResult(
     val hiddenBySize: Int = 0,
     /** Playable sources your settings hid (uncached, over the size limit, quality turned off). */
     val hidden: List<Source> = emptyList(),
+    /** Only your debrid cloud so far: the scrapers are still searching. */
+    val partial: Boolean = false,
 )
 
 /** Scrape -> debrid cache check -> filter -> sort, the same order Red Light's sources.py uses. */
@@ -32,6 +34,9 @@ class SourceEngine(
     private val debrids: List<DebridService>,
     private val torbox: TorBox,
 ) {
+    /** Your debrid accounts' own files (Scrape debrid cloud, the cloud rows in Library). */
+    val cloud = com.adamsbuilds.valflix.debrid.DebridCloud(prefs, debrids)
+
     init { scrapers.nzbPlayable = { torbox.linked } }
 
     fun linkedDebrids(): List<DebridService> = debrids.filter { it.linked }
@@ -78,7 +83,22 @@ class SourceEngine(
         else -> s.cachedOn.minOfOrNull { priorityOf(it, order) } ?: 990
     }
 
-    suspend fun find(q: ScrapeQuery): ScrapeResult = coroutineScope {
+    /** Your own debrid cloud (Scrape debrid cloud): files there for this title, best first. */
+    suspend fun findCloud(q: ScrapeQuery): List<Source> {
+        if (!prefs.cloudScrape) return emptyList()
+        val found = withTimeoutOrNull(15_000L) { runCatching { cloud.find(q) }.getOrNull() }.orEmpty()
+        return found.sortedWith(compareBy<Source> { it.qualityRank }.thenByDescending { it.sizeGb })
+    }
+
+    /** Can Autoplay pick this source (Settings › Autoplay limits)? */
+    fun fitsAutoplay(s: Source, q: ScrapeQuery): Boolean =
+        SortPriority.fitsAutoplay(s, prefs.autoplayMaxQuality, prefs.autoplaySizeGb(q.isMovie))
+
+    /**
+     * [everything]: "Choose source (show everything)" from a card's menu, for this one search: no
+     * size limits, quality switches, best-of-each-quality cut, or hidden 3D/trailers.
+     */
+    suspend fun find(q: ScrapeQuery, everything: Boolean = false): ScrapeResult = coroutineScope {
         AppLog.i("search", "${q.title} (${q.year}) ${q.imdbId}" + (if (q.isMovie) "" else " S${q.season}E${q.episode}") + (if (q.isAnime) " [anime]" else ""))
         val found = scrapers.scrape(q)
         val linked = linkedDebrids()
@@ -110,12 +130,13 @@ class SourceEngine(
                 else -> true
             }
         }
-        val limit = prefs.sizeLimitGb(q.isMovie)
+        val limit = if (everything) 0.0 else prefs.sizeLimitGb(q.isMovie)
         val withinSize = playable.filter { s -> limit <= 0.0 || s.sizeGb <= 0.0 || s.sizeGb <= limit }
         // Trailers and 3D releases (unless switched on) go under "Hidden by settings" with the rest.
         val titles = listOf(q.title) + q.aliases
         val extras = withinSize.mapNotNull { s ->
             val why = when {
+                everything -> null
                 !prefs.show3d && "3D" in s.tags -> "3D"
                 !prefs.showTrailers -> Extras.trailerReason(s.name, titles, s.sizeGb, q.isMovie)?.let { "trailer ($it)" }
                 else -> null
@@ -125,7 +146,7 @@ class SourceEngine(
         if (extras.isNotEmpty()) AppLog.i("search", "hidden as extras: " + extras.entries.take(8).joinToString(" · ") { (h, why) ->
             "${withinSize.first { it.hash == h }.name.take(60)} [$why]"
         } + if (extras.size > 8) " +${extras.size - 8} more" else "")
-        val filtered = withinSize.filter { prefs.qualityEnabled(it.quality) && it.hash !in extras }
+        val filtered = withinSize.filter { (everything || prefs.qualityEnabled(it.quality)) && it.hash !in extras }
         val shownHashes = filtered.map { it.hash }.toSet()
         val couldPlay = withCache.filter { s ->
             s.hash !in shownHashes && when {
@@ -138,9 +159,12 @@ class SourceEngine(
             "search", "found ${found.size}, cached ${withCache.count { it.cachedOn.isNotEmpty() }}, shown ${filtered.size}, hidden ${couldPlay.size} · " +
                 cacheMaps.entries.joinToString { "${it.key} ${it.value.size}" },
         )
+        // Best of each quality (when set): the rest go under "Hidden by settings" with everything else.
+        val (shown, cut) = SortPriority.bestPerQuality(sort(split(filtered, linked), q.isAnime), if (everything) 0 else prefs.perQuality)
+        if (cut.isNotEmpty()) AppLog.i("search", "best ${prefs.perQuality} of each quality: ${cut.size} more under Hidden")
         ScrapeResult(
-            hidden = sort(split(couldPlay, linked), q.isAnime),
-            sources = sort(split(filtered, linked), q.isAnime),
+            hidden = sort(split(couldPlay, linked) + cut, q.isAnime),
+            sources = shown,
             totalFound = found.size,
             linkedDebrids = linked.map { it.short },
             debridNames = debrids.associate { it.id to it.name },
@@ -157,19 +181,27 @@ class SourceEngine(
         // goes below everything else that plays.
         val playable = playableFirst.thenBy { if (Codecs.unsupportedReason(it.name) != null) 1 else 0 }
         val cachedFirst = if (preference.isBlank()) playable else playable.thenBy { AnimeAudio.rank(it.name, preference) }
+        // Your audio, then video codec, then HDR order (each only once set), within a quality.
+        val audio = prefs.audioPriority
+        val codec = prefs.codecPriority
+        val hdr = prefs.hdrPriority
+        val priorities = compareBy<Source> { SortPriority.audio(it, audio) }
+            .thenBy { SortPriority.codec(it, codec) }
+            .thenBy { SortPriority.hdr(it, hdr) }
         // Service priority (only once you've set one): ranks sources of the same quality.
         val order = prefs.servicePriority
         val rank = compareBy<Source> { serviceRank(it, order) }
         val byMode = if (order.isEmpty()) when (prefs.sortMode) {
             1 -> cachedFirst.thenByDescending { it.sizeGb }
             2 -> cachedFirst.thenByDescending { it.seeders }
-            else -> cachedFirst.thenBy { it.qualityRank }.thenByDescending { it.sizeGb }
+            else -> cachedFirst.thenBy { it.qualityRank }.then(priorities).thenByDescending { it.sizeGb }
         } else when (prefs.sortMode) {
             1 -> cachedFirst.thenByDescending { it.sizeGb }.then(rank)
             2 -> cachedFirst.thenByDescending { it.seeders }.then(rank)
-            else -> cachedFirst.thenBy { it.qualityRank }.then(rank).thenByDescending { it.sizeGb }
+            else -> cachedFirst.thenBy { it.qualityRank }.then(priorities).then(rank).thenByDescending { it.sizeGb }
         }
-        return list.sortedWith(byMode)
+        // Files from your own debrid cloud always come first.
+        return list.sortedWith(compareBy<Source> { if (it.cloud != null) 0 else 1 }.then(byMode))
     }
 
     /**
@@ -187,7 +219,11 @@ class SourceEngine(
             (source.pinned?.let { " · pinned to $it" } ?: "") + (avoid?.let { " · $it last" } ?: ""))
         val r = runCatching { resolveInner(source, q, allowUncached, avoid) }.onFailure { AppLog.e("resolve", "error", it) }.getOrNull()
         if (r == null) AppLog.w("resolve", "no link") else AppLog.i("resolve", "ok via ${r.second} → ${runCatching { java.net.URI(r.first).host }.getOrNull()}")
-        if (r != null) lastVia = r.second
+        if (r != null) {
+            lastVia = r.second
+            // Add packs to cloud: a pack that's playing is kept in the debrid that played it.
+            if (source.cloud == null && source.pack.isNotEmpty()) debrids.firstOrNull { it.name == r.second }?.let { cloud.keepPack(it, source) }
+        }
         return r
     }
 
@@ -196,6 +232,11 @@ class SourceEngine(
 
     private suspend fun resolveInner(source: Source, q: ScrapeQuery, allowUncached: Boolean, avoid: String?): Pair<String, String>? {
         source.directUrl?.let { return it to source.provider }
+        // Already in your debrid cloud: a link straight to that file.
+        source.cloud?.let { ref ->
+            val d = debrids.firstOrNull { it.id == ref.service } ?: return null
+            return cloud.link(d, ref)?.let { it to d.name }
+        }
         when (source.kind) {
             SourceKind.EASYNEWS -> return source.link?.let { scrapers.easynews.resolve(it) }?.let { it to "Easynews" }
             SourceKind.NZB -> return source.link?.let { runCatching { torbox.resolveNzb(it, source.name, q) }.getOrNull() }?.let { it to torbox.name }

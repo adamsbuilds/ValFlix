@@ -322,7 +322,9 @@ class PlayerActivity : ComponentActivity() {
         val startOver = intent.getBooleanExtra("startOver", false)
         var resumed = false
         // ValFlix's own saved position only while it's the watch provider (a service's comes in as resumePct).
-        if (!trailer && !startOver && graph.providers.showsLocalProgress) graph.prefs.getProgress(progressKey)?.let { (pos, dur) ->
+        val ownPoint = if (tmdbId < 0) graph.prefs.str("cloudpos.$tmdbId").split("|").let { p -> p.getOrNull(0)?.toLongOrNull()?.let { it to (p.getOrNull(1)?.toLongOrNull() ?: 0L) } }
+        else if (graph.providers.showsLocalProgress) graph.prefs.getProgress(progressKey) else null
+        if (!trailer && !startOver) ownPoint?.let { (pos, dur) ->
             if (pos > 60_000 && (dur <= 0 || pos.toDouble() / dur < 0.92)) {
                 exo.seekTo(pos)
                 resumed = true
@@ -868,7 +870,8 @@ class PlayerActivity : ComponentActivity() {
 
     private fun loadSegments(durationMs: Long) {
         segmentsAsked = true
-        if (trailer) return
+        // A file from your debrid cloud that isn't matched to a title has nothing to look up.
+        if (trailer || tmdbId < 0) return
         val d = session
         val imdb = d?.imdbId
         val anime = d?.takeIf { it.isAnime }?.let { (it.altTitles.firstOrNull() ?: it.item.title) }
@@ -2361,6 +2364,8 @@ class PlayerActivity : ComponentActivity() {
     private fun saveProgress() {
         if (trailer) return
         val (pos, dur) = spot() ?: return
+        // An unmatched cloud file keeps its own resume point, apart from your titles' progress.
+        if (tmdbId < 0) { graph.prefs.set("cloudpos.$tmdbId", if (isFinished(pos, dur)) "" else "$pos|$dur"); return }
         // Finished: saved as the end, so Next Episode moves on to the next one.
         graph.prefs.saveProgress(progressKey, if (isFinished(pos, dur)) dur else pos, dur, meta)
     }
@@ -2378,7 +2383,8 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun reportWatch() {
-        if (reported || trailer) return
+        // Unmatched cloud files (negative ids) aren't a title any service knows.
+        if (reported || trailer || tmdbId < 0) return
         val (pos, dur) = spot() ?: return
         reported = true
         // Stopped at the credits: sent as fully watched, so the watch provider marks it watched too.

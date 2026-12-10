@@ -68,6 +68,25 @@ object NameSearch {
         }
     }
 
+    /**
+     * Red Light's filter_and_build_sources for name searches: keep only releases that start with
+     * the title, then match the year (movies) or the episode / season pack / anime numbering.
+     * null = no match, "" = this movie or episode, "season" / "show" = a pack that should hold it.
+     */
+    fun releaseMatch(name: String, q: ScrapeQuery): String? {
+        if (!titleMatches(name, q)) return null
+        if (q.isMovie) {
+            if (Release.hasEpisodeTag(name) || !yearMatches(name, q.year)) return null
+            return ""
+        }
+        val s = q.season ?: 1
+        val e = q.episode ?: 1
+        Release.episodeMatch(name, s, e)?.let { return it }
+        if (Release.hasEpisodeTag(name)) return null
+        if (q.isAnime || q.absoluteEpisode != null) absoluteMatch(name, q)?.let { return it }
+        return null
+    }
+
     /** No year in the name, or a year within one of the movie's. */
     fun yearMatches(release: String, year: Int): Boolean {
         if (year <= 0) return true

@@ -53,6 +53,7 @@ import com.adamsbuilds.valflix.scrape.BUILT_IN_SCRAPERS
 import com.adamsbuilds.valflix.scrape.ANIME_SCRAPERS
 import com.adamsbuilds.valflix.scrape.NYAA_CATEGORIES
 import com.adamsbuilds.valflix.scrape.Release
+import com.adamsbuilds.valflix.scrape.SortPriority
 
 private val SECTIONS = listOf("Accounts", "Debrid", "Scrapers", "Sources & Playback", "Appearance", "API Keys", "About")
 
@@ -69,6 +70,9 @@ private sealed interface SettingsDialog {
     data object Licence : SettingsDialog
     data class RowsEditor(val section: Section) : SettingsDialog
     data object Priority : SettingsDialog
+    /** An order to set (audio, video codec, HDR priority): [all] ids with names, saved as you go; empty = off. */
+    data class Order(val title: String, val help: String, val all: List<Pair<String, String>>, val current: List<String>, val save: (List<String>) -> Unit) : SettingsDialog
+    data object Hidden : SettingsDialog
     data class Choice(val title: String, val options: List<Pair<String, String>>, val current: String, val pick: (String) -> Unit) : SettingsDialog
 }
 
@@ -204,6 +208,8 @@ fun SettingsTab() {
         is SettingsDialog.Licence -> LicenceDialog(onDismiss = { dialog = null })
         is SettingsDialog.RowsEditor -> RowsDialog(d.section, onDismiss = { dialog = null })
         is SettingsDialog.Priority -> PriorityDialog(onDismiss = { dialog = null })
+        is SettingsDialog.Order -> OrderDialog(d.title, d.help, d.all, d.current, d.save, onDismiss = { dialog = null })
+        is SettingsDialog.Hidden -> HiddenTitlesDialog(onDismiss = { dialog = null })
         is SettingsDialog.Choice -> ChoiceDialog(d.title, d.options, d.current, onPick = d.pick, onDismiss = { dialog = DialogChain.next; DialogChain.next = null })
     }
 }
@@ -464,6 +470,30 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
                 item(key = "p:auto") {
                     SettingRow("Autoplay", if (prefs.autoplay) "On" else "Off", detail = "Plays the best source; if one fails it quietly moves on to the next") { prefs.autoplay = !prefs.autoplay }
                 }
+                // Autoplay's own limits: it plays within these, while the list (and Choose source) can still show more.
+                if (prefs.autoplay) {
+                    item(key = "p:auto_q") {
+                        val opts = listOf("" to "Any quality", "4K" to "4K", "1080p" to "1080p", "720p" to "720p", "SD" to "SD")
+                        val cur = prefs.autoplayMaxQuality
+                        SettingRow("   Autoplay: highest quality", opts.firstOrNull { it.first == cur }?.second ?: "Any quality", detail = "Autoplay picks nothing above this; you can still choose a higher one from the list") {
+                            open(SettingsDialog.Choice("Autoplay: highest quality", opts, cur) { prefs.autoplayMaxQuality = it })
+                        }
+                    }
+                    item(key = "p:auto_movie") {
+                        val opts = listOf("" to "No limit") + listOf("2", "4", "6", "8", "10", "15", "20", "30", "40", "60").map { it to "$it GB" }
+                        val cur = prefs.str("autoplay.size_movie")
+                        SettingRow("   Autoplay: max size for movies", opts.firstOrNull { it.first == cur }?.second ?: "No limit", detail = "Bigger movies aren't autoplayed, but still show in the list") {
+                            open(SettingsDialog.Choice("Autoplay: max size for movies", opts, cur) { prefs.set("autoplay.size_movie", it) })
+                        }
+                    }
+                    item(key = "p:auto_ep") {
+                        val opts = listOf("" to "No limit") + listOf("0.5", "1", "1.5", "2", "3", "4", "5", "8", "10").map { it to "$it GB" }
+                        val cur = prefs.str("autoplay.size_episode")
+                        SettingRow("   Autoplay: max size for episodes", opts.firstOrNull { it.first == cur }?.second ?: "No limit", detail = "Bigger episodes aren't autoplayed, but still show in the list") {
+                            open(SettingsDialog.Choice("Autoplay: max size for episodes", opts, cur) { prefs.set("autoplay.size_episode", it) })
+                        }
+                    }
+                }
                 item(key = "p:skip") {
                     SettingRow("Skip intro button", if (prefs.skipIntroButton) "On" else "Off", detail = "Offers Skip Intro / Skip Recap when the intro databases know where they are") { prefs.skipIntroButton = !prefs.skipIntroButton }
                 }
@@ -600,6 +630,67 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
                     }
                 }
                 header("Sources")
+                item(key = "p:cloud") {
+                    SettingRow(
+                        "Scrape debrid cloud", if (prefs.cloudScrape) "On" else "Off",
+                        detail = "Looks in your own debrid accounts first: a match goes to the top (Autoplay plays it at once), they get a row in Library and a cloud on their cards",
+                    ) {
+                        prefs.cloudScrape = !prefs.cloudScrape
+                        UiCache.clear()
+                        if (prefs.cloudScrape) graph.sources.cloud.refreshMarks(graph.tmdb)
+                    }
+                }
+                if (prefs.cloudScrape) {
+                    graph.debrids.filter { it.linked && it.hasCloud }.forEach { d ->
+                        item(key = "p:cloud:${d.id}") {
+                            SettingRow("   ${d.name} cloud", if (prefs.cloudOn(d.id)) "On" else "Off", detail = "Search it, and show its row in Library") {
+                                prefs.setCloudOn(d.id, !prefs.cloudOn(d.id))
+                                UiCache.clear()
+                            }
+                        }
+                    }
+                    item(key = "p:cloud_packs") {
+                        SettingRow(
+                            "   Add packs to cloud", if (prefs.cloudAddPacks) "On" else "Off",
+                            detail = "A season or show pack you play is kept in that debrid's cloud, so the next episodes come from there",
+                        ) { prefs.cloudAddPacks = !prefs.cloudAddPacks }
+                    }
+                }
+                item(key = "p:best") {
+                    val opts = listOf(0, 3, 5, 10)
+                    val cur = prefs.perQuality
+                    SettingRow(
+                        "Best of each quality", if (cur == 0) "Off" else "Best $cur",
+                        detail = "Shows only the best few of each quality (4K, 1080p…); the rest go under \"Hidden by settings\"",
+                    ) { prefs.perQuality = opts[(opts.indexOf(cur) + 1).mod(opts.size)] }
+                }
+                item(key = "p:prio_audio") {
+                    val order = prefs.audioPriority
+                    SettingRow(
+                        "Audio priority", if (order.isEmpty()) "Off" else SortPriority.names(order, SortPriority.AUDIO).take(3).joinToString(" › "),
+                        detail = "Within a quality, sources with the audio you put first come first",
+                    ) {
+                        open(SettingsDialog.Order("Audio priority", "Top first: within each quality, sources with this audio come first. Reset turns it off.", SortPriority.AUDIO, prefs.audioPriority) { prefs.audioPriority = it })
+                    }
+                }
+                item(key = "p:prio_codec") {
+                    val order = prefs.codecPriority
+                    SettingRow(
+                        "Video codec priority", if (order.isEmpty()) "Off" else SortPriority.names(order, SortPriority.CODEC).joinToString(" › "),
+                        detail = "After audio: sources in the video codec you put first come first",
+                    ) {
+                        open(SettingsDialog.Order("Video codec priority", "Top first: after audio, sources in this codec come first. Put AV1 last if your device struggles with it. Reset turns it off.", SortPriority.CODEC, prefs.codecPriority) { prefs.codecPriority = it })
+                    }
+                }
+                item(key = "p:prio_hdr") {
+                    val order = prefs.hdrPriority
+                    SettingRow(
+                        "HDR priority", if (order.isEmpty()) "Off" else SortPriority.names(order, SortPriority.HDR).joinToString(" › "),
+                        detail = "After audio and codec: Dolby Vision, HDR10+, HDR10 or SDR first",
+                    ) {
+                        open(SettingsDialog.Order("HDR priority", "Top first: after audio and codec, sources with this picture come first. Reset turns it off.", SortPriority.HDR, prefs.hdrPriority) { prefs.hdrPriority = it })
+                    }
+                }
                 item(key = "p:uncached") {
                     SettingRow("Hide uncached sources", if (prefs.hideUncached) "On" else "Off", detail = "On: only sources your linked debrids can play right away") { prefs.hideUncached = !prefs.hideUncached }
                 }
@@ -678,6 +769,12 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
                             "Home, Movies, TV Shows, Anime and Library go back to ValFlix's default rows and order. Your favorites, lists and watch history aren't touched.",
                             "Restore",
                         ) { Rows.resetAll(prefs) })
+                    }
+                }
+                item(key = "u:hidden") {
+                    val n = prefs.hiddenTitles.size
+                    SettingRow("Hidden titles", if (n == 0) "None" else "$n hidden", detail = "Titles you hid from your rows (hold OK on a card › Hide from Home). Pick one to show it again") {
+                        open(SettingsDialog.Hidden)
                     }
                 }
                 header("Search")

@@ -73,7 +73,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @Composable
-fun SourcesScreen(details: Details, episode: Episode?, startOver: Boolean = false, resumePercent: Float? = null, autoStart: Boolean = false, choose: Boolean = false) {
+fun SourcesScreen(
+    details: Details, episode: Episode?, startOver: Boolean = false, resumePercent: Float? = null,
+    autoStart: Boolean = false, choose: Boolean = false, everything: Boolean = false,
+) {
     val nav = LocalNav.current
     val context = LocalContext.current
     val graph = context.graph
@@ -96,6 +99,8 @@ fun SourcesScreen(details: Details, episode: Episode?, startOver: Boolean = fals
     var resolveJob by remember { mutableStateOf<Job?>(null) }
     var askFor by remember { mutableStateOf<PlayRequest?>(null) }
     var autoplayed by remember { mutableStateOf(false) }
+    // Autoplay ran out of cloud files while the scrapers were still searching: it carries on once they're in.
+    var autoplayWaiting by remember { mutableStateOf(false) }
     // Rows that couldn't play, by Source.key (one torrent can be a row per debrid).
     val failed = remember { mutableStateListOf<String>() }
     // The list a source was picked from (All, or a debrid / scraper filter): if it fails, the next
@@ -158,7 +163,14 @@ fun SourcesScreen(details: Details, episode: Episode?, startOver: Boolean = fals
      */
     fun runAutoplay(from: Int) {
         val q = query ?: return
-        val candidates = result?.sources?.filter { (it.isDirect || it.cachedOn.isNotEmpty()) && it.key !in failed }.orEmpty()
+        val playable = result?.sources?.filter { (it.isDirect || it.cachedOn.isNotEmpty()) && it.key !in failed }.orEmpty()
+        // Autoplay's own limits (quality, size); the list keeps everything else.
+        val candidates = playable.filter { engine.fitsAutoplay(it, q) }
+        if (candidates.isEmpty() && playable.isNotEmpty() && result?.partial != true) {
+            autoIndex = -1
+            Toast.makeText(context, "Nothing fits your Autoplay limits, so pick a source.", Toast.LENGTH_LONG).show()
+            return
+        }
         pickedFrom = null
         resolveJob?.cancel()
         resolveJob = scope.launch {
@@ -180,6 +192,10 @@ fun SourcesScreen(details: Details, episode: Episode?, startOver: Boolean = fals
             }
             resolving = null
             autoIndex = -1
+            // Only your cloud was in so far: try the scrapers' sources when they arrive (or now, if they're in).
+            if (result?.partial == true) { autoplayWaiting = true; return@launch }
+            val more = result?.sources?.filter { (it.isDirect || it.cachedOn.isNotEmpty()) && it.key !in failed && engine.fitsAutoplay(it, q) }.orEmpty()
+            if (more.any { m -> candidates.none { it.key == m.key } }) { runAutoplay(0); return@launch }
             Toast.makeText(context, "None of the sources would play. Pick one from the list to see what's wrong.", Toast.LENGTH_LONG).show()
         }
     }
@@ -264,10 +280,29 @@ fun SourcesScreen(details: Details, episode: Episode?, startOver: Boolean = fals
     LaunchedEffect(query, reload) {
         val query = query ?: return@LaunchedEffect
         result = null
+        val wantsAutoplay = (graph.prefs.autoplay && !choose) || autoStart
+        // Scrape debrid cloud: your own files first, at the top and playable while the scrapers search.
+        val cloud = if (everything) emptyList() else engine.findCloud(query)
+        if (cloud.isNotEmpty()) {
+            result = ScrapeResult(
+                sources = cloud, totalFound = cloud.size, linkedDebrids = engine.linkedDebrids().map { it.short },
+                debridNames = graph.debrids.associate { it.id to it.name }, partial = true,
+            )
+            if (wantsAutoplay && !autoplayed) {
+                autoplayed = true
+                runAutoplay(0)
+            }
+        }
         // Sources for the next episode may already have been looked up while the last one played.
-        val pre = PlaybackSession.takePrefetched(query)
-        val r = pre?.let { runCatching { it.await() }.getOrNull() } ?: engine.find(query)
+        val pre = if (everything) null else PlaybackSession.takePrefetched(query)
+        val found = pre?.let { runCatching { it.await() }.getOrNull() } ?: engine.find(query, everything)
+        val r = if (cloud.isEmpty()) found else found.copy(sources = cloud + found.sources.filter { it.cloud == null }, totalFound = found.totalFound + cloud.size)
         result = r
+        if (autoplayWaiting) {
+            autoplayWaiting = false
+            runAutoplay(0)
+            return@LaunchedEffect
+        }
         // Remember source: the one played last time goes straight to the player when it's found again.
         if (graph.prefs.rememberSource && !choose && !autoplayed) {
             val again = remembered(r.sources) ?: remembered(r.hidden)
@@ -278,7 +313,7 @@ fun SourcesScreen(details: Details, episode: Episode?, startOver: Boolean = fals
             }
         }
         // "Choose source" always shows the list, even with Autoplay on.
-        if (((graph.prefs.autoplay && !choose) || autoStart) && !autoplayed && r.sources.any { it.isDirect || it.cachedOn.isNotEmpty() }) {
+        if (wantsAutoplay && !autoplayed && r.sources.any { it.isDirect || it.cachedOn.isNotEmpty() }) {
             autoplayed = true
             runAutoplay(0)
         }
@@ -323,6 +358,7 @@ fun SourcesScreen(details: Details, episode: Episode?, startOver: Boolean = fals
                         Loading(label = when {
                             autoIndex >= 0 -> "Autoplay: trying source ${autoIndex + 1} of $autoTotal…"
                             src.isDirect -> "Opening ${src.provider}…"
+                            src.cloud != null -> "Opening it from your " + (result?.debridNames?.get(src.cloud.service) ?: "debrid") + " cloud…"
                             else -> "Getting the link from " + (src.cachedOn.mapNotNull { result?.debridNames?.get(it) }.firstOrNull() ?: "your debrid") + "…"
                         })
                         Spacer(Modifier.height(10.dp))
@@ -546,6 +582,7 @@ private fun SourceRow(s: Source, debridNames: Map<String, String>, focusRequeste
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (showAudioKind) com.adamsbuilds.valflix.scrape.AnimeAudio.kind(s.name)?.let { Badge(it, VF.Accent, Color.Black) }
                     com.adamsbuilds.valflix.player.Codecs.unsupportedReason(s.name)?.let { Badge("$it · NOT SUPPORTED HERE", VF.Warn, Color.Black) }
+                    if (s.cloud != null) Badge("IN YOUR CLOUD", VF.Accent, Color.Black)
                     if (s.pack == "season") Badge("SEASON PACK")
                     if (s.pack == "show") Badge("SHOW PACK")
                     s.tags.take(6).forEach { Badge(it) }

@@ -38,6 +38,8 @@ object Release {
                 "2160p.blu.ray.hevc.dts", "2160p.uhd.bluray", "2160p.uhd.blu.ray", ".hdr.", "hdr10", "hdr.10", "uhd.bluray.2160p", "uhd.blu.ray.2160p")) info += "HDR"
         else if (t.contains("2160p") && t.contains("remux")) info += "HDR"
         if ("DV" in info && (t.hasAny(".hdr.", ".hdr10.", "hdr.10") || t.contains("hybrid"))) info += "HDR"
+        // HDR10+ (the "+" is lost in the dotted form, so the plain name is checked).
+        if (Regex("""(?i)hdr10(\+|plus|p(?![a-z]))""").containsMatchIn(name)) { info.remove("SDR"); info += "HDR10+" }
         if (t.hasAny("avc", "h264", "h.264", "x264", "x.264")) info += "AVC"
         else if (t.contains(".av1.")) info += "AV1"
         else if (t.hasAny("h265", "h.265", "hevc", "x265", "x.265")) info += "HEVC"
@@ -128,6 +130,8 @@ data class Source(
     val kind: SourceKind = SourceKind.TORRENT,
     /** Easynews file URL or NZB download link. */
     val link: String? = null,
+    /** A file already in your debrid cloud (Scrape debrid cloud): plays from there, nothing is added. */
+    val cloud: com.adamsbuilds.valflix.debrid.CloudRef? = null,
     /** Other scrapers that found the same torrent. */
     val alsoFrom: List<String> = emptyList(),
     /** Subtitle files an add-on hands over with its link (Plexio's from Plex, say). */

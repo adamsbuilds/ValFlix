@@ -277,6 +277,7 @@ object Rows {
     fun title(graph: AppGraph, id: String, section: Section): String {
         serviceRow(graph, id)?.let { (t, row) -> return "${t.name} · ${title(graph, row, if (row.startsWith("anime_")) Section.ANIME else Section.HOME)}" }
         if (id.startsWith("lists:")) return "My ${graph.listService(id.removePrefix("lists:"))?.name ?: ""} lists".replace("  ", " ")
+        if (id.startsWith("cloud:")) return "${graph.sources.cloud.service(id.removePrefix("cloud:"))?.name ?: "Debrid"} Cloud"
         return baseTitle(graph, id, section)
     }
 
@@ -330,6 +331,7 @@ object Rows {
             id.startsWith("tl:") -> "Your Trakt list"
             id.startsWith("svc:") -> "Straight from this service, whichever is your watch provider"
             id.startsWith("lists:") -> "All your lists from this service in one row; pick one to open it"
+            id.startsWith("cloud:") -> "Videos in this debrid's cloud (Scrape debrid cloud), matched to titles where they can be"
             else -> null
         }
     }
@@ -345,6 +347,8 @@ object Rows {
         ids += ownListIds(graph, section)
         ids += serviceRowIds(graph, section)
         ids += listRowIds(graph, section)
+        // Your debrid clouds (Library only), while Scrape debrid cloud is on.
+        if (section == Section.LIBRARY) ids += graph.sources.cloud.active().map { "cloud:${it.id}" }
         return ids.distinct()
     }
 
@@ -388,7 +392,7 @@ object Rows {
                 off("tx:anime_action", "tx:anime_comedy", "tx:anime_crime", "tx:anime_dark_fantasy", "tx:anime_drama", "tx:anime_epic_fantasy",
                     "tx:anime_family", "tx:anime_fantasy_movies", "tx:anime_horror_movies", "tx:anime_kids", "tx:anime_mystery",
                     "tx:anime_romance_movies", "tx:anime_scifi", "anime_collection", "mdblist", "svc:*")
-            Section.LIBRARY -> on("fav_movies", "fav_shows", "fav_anime", "continue", "watchlist_movies", "watchlist_shows") +
+            Section.LIBRARY -> on("fav_movies", "fav_shows", "fav_anime", "cloud:*", "continue", "watchlist_movies", "watchlist_shows") +
                 off("shows_next", "shows_recent", "movies_progress", "movies_recent", "recs_movies", "recs_shows", "collection_movies",
                     "collection_shows", "svc:*", "trakt_lists", "trakt_liked", "tl:*", "mdblist", "lists:mdblist", "lists:punchplay")
         }
@@ -419,7 +423,8 @@ object Rows {
             .filter { it.first in known }
             .distinctBy { it.first }
         if (saved.isEmpty()) return defaults
-        return saved + defaults.filter { d -> saved.none { it.first == d.first } }.map { (id, on) -> id to (on && id in favoriteRows) }
+        // Favorites and your debrid clouds keep their default (shown), since they only appear once there's something to show.
+        return saved + defaults.filter { d -> saved.none { it.first == d.first } }.map { (id, on) -> id to (on && (id in favoriteRows || id.startsWith("cloud:"))) }
     }
 
     fun save(prefs: Prefs, section: Section, rows: List<Pair<String, Boolean>>) {
@@ -487,6 +492,16 @@ object Rows {
         return { items -> AnimeRule.filter(graph.tmdb, items, keep) }
     }
 
+    /** [keep], without the titles you hid with Hide from Home (browse and recommendation rows). */
+    private fun withoutHidden(graph: AppGraph, keep: (suspend (List<MediaItem>) -> List<MediaItem>)?): (suspend (List<MediaItem>) -> List<MediaItem>)? {
+        val hidden = graph.prefs.hiddenTitles.toSet()
+        if (hidden.isEmpty()) return keep
+        return { items ->
+            val shown = items.filter { "${it.type.path}:${it.id}" !in hidden }
+            if (keep == null) shown else keep(shown)
+        }
+    }
+
     /** [keep], narrowed further to the cards whose title fits [match] (when there is one). */
     private fun withTitleMatch(
         keep: (suspend (List<MediaItem>) -> List<MediaItem>)?,
@@ -541,7 +556,8 @@ object Rows {
             val entries = merged(kinds.map { graph.personal.load(it) })
             val listMs = System.currentTimeMillis() - t0
             val loadAll = if (kinds.any { it in growingKinds }) suspend { merged(kinds.map { graph.personal.loadAll(it) }) } else null
-            val shelf = entryShelf(title, entries, loadAll, cardsFor(graph, id), keep, landscape = id in episodeRows, direct = id in directRows, listMs = listMs)
+            val rowKeep = if (id in setOf("recs_movies", "recs_shows", "anime_recs")) withoutHidden(graph, keep) else keep
+            val shelf = entryShelf(title, entries, loadAll, cardsFor(graph, id), rowKeep, landscape = id in episodeRows, direct = id in directRows, listMs = listMs)
             return listOf(shelf).also { UiCache.put(key, it) }
         }
         serviceRow(graph, id)?.let { (tracker, row) ->
@@ -553,6 +569,11 @@ object Rows {
             val loadAll = if (kinds.any { it in growingKinds }) suspend { merged(kinds.map { graph.personal.loadAllFrom(tracker, it) }) } else null
             val shelf = entryShelf(title, entries, loadAll, cardsFor(graph, row), keep, landscape = row in episodeRows, direct = row in directRows)
             return listOf(shelf).also { UiCache.put(key, it) }
+        }
+        if (id.startsWith("cloud:")) {
+            val d = graph.sources.cloud.active().firstOrNull { it.id == id.removePrefix("cloud:") } ?: return emptyList()
+            val cards = graph.sources.cloud.catalog(graph.tmdb, d)
+            return if (cards.isEmpty()) emptyList() else listOf(Shelf(title, cards))
         }
         if (id in favoriteRows) {
             val favs = graph.favorites.all().filter {
@@ -621,7 +642,7 @@ object Rows {
             val cutTagged = section != Section.ANIME && animeKeep(graph, section) == false
             val paths = def.paths.map { p -> resolve(p) + if (cutTagged && p.startsWith("discover/")) "&without_keywords=${AnimeRule.KEYWORD}" else "" }
             // A row picked out by title (UFC Events, UFC Fight Night) keeps only the cards whose title fits.
-            val pageKeep = withTitleMatch(rowKeep, def.titleMatch)
+            val pageKeep = withoutHidden(graph, withTitleMatch(rowKeep, def.titleMatch))
             // Trending Anime keeps only a few cards a page, so it asks for 4 pages of each list at a time.
             val pager = if (id == ANIME_TRENDING) TmdbPager(graph.tmdb, paths, pageKeep, maxPagesPerStep = 2, pagesAtOnce = 4)
             else TmdbPager(graph.tmdb, paths, pageKeep, maxPagesPerStep = if (def.titleMatch != null) 8 else 4)

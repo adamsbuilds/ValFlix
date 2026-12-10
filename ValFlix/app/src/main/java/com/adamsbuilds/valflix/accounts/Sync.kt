@@ -8,6 +8,20 @@ import com.adamsbuilds.valflix.tmdb.MediaType
  * watch provider (Settings › Accounts), which drives what's shown (check marks, resume points, Next Up,
  * personal rows); see [WatchProviders].
  */
+/** A service you can rate titles on (Trakt, Simkl, MDBList): 1-10, or null to take a rating off. */
+interface Rater {
+    val name: String
+    val linked: Boolean
+    suspend fun rate(type: com.adamsbuilds.valflix.tmdb.MediaType, tmdbId: Int, rating: Int?): Boolean
+}
+
+/** The body Trakt-style sync/ratings endpoints take (Trakt, Simkl and MDBList share it). */
+fun ratingBody(type: com.adamsbuilds.valflix.tmdb.MediaType, tmdbId: Int, rating: Int?): org.json.JSONObject {
+    val o = org.json.JSONObject().put("ids", org.json.JSONObject().put("tmdb", tmdbId))
+    if (rating != null) o.put("rating", rating)
+    return org.json.JSONObject().put(if (type == com.adamsbuilds.valflix.tmdb.MediaType.MOVIE) "movies" else "shows", org.json.JSONArray().put(o))
+}
+
 interface WatchTracker {
     val id: String
     val name: String

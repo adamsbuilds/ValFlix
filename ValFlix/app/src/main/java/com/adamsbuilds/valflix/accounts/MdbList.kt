@@ -46,7 +46,7 @@ object RatingSources {
  * Calls are paced to MDBList's limits (about 3 reads and 1 write a second) and the library is
  * kept for a few minutes, since free accounts also have a daily allowance.
  */
-class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, DeviceLinkable, KeyLinkable, WatchTracker, ListService {
+class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, DeviceLinkable, KeyLinkable, WatchTracker, ListService, Rater {
     override val id = "mdblist"
     override val name = "MDBList"
     override val keyUrl = "https://mdblist.com/preferences/"
@@ -407,6 +407,9 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
 
     override suspend fun removeFromWatchlist(type: MediaType, tmdbId: Int): Boolean =
         post("watchlist/items/remove", itemsBody(type, tmdbId)).ok.also { watchlist.drop() }
+
+    override suspend fun rate(type: MediaType, tmdbId: Int, rating: Int?): Boolean =
+        post("sync/ratings" + if (rating == null) "/remove" else "", ratingBody(type, tmdbId, rating)).ok
 
     // ---- Watched / unwatched / progress ----
 

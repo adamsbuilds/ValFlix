@@ -343,23 +343,8 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
         }
     }
 
-    /**
-     * Red Light's filter_and_build_sources for name searches: keep only releases that start with
-     * the title, then match the year (movies) or the episode / season pack / anime numbering.
-     */
-    private fun nameMatch(name: String, q: ScrapeQuery): String? {
-        if (!NameSearch.titleMatches(name, q)) return null
-        if (q.isMovie) {
-            if (Release.hasEpisodeTag(name) || !NameSearch.yearMatches(name, q.year)) return null
-            return ""
-        }
-        val s = q.season ?: 1
-        val e = q.episode ?: 1
-        Release.episodeMatch(name, s, e)?.let { return it }
-        if (Release.hasEpisodeTag(name)) return null
-        if (q.isAnime || q.absoluteEpisode != null) NameSearch.absoluteMatch(name, q)?.let { return it }
-        return null
-    }
+    /** Name searches keep only releases of this title and episode ([NameSearch.releaseMatch]). */
+    private fun nameMatch(name: String, q: ScrapeQuery): String? = NameSearch.releaseMatch(name, q)
 
     private fun buildByName(provider: String, hits: List<RawHit>, q: ScrapeQuery): List<Source> {
         val seen = HashSet<String>()

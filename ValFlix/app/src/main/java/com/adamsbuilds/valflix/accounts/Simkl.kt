@@ -21,7 +21,7 @@ import org.json.JSONObject
  * few minutes, so check marks and rows cost a handful of calls, not one per title.
  * Simkl has no custom lists in its API yet, so it has a watchlist (Plan to Watch) but no lists.
  */
-class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, DeviceLinkable, WatchTracker {
+class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, DeviceLinkable, WatchTracker, Rater {
     override val id = "simkl"
     override val name = "Simkl"
     private val api = "https://api.simkl.com/"
@@ -315,6 +315,9 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
         val (key, o) = item(type, tmdbId)
         return post("sync/add-to-list", JSONObject().put(key, JSONArray().put(o.put("to", "plantowatch")))).ok.also { changed() }
     }
+
+    override suspend fun rate(type: MediaType, tmdbId: Int, rating: Int?): Boolean =
+        post("sync/ratings" + if (rating == null) "/remove" else "", ratingBody(type, tmdbId, rating)).ok
 
     /** Only something on Plan to Watch is taken off (removing anything else would wipe its history on Simkl). */
     override suspend fun removeFromWatchlist(type: MediaType, tmdbId: Int): Boolean {

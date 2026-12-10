@@ -310,6 +310,46 @@ class Prefs(context: Context) {
     /** Trailer quality cap: "auto", "1080", "720", "480" or "360". */
     val trailerQuality: String get() = str("play.trailer_q", "auto")
 
+    // ---- Debrid cloud (Settings › Sources & Playback › Scrape debrid cloud) ----
+    /** Look in your own debrid accounts first, before the scrapers (off until switched on). */
+    var cloudScrape: Boolean
+        get() = bool("cloud.scrape", false)
+        set(v) = set("cloud.scrape", v)
+    /** One debrid's cloud, when [cloudScrape] is on (each starts on). */
+    fun cloudOn(debrid: String): Boolean = bool("cloud.on.$debrid", true)
+    fun setCloudOn(debrid: String, on: Boolean) = set("cloud.on.$debrid", on)
+    /** A pack you play is added to your debrid cloud and kept there (off until switched on). */
+    var cloudAddPacks: Boolean
+        get() = bool("cloud.add_packs", false)
+        set(v) = set("cloud.add_packs", v)
+
+    /** Best results kept for each quality (3, 5 or 10); 0 = show them all. */
+    var perQuality: Int
+        get() = int("sources.per_quality", 0)
+        set(v) = set("sources.per_quality", v)
+
+    /** Sort priorities within a quality, highest first; empty = off (the normal order). */
+    var audioPriority: List<String>
+        get() = str("sort.audio").split(',').filter { it.isNotBlank() }
+        set(v) = set("sort.audio", v.joinToString(","))
+    var codecPriority: List<String>
+        get() = str("sort.codec").split(',').filter { it.isNotBlank() }
+        set(v) = set("sort.codec", v.joinToString(","))
+    var hdrPriority: List<String>
+        get() = str("sort.hdr").split(',').filter { it.isNotBlank() }
+        set(v) = set("sort.hdr", v.joinToString(","))
+
+    /** Autoplay's own limits (the list can still show more): highest quality ("" = any) and sizes in GB (0 = any). */
+    var autoplayMaxQuality: String
+        get() = str("autoplay.max_quality")
+        set(v) = set("autoplay.max_quality", v)
+    fun autoplaySizeGb(movie: Boolean): Double = str(if (movie) "autoplay.size_movie" else "autoplay.size_episode").toDoubleOrNull() ?: 0.0
+
+    /** Titles you hid from the rows ("movie:123", "tv:456"), newest last. */
+    var hiddenTitles: List<String>
+        get() = str("rows.hidden").split(',').filter { it.isNotBlank() }
+        set(v) = set("rows.hidden", v.joinToString(","))
+
     fun qualityEnabled(q: String): Boolean = bool("q.$q", q !in setOf("CAM", "SCR", "TELE"))
     fun setQualityEnabled(q: String, on: Boolean) = set("q.$q", on)
 

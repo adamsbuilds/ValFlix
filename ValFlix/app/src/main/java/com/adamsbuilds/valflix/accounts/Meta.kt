@@ -62,7 +62,7 @@ internal fun parseSxE(s: String?): Pair<Int, Int>? {
 
 // ---------------------------------------------------------------- Trakt
 
-class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracker, ListService {
+class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracker, ListService, Rater {
     override val id = "trakt"
     override val name = "Trakt"
     private val api = "https://api.trakt.tv/"
@@ -701,6 +701,11 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
     override suspend fun removeFromWatchlist(type: MediaType, tmdbId: Int): Boolean {
         ensureFresh()
         return tPost("${api}sync/watchlist/remove", watchlistBody(type, tmdbId), headers()).ok
+    }
+
+    override suspend fun rate(type: MediaType, tmdbId: Int, rating: Int?): Boolean {
+        ensureFresh()
+        return tPost("${api}sync/ratings" + if (rating == null) "/remove" else "", ratingBody(type, tmdbId, rating).toString(), headers()).ok
     }
 
     override suspend fun scrobble(event: WatchEvent): Boolean {

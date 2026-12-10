@@ -129,6 +129,24 @@ private fun refreshAfterChange(graph: AppGraph, type: MediaType, id: Int) {
     }
 }
 
+/**
+ * Add to debrid cloud: searches as the sources page does and keeps the best cached source in the first
+ * cloud-enabled debrid that has it (a show's season pack when there's one of the same quality).
+ */
+private suspend fun addToCloud(graph: AppGraph, details: Details, ep: Episode?): String {
+    val cloud = graph.sources.cloud
+    val active = cloud.active()
+    val q = com.adamsbuilds.valflix.player.scrapeQueryFor(details, ep)
+    if (q.imdbId.isBlank() && q.title.isBlank()) return "Couldn't search for this title."
+    val found = runCatching { graph.sources.find(q) }.getOrNull() ?: return "The search didn't work. Try again."
+    val order = graph.prefs.servicePriority
+    val candidates = found.sources.filter { s -> s.cloud == null && s.cachedOn.any { id -> active.any { it.id == id } } }
+    val best = candidates.firstOrNull() ?: return "Nothing cached on your cloud debrids for this one."
+    val pick = if (ep == null) best else candidates.firstOrNull { it.pack.isNotEmpty() && it.quality == best.quality } ?: best
+    val d = active.filter { it.id in pick.cachedOn }.minByOrNull { order.indexOf(it.id).let { i -> if (i < 0) 99 else i } } ?: return "Couldn't pick a debrid for it."
+    return if (cloud.keep(d, pick)) "Added to your ${d.name} cloud: ${pick.name.take(80)}" else "${d.name} didn't take it. Try again later."
+}
+
 /** Has this episode aired (or has no date, so we can't tell)? */
 private fun aired(ep: Episode): Boolean = ep.airDate.isBlank() || ep.airDate <= java.time.LocalDate.now().toString()
 
@@ -137,13 +155,83 @@ fun CardMenuHost() {
     CardMenu.list?.let { ListTileMenu(it); return }
     val t = CardMenu.target ?: return
     if (t.season != null) { SeasonMenu(t.item, t.season); return }
+    // A cloud file that isn't matched to a title can only be played.
+    if (t.item.id < 0) { CloudFileMenu(t.item); return }
     var addToList by remember(t) { mutableStateOf(false) }
+    var rate by remember(t) { mutableStateOf(false) }
     if (addToList) { AddToListDialog(t.item, onDone = { CardMenu.close() }); return }
-    TitleMenu(t, onAddToList = { addToList = true })
+    if (rate) { RateDialog(t.item); return }
+    TitleMenu(t, onAddToList = { addToList = true }, onRate = { rate = true })
 }
 
 @Composable
-private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit) {
+private fun CloudFileMenu(item: MediaItem) {
+    val nav = LocalNav.current
+    val l = LocalLayout.current
+    val firstFocus = remember { FocusRequester() }
+    VfDialog(onDismiss = { CardMenu.close() }) {
+        Text(item.title, color = VF.Text, fontSize = l.pageTitle * 0.7f, fontWeight = FontWeight.Bold, maxLines = 3)
+        Text(item.subtitle, color = VF.TextDim, fontSize = l.meta)
+        Spacer(Modifier.height(16.dp))
+        PillButton("Play", focusRequester = firstFocus, primary = true, onClick = { CardMenu.close(); nav.open(item) })
+        RequestFocusOnce(firstFocus)
+    }
+}
+
+/** Where ratings go: your watch provider if it takes ratings, otherwise every linked service that does. */
+private fun AppGraph.raters(): List<com.adamsbuilds.valflix.accounts.Rater> {
+    val linked = providers.linkedServices().filterIsInstance<com.adamsbuilds.valflix.accounts.Rater>()
+    val main = providers.current
+    return if (main is com.adamsbuilds.valflix.accounts.Rater && main.linked) listOf(main) else linked
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun RateDialog(item: MediaItem) {
+    val context = LocalContext.current
+    val graph = context.graph
+    val l = LocalLayout.current
+    val scope = rememberCoroutineScope()
+    val raters = remember { graph.raters() }
+    val firstFocus = remember { FocusRequester() }
+    fun send(rating: Int?) {
+        scope.launch {
+            val results = raters.map { it.name to runCatching { it.rate(item.type, item.id, rating) }.getOrDefault(false) }
+            val ok = results.filter { it.second }.map { it.first }
+            val no = results.filter { !it.second }.map { it.first }
+            com.adamsbuilds.valflix.core.AppLog.i("rate", "${item.title}: ${rating ?: "removed"} -> " + results.joinToString { "${it.first} ${if (it.second) "saved" else "refused"}" })
+            Toast.makeText(
+                context,
+                when {
+                    no.isEmpty() -> if (rating == null) "Rating removed on ${ok.joinToString(" and ")}" else "Rated $rating/10 on ${ok.joinToString(" and ")}"
+                    ok.isEmpty() -> "${no.joinToString(" and ")} didn't take the rating"
+                    else -> "Saved on ${ok.joinToString(" and ")}, but ${no.joinToString(" and ")} didn't take it"
+                },
+                Toast.LENGTH_LONG,
+            ).show()
+            CardMenu.close()
+        }
+    }
+    VfDialog(onDismiss = { CardMenu.close() }) {
+        Text("Rate ${item.title}", color = VF.Text, fontSize = l.pageTitle * 0.75f, fontWeight = FontWeight.Bold, maxLines = 2)
+        Text("On " + raters.joinToString(" and ") { it.name }, color = VF.TextDim, fontSize = l.meta)
+        Spacer(Modifier.height(16.dp))
+        androidx.compose.foundation.layout.FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.widthIn(max = 520.dp),
+        ) {
+            (10 downTo 1).forEach { n ->
+                PillButton("$n", focusRequester = if (n == 10) firstFocus else null, onClick = { send(n) })
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        PillButton("Remove rating", onClick = { send(null) })
+        RequestFocusOnce(firstFocus)
+    }
+}
+
+@Composable
+private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit, onRate: () -> Unit) {
     val context = LocalContext.current
     val graph = context.graph
     val nav = LocalNav.current
@@ -169,6 +257,27 @@ private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit) {
         else -> "movie"
     }
     val sync = graph.providers
+    // A show card: the episode Play would start, named on its own button.
+    var nextUp by remember(item.id) { mutableStateOf<Pair<Details, Episode>?>(null) }
+    LaunchedEffect(item.id) {
+        if (item.type == MediaType.TV && epNumbers == null) {
+            val d = runCatching { graph.tmdb.details(item.type, item.id) }.getOrNull() ?: return@LaunchedEffect
+            val plan = runCatching { NextUp.plan(graph, d) }.getOrNull() ?: return@LaunchedEffect
+            if (!plan.rewatch) plan.episode?.let { nextUp = d to it }
+        }
+    }
+    // Loads the title (and the episode a card is about, or the next one) for the play buttons.
+    suspend fun titleAndEpisode(): Pair<Details, Episode?>? {
+        val details = runCatching { graph.tmdb.details(item.type, item.id) }.getOrNull()
+        if (details == null) { Toast.makeText(context, "Couldn't load this title.", Toast.LENGTH_SHORT).show(); return null }
+        val ep = when {
+            item.type == MediaType.MOVIE -> null
+            epNumbers != null -> t.episode ?: graph.tmdb.season(item.id, epNumbers.first).firstOrNull { it.number == epNumbers.second }
+            else -> nextEpisode(graph, details)
+        }
+        if (item.type == MediaType.TV && ep == null) { Toast.makeText(context, "Couldn't find the next episode.", Toast.LENGTH_SHORT).show(); return null }
+        return details to ep
+    }
 
     fun done(message: String) {
         Toast.makeText(context, message, if (message.length > 40) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
@@ -197,6 +306,28 @@ private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit) {
                     if (item.type == MediaType.TV && ep == null) { Toast.makeText(context, "Couldn't find the next episode.", Toast.LENGTH_SHORT).show(); return@launch }
                     CardMenu.close()
                     nav.push(Screen.Sources(details, ep, choose = true))
+                }
+            })
+            // Something part-watched: start it over.
+            val p = mark?.progress
+            if (p != null && p > 0f && p < 0.92f) PillButton("Play from beginning", onClick = {
+                scope.launch {
+                    val (details, ep) = titleAndEpisode() ?: return@launch
+                    CardMenu.close()
+                    nav.push(Screen.Sources(details, ep, startOver = true))
+                }
+            })
+            nextUp?.let { (details, ep) ->
+                PillButton("Play S${ep.season} E${ep.number}" + if (ep.name.isNotBlank()) " · ${ep.name}" else "", onClick = {
+                    CardMenu.close()
+                    nav.push(Screen.Sources(details, ep))
+                })
+            }
+            PillButton("Choose source (show everything)", onClick = {
+                scope.launch {
+                    val (details, ep) = titleAndEpisode() ?: return@launch
+                    CardMenu.close()
+                    nav.push(Screen.Sources(details, ep, choose = true, everything = true))
                 }
             })
             // Cards that skip the details page still get there from here.
@@ -270,6 +401,42 @@ private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit) {
                 // An episode goes on a list as its show.
                 PillButton("Add to list…", onClick = onAddToList)
             }
+            if (graph.raters().isNotEmpty()) PillButton("Rate…", onClick = onRate)
+            PillButton("Play trailer", onClick = {
+                scope.launch {
+                    val d = runCatching { graph.tmdb.details(item.type, item.id) }.getOrNull()
+                    CardMenu.close()
+                    if (d == null || d.trailerKeys.isEmpty()) { Toast.makeText(context, "No trailer for this one.", Toast.LENGTH_SHORT).show(); return@launch }
+                    if (!com.adamsbuilds.valflix.player.Trailers.play(context, d.trailerKeys, item.title)) {
+                        Toast.makeText(context, "Couldn't play the trailer: " + (com.adamsbuilds.valflix.player.Trailers.lastError ?: "unknown error"), Toast.LENGTH_LONG).show()
+                    }
+                }
+            })
+            PillButton("More like this", onClick = {
+                CardMenu.close()
+                nav.push(Screen.Grid("More like ${item.title}", "similar:${item.type.path}:${item.id}"))
+            })
+            // Scrape debrid cloud: put the best source (or its pack) in your cloud, ready for later.
+            if (graph.sources.cloud.active().isNotEmpty()) PillButton(if (epNumbers != null || item.type == MediaType.MOVIE) "Add to debrid cloud" else "Add next episode's pack to debrid cloud", onClick = {
+                CardMenu.close()
+                Toast.makeText(context, "Looking for the best source to add…", Toast.LENGTH_SHORT).show()
+                background.launch {
+                    val (details, ep) = titleAndEpisode() ?: return@launch
+                    Toast.makeText(context, addToCloud(graph, details, ep), Toast.LENGTH_LONG).show()
+                }
+            })
+            val key = "${item.type.path}:${item.id}"
+            val hidden = key in graph.prefs.hiddenTitles
+            PillButton(if (hidden) "Show in rows again" else "Hide from Home", onClick = {
+                graph.prefs.hiddenTitles = if (hidden) graph.prefs.hiddenTitles - key else graph.prefs.hiddenTitles + key
+                UiCache.clear()
+                Toast.makeText(
+                    context,
+                    if (hidden) "${item.title} can show in your rows again" else "${item.title} won't show in your rows. Settings › Appearance › Hidden titles brings it back",
+                    Toast.LENGTH_LONG,
+                ).show()
+                CardMenu.close()
+            })
             // Inside one of your own lists: take it off.
             val inList = t.context.list
             val service = inList?.let { l0 -> graph.listServices().firstOrNull { it.id == l0.service } }

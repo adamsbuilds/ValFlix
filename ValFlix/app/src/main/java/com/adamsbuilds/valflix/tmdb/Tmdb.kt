@@ -294,6 +294,19 @@ class Tmdb(private val prefs: Prefs) {
         return json.optJSONArray("results")?.objects()?.mapNotNull { parseItem(it) } ?: emptyList()
     }
 
+    /** TMDb's similar titles for a movie or show (two pages). */
+    suspend fun similar(type: MediaType, id: Int): List<MediaItem> = (1..2).flatMap { page ->
+        call("${type.path}/$id/similar", "page=$page", ttlMs = 24 * 3600_000L)?.optJSONArray("results")?.objects()?.mapNotNull { parseItem(it, type) }.orEmpty()
+    }
+
+    /** Movies or shows named [query], from [year] when it's known (0 = any). Kept a day. */
+    suspend fun searchTyped(query: String, type: MediaType, year: Int = 0): List<MediaItem> {
+        if (query.isBlank()) return emptyList()
+        val y = if (year <= 0) "" else if (type == MediaType.MOVIE) "&year=$year" else "&first_air_date_year=$year"
+        val json = call("search/${type.path}", "query=${query.urlEncode()}&include_adult=false$y", ttlMs = 24 * 3600_000L) ?: return emptyList()
+        return json.optJSONArray("results")?.objects()?.mapNotNull { parseItem(it, type) } ?: emptyList()
+    }
+
     /**
      * Every movie TMDb finds for [query] released in [year] (all pages, up to [maxPages]). Search goes
      * by title, so it finds titles whatever tags they have. Past years are kept a day; this year an hour.

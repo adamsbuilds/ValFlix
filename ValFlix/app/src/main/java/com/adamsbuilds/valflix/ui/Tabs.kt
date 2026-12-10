@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.async
 import com.adamsbuilds.valflix.graph
 import com.adamsbuilds.valflix.tmdb.MediaItem
+import com.adamsbuilds.valflix.tmdb.MediaType
 import com.adamsbuilds.valflix.tmdb.Shelf
 import kotlinx.coroutines.delay
 
@@ -464,6 +465,15 @@ fun GridScreen(title: String, sourceId: String) {
         refs = runCatching {
             when {
                 sourceId.startsWith("mdblist:") -> graph.mdblist.listItems(sourceId.removePrefix("mdblist:"))
+                // similar:<movie|tv>:<id> (More like this): TMDb's recommendations, then its similar titles.
+                sourceId.startsWith("similar:") -> {
+                    val parts = sourceId.split(":")
+                    val type = if (parts.getOrNull(1) == "tv") MediaType.TV else MediaType.MOVIE
+                    val id = parts.getOrNull(2)?.toIntOrNull() ?: 0
+                    val recs = graph.tmdb.details(type, id)?.recommendations.orEmpty()
+                    val similar = runCatching { graph.tmdb.similar(type, id) }.getOrDefault(emptyList())
+                    (recs + similar).distinctBy { it.type to it.id }.map { it.type to it.id }
+                }
                 // list:<service>:<list id> (MDBList, PunchPlay)
                 sourceId.startsWith("list:") -> {
                     val parts = sourceId.split(":", limit = 3)

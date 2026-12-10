@@ -17,6 +17,23 @@ abstract class DebridService : Linkable {
 
     /** Turns a cached torrent into a direct, playable https link (null when it can't). */
     abstract suspend fun resolve(source: Source, q: ScrapeQuery): String?
+
+    // ---- Your debrid cloud (Scrape debrid cloud, the cloud rows in Library) ----
+
+    /** This service can list what's in your account. */
+    open val hasCloud: Boolean get() = false
+
+    /** Everything finished in your account (null when it couldn't be read). Files may come later ([cloudFiles]). */
+    open suspend fun cloudList(): List<CloudItem>? = null
+
+    /** An item's files, for services that don't list them with the item. */
+    open suspend fun cloudFiles(item: CloudItem): List<CloudFile> = item.files.orEmpty()
+
+    /** A playable link to one file in your cloud. */
+    open suspend fun cloudLink(ref: CloudRef): String? = null
+
+    /** Adds a torrent to your account to keep (Add packs to cloud, Add to debrid cloud). */
+    open suspend fun keepInCloud(source: Source): Boolean = false
 }
 
 object FilePick {
@@ -38,7 +55,8 @@ object FilePick {
             )
         }
 
-    private fun <T> choose(files: List<T>, name: (T) -> String, size: (T) -> Long, q: ScrapeQuery): T? {
+    /** [pick] without the log line (the cloud search tries many). */
+    fun <T> choose(files: List<T>, name: (T) -> String, size: (T) -> Long, q: ScrapeQuery): T? {
         val videos = files.filter { isVideo(name(it)) }
         if (videos.isEmpty()) return null
         if (q.isMovie) return videos.maxByOrNull(size)

@@ -48,13 +48,23 @@ sealed interface Screen {
     }
 
     /** [startOver]: ignore the resume point. [resumePercent]: a linked account's resume point, when ValFlix has none. */
-    data class Sources(val details: Details, val episode: Episode?, val startOver: Boolean = false, val resumePercent: Float? = null, val autoStart: Boolean = false, val choose: Boolean = false) : Screen {
+    data class Sources(
+        val details: Details, val episode: Episode?, val startOver: Boolean = false, val resumePercent: Float? = null,
+        val autoStart: Boolean = false, val choose: Boolean = false,
+        /** Choose source (show everything): no size, quality or best-of limits this time. */
+        val everything: Boolean = false,
+    ) : Screen {
         override val key = "sources:${details.item.id}:${episode?.season}:${episode?.number}"
     }
 
     /** A cast member's page. */
     data class Person(val id: Int, val name: String) : Screen {
         override val key = "person:$id"
+    }
+
+    /** A file in your debrid cloud that isn't matched to a title: played as it is. */
+    data class CloudFile(val id: Int) : Screen {
+        override val key = "cloudfile:$id"
     }
 
     /** A plain grid of items, e.g. one MDBList list. */
@@ -74,7 +84,8 @@ class Nav(private val stack: SnapshotStateList<Screen>) {
     fun back() {
         if (stack.size > 1) stack.removeAt(stack.lastIndex)
     }
-    fun open(item: MediaItem) = push(Screen.Detail(item.type, item.id))
+    /** A title's page; a debrid cloud file that isn't matched to a title (negative id) plays straight away. */
+    fun open(item: MediaItem) = push(if (item.id < 0) Screen.CloudFile(item.id) else Screen.Detail(item.type, item.id))
 }
 
 val LocalNav = staticCompositionLocalOf<Nav> { error("No Nav") }
@@ -117,8 +128,9 @@ fun App() {
                 when (top) {
                     is Screen.Main -> MainScreen()
                     is Screen.Detail -> DetailsScreen(top.type, top.id)
-                    is Screen.Sources -> SourcesScreen(top.details, top.episode, top.startOver, top.resumePercent, top.autoStart, top.choose)
+                    is Screen.Sources -> SourcesScreen(top.details, top.episode, top.startOver, top.resumePercent, top.autoStart, top.choose, top.everything)
                     is Screen.Grid -> GridScreen(top.title, top.sourceId)
+                    is Screen.CloudFile -> CloudFileScreen(top.id)
                     is Screen.Person -> PersonScreen(top.id, top.name)
                 }
             }

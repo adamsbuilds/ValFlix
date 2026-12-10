@@ -139,6 +139,8 @@ fun MainScreen() {
 
     // Another service's sign-in was found gone (PunchPlay, MDBList, Simkl, Real-Debrid): say so once each.
     LaunchedEffect(Unit) {
+        // Scrape debrid cloud: read your clouds once, so cards and episodes in them get their cloud.
+        graph.sources.cloud.refreshMarks(graph.tmdb)
         val told = HashSet<String>()
         com.adamsbuilds.valflix.accounts.SignIn.alerts.collect { gone ->
             (gone - told).forEach { name ->

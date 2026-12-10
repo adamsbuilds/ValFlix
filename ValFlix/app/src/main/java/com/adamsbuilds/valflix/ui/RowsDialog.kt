@@ -249,3 +249,115 @@ fun PriorityDialog(onDismiss: () -> Unit) {
         RequestFocusOnce(firstFocus)
     }
 }
+
+/**
+ * An order to set (audio, video codec or HDR priority): every option, the ones you've ordered first.
+ * Saved as you go; Reset turns it off again (the normal order).
+ */
+@Composable
+fun OrderDialog(
+    title: String,
+    help: String,
+    all: List<Pair<String, String>>,
+    current: List<String>,
+    save: (List<String>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val l = LocalLayout.current
+    val items = remember {
+        mutableStateListOf<Pair<String, String>>().apply {
+            addAll(current.mapNotNull { id -> all.firstOrNull { it.first == id } } + all.filter { it.first !in current })
+        }
+    }
+    val firstFocus = remember { FocusRequester() }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    fun move(from: Int, to: Int) {
+        if (to !in items.indices) return
+        val r = items.removeAt(from)
+        items.add(to, r)
+        save(items.map { it.first })
+        keepInView(listState, scope, to)
+    }
+
+    VfDialog(onDismiss) {
+        Text(title, color = VF.Text, fontSize = l.pageTitle * 0.85f, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        Text(help + " Use ▲ ▼ to move one.", color = VF.TextDim, fontSize = l.small)
+        Spacer(Modifier.height(12.dp))
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.heightIn(max = l.screenH * 0.58f).widthIn(min = 420.dp, max = 640.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            contentPadding = PaddingValues(4.dp),
+        ) {
+            itemsIndexed(items, key = { _, r -> r.first }) { i, (_, name) ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Focusable(
+                        onClick = {},
+                        focusRequester = if (i == 0) firstFocus else null,
+                        shape = RoundedCornerShape(12.dp), scale = 1.02f, ring = false,
+                        modifier = Modifier.weight(1f),
+                    ) { focused ->
+                        Row(
+                            Modifier.fillMaxWidth().background(if (focused) Color.White else VF.Glass).padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("${i + 1}", color = if (focused) Color.Black.copy(alpha = 0.6f) else VF.TextFaint, fontSize = l.body, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.width(14.dp))
+                            Text(name, color = if (focused) Color.Black else VF.Text, fontSize = l.body, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    ArrowButton("▲", enabled = i > 0) { move(i, i - 1) }
+                    ArrowButton("▼", enabled = i < items.lastIndex) { move(i, i + 1) }
+                }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            PillButton("Done", onClick = { save(items.map { it.first }); onDismiss() })
+            PillButton("Reset (off)", onClick = { save(emptyList()); onDismiss() })
+        }
+        RequestFocusOnce(firstFocus)
+    }
+}
+
+/** Titles hidden from your rows (Hide from Home): pick one to show it again. */
+@Composable
+fun HiddenTitlesDialog(onDismiss: () -> Unit) {
+    val graph = LocalContext.current.graph
+    val l = LocalLayout.current
+    val keys = remember { mutableStateListOf<String>().apply { addAll(graph.prefs.hiddenTitles.reversed()) } }
+    var names by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        val refs = keys.mapNotNull { k ->
+            val (t, id) = k.split(":").let { it.getOrNull(0) to it.getOrNull(1)?.toIntOrNull() }
+            id?.let { (if (t == "tv") com.adamsbuilds.valflix.tmdb.MediaType.TV else com.adamsbuilds.valflix.tmdb.MediaType.MOVIE) to it }
+        }
+        names = runCatching { graph.tmdb.basics(refs) }.getOrDefault(emptyList()).associate { "${it.type.path}:${it.id}" to (it.title + if (it.year.isNotBlank()) " (${it.year.take(4)})" else "") }
+    }
+    val firstFocus = remember { FocusRequester() }
+    VfDialog(onDismiss) {
+        Text("Hidden titles", color = VF.Text, fontSize = l.pageTitle * 0.85f, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        Text("Pick one to show it in your rows again.", color = VF.TextDim, fontSize = l.small)
+        Spacer(Modifier.height(12.dp))
+        if (keys.isEmpty()) Text("Nothing's hidden.", color = VF.TextDim, fontSize = l.body)
+        else LazyColumn(
+            modifier = Modifier.heightIn(max = l.screenH * 0.58f).widthIn(min = 420.dp, max = 640.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            contentPadding = PaddingValues(4.dp),
+        ) {
+            itemsIndexed(keys, key = { _, k -> k }) { i, k ->
+                PillButton(names[k] ?: k, focusRequester = if (i == 0) firstFocus else null, onClick = {
+                    keys.remove(k)
+                    graph.prefs.hiddenTitles = graph.prefs.hiddenTitles - k
+                    UiCache.clear()
+                })
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        PillButton("Done", onClick = onDismiss, focusRequester = if (keys.isEmpty()) firstFocus else null)
+        RequestFocusOnce(firstFocus)
+    }
+}
