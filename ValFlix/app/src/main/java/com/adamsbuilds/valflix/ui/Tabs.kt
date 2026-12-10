@@ -577,3 +577,40 @@ private suspend fun matchingOwnLists(graph: com.adamsbuilds.valflix.AppGraph, qu
             }
         }.mapNotNull { it.await() }
     }
+
+/**
+ * Expand this row: the row's cards as an icon wall (4 or more across, scrolled down a row at a time),
+ * loading more as you near the end when the row keeps going. Picking a card does what it does in the row.
+ */
+@Composable
+fun RowGridScreen(rowKey: String) {
+    val nav = LocalNav.current
+    val l = LocalLayout.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val row = ExpandedRows.get(rowKey)
+    if (row == null) { LaunchedEffect(Unit) { nav.back() }; return }
+    val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    var lastOpened by rememberSaveable(rowKey) { mutableStateOf<String?>(null) }
+    val feed = row.feed
+    val items = feed?.items ?: row.items()
+    // An endless row loads its next batch as you near the bottom.
+    if (feed != null) LaunchedEffect(feed) {
+        androidx.compose.runtime.snapshotFlow { (gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) to feed.items.size }
+            .collect { (last, have) -> if (last >= have - 12) feed.loadMore() }
+    }
+    Column(Modifier.fillMaxSize().background(VF.Bg).statusBarsPadding().padding(top = l.safeV)) {
+        Row(Modifier.padding(start = l.edge, end = l.edge, bottom = 12.dp), verticalAlignment = Alignment.Bottom) {
+            Text(row.title, color = VF.Text, fontSize = l.pageTitle, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+            Spacer(Modifier.width(14.dp))
+            Text("${items.size}${if (feed != null && !feed.ended) "+" else ""} titles", color = VF.TextFaint, fontSize = l.meta, modifier = Modifier.padding(bottom = 4.dp))
+        }
+        androidx.compose.runtime.CompositionLocalProvider(LocalCardContext provides CardContext(direct = row.direct, cloud = row.cloud)) {
+            MediaGrid(items, state = gridState, restoreKey = lastOpened, footer = if (feed != null && feed.loading) ({
+                Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { Loading() }
+            }) else null) {
+                lastOpened = it.key()
+                if (row.direct) QuickPlay.start(context, nav, it) else nav.open(it)
+            }
+        }
+    }
+}

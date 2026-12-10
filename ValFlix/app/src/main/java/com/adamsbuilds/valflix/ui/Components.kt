@@ -624,7 +624,10 @@ fun ShelfRow(
                 // Only once: a row that scrolls back to its start (or comes back on screen) later
                 // must not pull focus back to this card. That's what sent Down back to a row's first card.
                 if (restore && fr != null) RestoreFocus(fr, "\"${item.title}\" in \"$title\"", { focusedKey == item.key() }, onRestored)
-                androidx.compose.runtime.CompositionLocalProvider(LocalCardContext provides LocalCardContext.current.copy(direct = direct, cloud = cloud)) {
+                androidx.compose.runtime.CompositionLocalProvider(LocalCardContext provides LocalCardContext.current.copy(
+                    direct = direct, cloud = cloud,
+                    row = ExpandedRows.Row(title, { feed?.items?.toList() ?: items }, feed, direct, cloud),
+                )) {
                     val pick = { onPicked(index, rowState.firstVisibleItemIndex); onClick(item) }
                     val focused = { focusedKey = item.key(); onFocus(item) }
                     if (usePosters) PosterCard(item, l.posterWidth, pick, focused, fr)

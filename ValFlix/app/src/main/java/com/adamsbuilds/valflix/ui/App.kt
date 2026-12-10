@@ -62,6 +62,11 @@ sealed interface Screen {
         override val key = "person:$id"
     }
 
+    /** A row opened as a grid (Expand this row). */
+    data class RowGrid(val rowKey: String) : Screen {
+        override val key = "rowgrid:$rowKey"
+    }
+
     /** A file in your debrid cloud that isn't matched to a title: played as it is. */
     data class CloudFile(val id: Int) : Screen {
         override val key = "cloudfile:$id"
@@ -131,6 +136,7 @@ fun App() {
                     is Screen.Sources -> SourcesScreen(top.details, top.episode, top.startOver, top.resumePercent, top.autoStart, top.choose, top.everything)
                     is Screen.Grid -> GridScreen(top.title, top.sourceId)
                     is Screen.CloudFile -> CloudFileScreen(top.id)
+                    is Screen.RowGrid -> RowGridScreen(top.rowKey)
                     is Screen.Person -> PersonScreen(top.id, top.name)
                 }
             }

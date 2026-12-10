@@ -46,7 +46,27 @@ private val background = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Su
  * Where a card sits, so its hold-OK menu can offer what fits there: "Remove from list" inside one
  * of your own lists, "Go to show/movie" on cards that skip the details page.
  */
-data class CardContext(val list: TraktList? = null, val direct: Boolean = false, val cloud: String? = null)
+data class CardContext(
+    val list: TraktList? = null,
+    val direct: Boolean = false,
+    val cloud: String? = null,
+    /** The row the card is in, so its menu can offer Expand this row. */
+    val row: ExpandedRows.Row? = null,
+)
+
+/** Rows opened as a grid (Expand this row): the row's cards so far, and how it loads more. */
+object ExpandedRows {
+    class Row(val title: String, val items: () -> List<MediaItem>, val feed: RowFeed?, val direct: Boolean, val cloud: String?)
+
+    private val open = java.util.concurrent.ConcurrentHashMap<String, Row>()
+
+    fun put(row: Row): String = "${row.title}#${System.nanoTime()}".also { key ->
+        if (open.size > 8) open.keys.firstOrNull()?.let { open.remove(it) }
+        open[key] = row
+    }
+
+    fun get(key: String): Row? = open[key]
+}
 
 val LocalCardContext = compositionLocalOf { CardContext() }
 
@@ -426,6 +446,13 @@ private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit, onRate: () ->
                     nav.push(Screen.Sources(details, ep, choose = true, everything = true))
                 }
             })
+            // See the whole row at once, as a grid.
+            t.context.row?.let { row ->
+                PillButton("Expand this row", onClick = {
+                    CardMenu.close()
+                    nav.push(Screen.RowGrid(ExpandedRows.put(row)))
+                })
+            }
             // Cards that skip the details page still get there from here.
             if (t.context.direct) PillButton(if (item.type == MediaType.TV) "Go to show" else "Go to movie", onClick = {
                 CardMenu.close()
