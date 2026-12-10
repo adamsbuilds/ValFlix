@@ -499,6 +499,7 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                             EpisodeCard(
                                 ep, graph.watch.episode(item.id, ep.season, ep.number),
                                 upcoming = upcomingFor(ep, airTimes, d.lastAired),
+                                inCloud = graph.prefs.cloudScrape && graph.sources.cloud.version >= 0 && graph.sources.cloud.hasEpisode(item.id, ep.season, ep.number),
                                 onLongClick = { CardMenu.open(item, ep) },
                                 focusRequester = fr,
                                 onFocus = { lastEpisode[ep.season] = ep.number },
@@ -616,6 +617,8 @@ private fun EpisodeCard(
     ep: Episode,
     mark: WatchMark,
     upcoming: Upcoming? = null,
+    /** In your debrid cloud: a cloud in the corner. */
+    inCloud: Boolean = false,
     onLongClick: (() -> Unit)? = null,
     focusRequester: FocusRequester? = null,
     onFocus: (() -> Unit)? = null,
@@ -630,6 +633,7 @@ private fun EpisodeCard(
                 val url = Tmdb.img(ep.stillPath, "w500")
                 if (url != null) AsyncImage(url, ep.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 if (upcoming != null) UpcomingOverlay(upcoming, dim = url != null) else WatchOverlay(mark)
+                CloudBadge(inCloud)
             }
         }
         Spacer(Modifier.height(8.dp))

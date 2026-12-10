@@ -136,6 +136,9 @@ fun MainScreen() {
         }
     }
 
+    // Scrape debrid cloud: read your clouds once, so what's in them gets its cloud mark.
+    LaunchedEffect(Unit) { graph.sources.cloud.refreshMarks(graph.tmdb) }
+
     // A service ended its sign-in, so it was unlinked: say so once, then it's done with.
     LaunchedEffect(Unit) {
         com.adamsbuilds.valflix.accounts.SignIn.alerts.collect { gone ->

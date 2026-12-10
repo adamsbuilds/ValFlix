@@ -103,6 +103,14 @@ object AppLog {
             sb.appendLine("Scrapers on: " + graph.scrapers.enabledNames().joinToString())
             val p = graph.prefs
             sb.appendLine("Player mode ${p.playerMode} · autoplay ${p.autoplay} · remember source ${p.rememberSource} · match frame rate ${p.matchFrameRate} · audio sync ${p.audioOffsetMs} ms")
+            sb.appendLine(
+                "Sources: max size movies ${p.sizeLimitGb(true).takeIf { it > 0 } ?: "none"} / episodes ${p.sizeLimitGb(false).takeIf { it > 0 } ?: "none"} GB · " +
+                    "autoplay max ${p.autoplayMaxQuality.ifBlank { "any" }}, movies ${p.autoplaySizeGb(true).takeIf { it > 0 } ?: "any"} / episodes ${p.autoplaySizeGb(false).takeIf { it > 0 } ?: "any"} GB · " +
+                    "qualities shown ${com.adamsbuilds.valflix.scrape.Release.QUALITY_ORDER.filter { p.qualityEnabled(it) }.joinToString(",")} · " +
+                    "best of each ${if (p.perQuality == 0) "off" else p.perQuality} · sort ${p.sortMode} · priorities audio ${p.audioPriority.ifEmpty { listOf("off") }.joinToString(">")}, " +
+                    "codec ${p.codecPriority.ifEmpty { listOf("off") }.joinToString(">")}, hdr ${p.hdrPriority.ifEmpty { listOf("off") }.joinToString(">")} · " +
+                    "hide uncached ${p.hideUncached} · cloud ${if (p.cloudScrape) "on" else "off"}${if (p.cloudAddPacks) " + packs" else ""}",
+            )
             sb.appendLine("Subtitles ${p.subtitleMode} · foreign ${p.foreignSubs.ifBlank { "off" }} · auto-fetch ${p.subsAuto} · sound ${p.soundMode} · picture ${p.aspectMode} · DV ${p.dolbyVision} · OpenSubtitles ${if (graph.subtitles.signedIn) "signed in" else "anonymous"}")
         }
         // Every link, renewal and refusal of a sign-in, across restarts (the newest last).

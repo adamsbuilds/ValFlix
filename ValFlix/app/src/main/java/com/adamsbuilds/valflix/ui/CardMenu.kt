@@ -205,11 +205,12 @@ private fun AddToCloudDialog(t: CardMenu.Target) {
     var pick by remember { mutableStateOf<com.adamsbuilds.valflix.scrape.Source?>(null) }
     var choices by remember { mutableStateOf<List<com.adamsbuilds.valflix.debrid.DebridService>>(emptyList()) }
     var busy by remember { mutableStateOf(true) }
+    var query by remember { mutableStateOf<com.adamsbuilds.valflix.scrape.ScrapeQuery?>(null) }
     val firstFocus = remember { FocusRequester() }
     fun keep(d: com.adamsbuilds.valflix.debrid.DebridService, s: com.adamsbuilds.valflix.scrape.Source) {
         busy = true
         background.launch {
-            val ok = graph.sources.cloud.keep(d, s)
+            val ok = graph.sources.cloud.keep(d, s, q = query)
             UiCache.clear()
             Toast.makeText(context, if (ok) "Added to your ${d.name} cloud: ${s.name.take(80)}" else "${d.name} didn't take it. Try again later.", Toast.LENGTH_LONG).show()
             CardMenu.close()
@@ -226,6 +227,7 @@ private fun AddToCloudDialog(t: CardMenu.Target) {
         }
         if (item.type == MediaType.TV && ep == null) { message = "Couldn't find the next episode."; busy = false; return@LaunchedEffect }
         val q = com.adamsbuilds.valflix.player.scrapeQueryFor(details, ep)
+        query = q
         val active = graph.sources.cloud.active()
         val found = runCatching { graph.sources.find(q) }.getOrNull()
         if (found == null) { message = "The search didn't work. Try again."; busy = false; return@LaunchedEffect }
@@ -497,7 +499,8 @@ private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit, onRate: () ->
             }
             if (graph.raters().isNotEmpty()) PillButton("Rate…", onClick = onRate)
             PillButton("Play trailer", onClick = {
-                scope.launch {
+                // Not the menu's own scope: closing the menu would cancel it before the trailer starts.
+                background.launch {
                     val d = runCatching { graph.tmdb.details(item.type, item.id) }.getOrNull()
                     CardMenu.close()
                     if (d == null || d.trailerKeys.isEmpty()) { Toast.makeText(context, "No trailer for this one.", Toast.LENGTH_SHORT).show(); return@launch }

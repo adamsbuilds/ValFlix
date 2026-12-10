@@ -35,13 +35,17 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
 
     override val needsRelink: Boolean get() = linked && signIn.rejected
 
+    /** A random id made once per install (kept when unlinking), sent when linking and with each play. */
+    private val deviceId: String
+        get() = prefs.str("punchplay.device_id").ifBlank { java.util.UUID.randomUUID().toString().also { prefs.setNow(mapOf("punchplay.device_id" to it)) } }
+
     /**
-     * Access tokens last an hour; refresh tokens rotate on every use. A renewal whose answer was lost
-     * may be resent with the same code within 60 seconds (PunchPlay's docs), so it's retried twice.
+     * Access tokens last an hour; refresh tokens rotate on every use. Like Red Light, a renewal that got
+     * no answer isn't resent straight away (it waits a minute), so a code is never in flight twice.
      */
     private val signIn = SignIn(
         prefs, "punchplay", "PunchPlay", "punchplay.token", "punchplay.refresh", "punchplay.expires",
-        earlySec = 120, quickRetries = 2,
+        earlySec = 120,
         send = { code -> Http.postJsonOnce(base + "auth/refresh", JSONObject().put("client_id", clientId).put("refresh_token", code).toString()) },
         values = { o ->
             buildMap {
@@ -97,8 +101,11 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
             qrUrl = completeUrl(o, userCode, "https://punchplay.tv/activate", CodeStyle.QUERY),
             failureReason = { reason },
         ) {
-            val body = JSONObject().put("client_id", clientId).put("device_code", deviceCode).put("device_name", "ValFlix")
-            val r = Http.postJson(base + "auth/device/token", body.toString())
+            // This install's own device id and name, so PunchPlay keeps its session apart from other devices'
+            // (Red Light sends them too). Sent once per poll: a resent code exchange could spend it twice.
+            val body = JSONObject().put("client_id", clientId).put("device_code", deviceCode)
+                .put("device_id", deviceId).put("device_name", "ValFlix on ${android.os.Build.MODEL}")
+            val r = Http.postJsonOnce(base + "auth/device/token", body.toString())
             val err = r.obj()?.str("error").orEmpty()
             when {
                 r.ok && r.obj()?.str("access_token") != null -> { signIn.save(r.obj()!!); PollResult.DONE }
@@ -356,6 +363,7 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
             .put("watched", watched)
             .put("watched_threshold", 0.9)
             .put("client_version", "ValFlix ${com.adamsbuilds.valflix.BuildConfig.VERSION_NAME}")
+            .put("device_id", deviceId)
         // PunchPlay needs the length (and position) in seconds to keep a resume point.
         if (event.durationMs > 0) {
             body.put("duration_seconds", event.durationMs / 1000)

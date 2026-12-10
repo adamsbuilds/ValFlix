@@ -27,6 +27,8 @@ data class ScrapeQuery(
     /** Episode number counted from the start of the show, as anime releases often use. */
     val absoluteEpisode: Int? = null,
     val isAnime: Boolean = false,
+    /** The TMDb title it's for (0 when not known), so cloud files found for it are known for sure. */
+    val tmdbId: Int = 0,
 )
 
 /** Raw hit before filtering, mirroring Red Light's parsed stream dict. */

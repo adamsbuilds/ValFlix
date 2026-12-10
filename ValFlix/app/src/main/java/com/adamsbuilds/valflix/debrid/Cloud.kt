@@ -1,5 +1,8 @@
 package com.adamsbuilds.valflix.debrid
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import com.adamsbuilds.valflix.core.AppLog
 import com.adamsbuilds.valflix.core.Prefs
 import com.adamsbuilds.valflix.scrape.NameSearch
@@ -41,7 +44,10 @@ data class CloudRef(val service: String, val itemId: String, val fileId: String,
 /**
  * Your debrid accounts' own files (Settings › Sources & Playback › Scrape debrid cloud):
  * - looked through before any scraper, so a match tops the source list (and Autoplay plays it at once);
- * - shown as a row per debrid in Library ("TorBox Cloud"), matched to TMDb titles where it can.
+ * - shown as a row per debrid in Library ("TorBox Cloud"), matched to TMDb titles where it can;
+ * - marked with a cloud on the cards and episodes that are in there.
+ * What ValFlix adds to a cloud, or finds there for a title you picked, is remembered against that item
+ * (the ledger), so those are known for sure; anything else is matched by its name.
  * Lists are kept for a few minutes, so scraping stays quick with big libraries.
  */
 class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridService>) {
@@ -107,6 +113,7 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
             else videos.filter { NameSearch.releaseMatch(it.path.substringAfterLast('/'), q) == "" }.maxByOrNull { it.bytes }
             file ?: continue
             val base = file.path.substringAfterLast('/')
+            learn(d.id, item.id, item.hash, q, listOfNotNull(q.season?.let { s -> q.episode?.let { "$s:$it" } }))
             // The quality is in the file's name or its pack's.
             val quality = Release.quality(base).let { if (it == "SD") Release.quality(item.name) else it }
             out += Source(
@@ -131,13 +138,15 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
             .also { AppLog.i("cloud", "${d.name}: ${if (it == null) "no link for" else "playing"} ${ref.path.takeLast(120)}") }
 
     /** Add packs to cloud: keep a pack that's playing in the debrid that played it (in the background). */
-    fun keepPack(d: DebridService, source: Source) {
+    fun keepPack(d: DebridService, source: Source, q: ScrapeQuery) {
         if (!keeps(prefs, d.id, source) || !d.hasCloud) return
-        scope.launch { keep(d, source, "pack") }
+        scope.launch { keep(d, source, "pack", q) }
     }
 
     /** Adds a torrent to one debrid's cloud unless it's there already. */
-    suspend fun keep(d: DebridService, source: Source, why: String = "added"): Boolean {
+    suspend fun keep(d: DebridService, source: Source, why: String = "added", q: ScrapeQuery? = null): Boolean {
+        // Known for sure from now on: what it's of, whatever it's named.
+        q?.let { learn(d.id, null, source.hash, it, listOfNotNull(it.season?.let { s -> it.episode?.let { e -> "$s:$e" } })) }
         if (items(d).any { it.hash != null && it.hash.equals(source.hash, true) }) {
             AppLog.i("cloud", "${d.name}: already in your cloud: ${source.name.take(100)}")
             return true
@@ -146,6 +155,81 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
         AppLog.i("cloud", "${d.name}: $why ${if (ok) "kept in your cloud" else "couldn't be added"}: ${source.name.take(100)}")
         if (ok) invalidate(d.id)
         return ok
+    }
+
+    // ---------------------------------------------------------------- Ledger and cloud marks
+
+    /**
+     * What cloud items are of, learned when ValFlix adds them or finds them for a title you picked:
+     * "<debrid>:<item id>" and "<debrid>:#<hash>" -> "movie:123" or "tv:456|3:2,3:3".
+     */
+    private val ledgerLock = Any()
+
+    private fun ledger(): org.json.JSONObject =
+        runCatching { org.json.JSONObject(prefs.str("cloud.ledger").ifBlank { "{}" }) }.getOrDefault(org.json.JSONObject())
+
+    private fun learn(debrid: String, itemId: String?, hash: String?, q: ScrapeQuery, episodes: List<String>) {
+        if (q.tmdbId <= 0) return
+        val type = if (q.isMovie) "movie" else "tv"
+        synchronized(ledgerLock) {
+            val l = ledger()
+            listOfNotNull(itemId?.let { "$debrid:$it" }, hash?.takeIf { it.length == 40 }?.let { "$debrid:#${it.lowercase()}" }).forEach { key ->
+                val old = l.optString(key)
+                val eps = (old.substringAfter('|', "").split(',') + episodes).filter { it.isNotBlank() }.distinct()
+                l.put(key, "$type:${q.tmdbId}" + if (eps.isEmpty()) "" else "|" + eps.joinToString(","))
+            }
+            // Kept to the newest 500.
+            while (l.length() > 500) l.remove(l.keys().next())
+            prefs.set("cloud.ledger", l.toString())
+        }
+    }
+
+    /** The ledger's title and episodes for an item, when ValFlix knows it. */
+    private fun known(debrid: String, item: CloudItem): Pair<Pair<MediaType, Int>, Set<String>>? {
+        val l = ledger()
+        val v = l.optString("$debrid:${item.id}").ifBlank { item.hash?.let { l.optString("$debrid:#$it") }.orEmpty() }
+        if (v.isBlank()) return null
+        val (ref, eps) = v.split('|', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
+        val type = if (ref.startsWith("tv:")) MediaType.TV else MediaType.MOVIE
+        val id = ref.substringAfter(':').toIntOrNull() ?: return null
+        return (type to id) to eps.split(',').filter { it.isNotBlank() }.toSet()
+    }
+
+    /** Per debrid: the movies in its cloud, and per show "s:e" (an episode), "s:*" (a season), "*" (all of it) or "?" (some of it). */
+    private class Marks(val movies: Set<Int>, val shows: Map<Int, Set<String>>)
+    private val marks = ConcurrentHashMap<String, Marks>()
+
+    /** Bumps when the cloud marks change, so cards redraw. */
+    var version by mutableIntStateOf(0)
+        private set
+
+    private fun shown(): Collection<Marks> =
+        if (prefs.cloudScrape) marks.filterKeys { prefs.cloudOn(it) && service(it)?.linked == true }.values else emptyList()
+    fun hasMovie(id: Int): Boolean = shown().any { id in it.movies }
+    fun hasShow(id: Int): Boolean = shown().any { it.shows[id]?.isNotEmpty() == true }
+    fun hasEpisode(id: Int, season: Int, episode: Int): Boolean =
+        shown().any { m -> m.shows[id]?.let { "*" in it || "$season:*" in it || "$season:$episode" in it } == true }
+    fun has(item: MediaItem): Boolean = if (item.type == MediaType.MOVIE) hasMovie(item.id) else hasShow(item.id)
+
+    /** Reads every active cloud (on start, and when the setting's turned on), for the cloud marks. */
+    fun refreshMarks(tmdb: Tmdb) {
+        if (!prefs.cloudScrape) return
+        scope.launch { active().forEach { d -> runCatching { catalog(tmdb, d) } } }
+    }
+
+    /** Which episodes of a show an item holds: its files' names, the ledger, else its own name. */
+    private fun episodeMarks(files: List<CloudFile>?, guess: CloudNames.Guess?, ledgerEps: Set<String>): Set<String> {
+        val out = HashSet<String>(ledgerEps)
+        files.orEmpty().forEach { f ->
+            CloudNames.guess(f.path)?.let { g -> if (g.season != null && g.episode != null) out += "${g.season}:${g.episode}" }
+        }
+        if (out.isNotEmpty()) return out
+        return when {
+            guess?.season != null && guess.episode != null -> setOf("${guess.season}:${guess.episode}")
+            guess?.season != null -> setOf("${guess.season}:*")
+            guess?.complete == true -> setOf("*")
+            else -> setOf("?")
+        }
     }
 
     // ---------------------------------------------------------------- Library rows
@@ -173,10 +257,12 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
                         // files aren't (Real-Debrid, an Offcloud folder) needs a video's name or release tags.
                         val isVideo = if (videos != null) videos.isNotEmpty() else CloudNames.looksLikeVideo(item.name)
                         if (!isVideo) return@withPermit null
-                        // Matched by the item's own name, else by its first video's.
-                        val title = CloudNames.guess(item.name)?.let { match(tmdb, it) }
+                        // Known from the ledger, else matched by the item's own name, else by its first video's.
+                        val ledger = known(d.id, item)
+                        val title = ledger?.let { (ref, _) -> tmdb.basics(listOf(ref)).firstOrNull() }
+                            ?: CloudNames.guess(item.name)?.let { match(tmdb, it) }
                             ?: videos?.firstOrNull()?.let { f -> CloudNames.guess(f.path)?.let { match(tmdb, it) } }
-                        Triple(item, videos, title)
+                        Triple(item, videos, title to ledger?.second.orEmpty())
                     }
                 }
             }.awaitAll().filterNotNull()
@@ -184,11 +270,16 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
         val cards = ArrayList<MediaItem>()
         val byTitle = LinkedHashMap<String, MutableList<CloudItem>>()
         val unmatched = ArrayList<String>()
-        for ((item, videos, title) in entries) {
+        val movies = HashSet<Int>()
+        val shows = HashMap<Int, MutableSet<String>>()
+        for ((item, videos, found) in entries) {
+            val (title, ledgerEps) = found
             if (title != null) {
                 val key = "${title.type.path}:${title.id}"
                 if (key !in byTitle) cards += title
                 byTitle.getOrPut(key) { ArrayList() } += item
+                if (title.type == MediaType.MOVIE) movies += title.id
+                else shows.getOrPut(title.id) { HashSet() } += episodeMarks(videos, CloudNames.guess(item.name), ledgerEps)
             } else {
                 unmatched += item.name
                 // No title found: one card per video file (or for the item, when its files aren't listed).
@@ -197,6 +288,8 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
             }
         }
         titleItems[d.id] = byTitle
+        marks[d.id] = Marks(movies, shows)
+        version++
         val skipped = items(d).size - entries.size
         AppLog.i("cloud", "${d.name}: ${byTitle.size} titles and ${cards.count { it.id < 0 }} other videos in your cloud" +
             if (skipped > 0) " ($skipped non-video items left out)" else "")

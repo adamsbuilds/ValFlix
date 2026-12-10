@@ -23,7 +23,7 @@ fun scrapeQueryFor(details: Details, episode: Episode?, imdbOverride: String? = 
     val item = details.item
     val year = item.year.take(4).toIntOrNull() ?: 0
     if (item.type == MediaType.MOVIE) {
-        return ScrapeQuery(imdb, true, title = item.title, year = year, aliases = details.altTitles, isAnime = details.isAnime)
+        return ScrapeQuery(imdb, true, title = item.title, year = year, aliases = details.altTitles, isAnime = details.isAnime, tmdbId = item.id)
     }
     val s = episode?.season ?: 1
     val e = episode?.number ?: 1
@@ -31,7 +31,7 @@ fun scrapeQueryFor(details: Details, episode: Episode?, imdbOverride: String? = 
     val before = details.seasons.filter { it.number in 1 until s }.sumOf { it.episodeCount }
     return ScrapeQuery(
         imdb, false, s, e, title = item.title, year = year, aliases = details.altTitles,
-        absoluteEpisode = if (s >= 1) before + e else null, isAnime = details.isAnime,
+        absoluteEpisode = if (s >= 1) before + e else null, isAnime = details.isAnime, tmdbId = item.id,
     )
 }
 

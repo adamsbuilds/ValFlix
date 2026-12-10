@@ -344,6 +344,41 @@ fun BoxScope.FavoriteMark(item: MediaItem) {
     }
 }
 
+/** Material's cloud, for things in your debrid cloud (the core icon set doesn't have it). */
+val CloudIcon: androidx.compose.ui.graphics.vector.ImageVector by lazy {
+    androidx.compose.ui.graphics.vector.ImageVector.Builder("Cloud", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = androidx.compose.ui.graphics.vector.PathParser()
+            .parsePathString("M19.35,10.04C18.67,6.59 15.64,4 12,4 9.11,4 6.6,5.64 5.35,8.04 2.34,8.36 0,10.91 0,14c0,3.31 2.69,6 6,6h13c2.76,0 5,-2.24 5,-5 0,-2.64 -2.05,-4.78 -4.65,-4.96z")
+            .toNodes(),
+        fill = androidx.compose.ui.graphics.SolidColor(Color.White),
+    ).build()
+}
+
+/** A small cloud in the top-left corner (after the heart) of anything in your debrid cloud. */
+@Composable
+fun BoxScope.CloudBadge(show: Boolean, afterHeart: Boolean = false) {
+    if (!show) return
+    Box(
+        Modifier.align(Alignment.TopStart).padding(start = if (afterHeart) 34.dp else 6.dp, top = 6.dp).size(24.dp)
+            .clip(CircleShape).background(Color.Black.copy(alpha = 0.65f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(CloudIcon, contentDescription = "In your debrid cloud", tint = Color(0xFF7FD3FF), modifier = Modifier.size(15.dp))
+    }
+}
+
+/** The cloud mark on a card: a movie or show in your debrid cloud, an episode card's own episode. */
+@Composable
+fun BoxScope.CloudMark(item: MediaItem) {
+    val graph = LocalContext.current.graph
+    val cloud = graph.sources.cloud
+    @Suppress("UNUSED_VARIABLE") val changed = cloud.version
+    if (!graph.prefs.cloudScrape) return
+    val ep = episodeOfCard(item)
+    val has = item.id < 0 || (if (ep != null) cloud.hasEpisode(item.id, ep.first, ep.second) else cloud.has(item))
+    CloudBadge(has, afterHeart = graph.favorites.has(item.type, item.id))
+}
+
 /** Watched state for a card: a movie's, or a show's check mark once every aired episode is watched. */
 @Composable
 fun watchMarkFor(item: MediaItem): WatchMark? {
@@ -408,6 +443,7 @@ fun LandscapeCard(
                 val p = progress ?: item.progress
                 WatchOverlay(if (p != null && p > 0f) WatchMark(false, p) else if (item.subtitle.isNotBlank()) null else watchMarkFor(item))
                 FavoriteMark(item)
+                CloudMark(item)
                 EpisodesLeft(item)
             }
         }
@@ -433,6 +469,7 @@ fun PosterCard(item: MediaItem, width: Dp, onClick: () -> Unit, onFocus: () -> U
                 val p = item.progress
                 WatchOverlay(if (p != null && p > 0f) WatchMark(false, p) else if (item.subtitle.isNotBlank()) null else watchMarkFor(item))
                 FavoriteMark(item)
+                CloudMark(item)
                 EpisodesLeft(item)
             }
         }

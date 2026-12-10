@@ -633,10 +633,11 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
                 item(key = "p:cloud") {
                     SettingRow(
                         "Scrape debrid cloud", if (prefs.cloudScrape) "On" else "Off",
-                        detail = "Looks in your own debrid accounts first: a match goes to the top (Autoplay plays it at once), and each gets a row in Library",
+                        detail = "Looks in your own debrid accounts first: a match goes to the top (Autoplay plays it at once), each gets a row in Library, and what's in them gets a cloud on its card",
                     ) {
                         prefs.cloudScrape = !prefs.cloudScrape
                         UiCache.clear()
+                        if (prefs.cloudScrape) graph.sources.cloud.refreshMarks(graph.tmdb)
                     }
                 }
                 if (prefs.cloudScrape) {
