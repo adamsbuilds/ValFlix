@@ -37,6 +37,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
@@ -397,7 +398,8 @@ fun SourcesScreen(
             Dialog(onDismissRequest = { sourceMenu = null }) {
                 val fr = remember { FocusRequester() }
                 GlassPanel(Modifier.background(Color(0xFF1C1C22), RoundedCornerShape(20.dp))) {
-                    Column(Modifier.padding(28.dp).widthIn(max = 560.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    // The menu opens while OK is still held: swallow that release so it doesn't press Play.
+                    Column(Modifier.onPreviewKeyEvent { LongPressGuard.swallow(it) }.padding(28.dp).widthIn(max = 560.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(src.name, color = VF.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis)
                         Spacer(Modifier.height(6.dp))
                         PillButton("Play", focusRequester = fr, primary = true, onClick = { sourceMenu = null; play(src, list = list) })
