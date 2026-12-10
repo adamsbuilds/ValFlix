@@ -48,6 +48,7 @@ class RealDebrid(private val prefs: Prefs) : DebridService(), DeviceLinkable {
                 put("rd.expires", System.currentTimeMillis() / 1000 + o.optLong("expires_in", 3600))
             }
         },
+        onGone = { unlink() },
     )
 
     private suspend fun exchange(code: String) = Http.postFormOnce(
@@ -153,6 +154,9 @@ class RealDebrid(private val prefs: Prefs) : DebridService(), DeviceLinkable {
         val link = ref.link ?: cloudFiles(CloudItem(id, ref.itemId, "", 0L)).firstOrNull { it.id == ref.fileId }?.link ?: return null
         return Http.postForm("${api}unrestrict/link", listOf("link" to link), auth()).obj()?.str("download")
     }
+
+    override suspend fun removeFromCloud(item: CloudItem): Boolean =
+        Http.delete("${api}torrents/delete/${item.id}", auth()).let { it.ok || it.code == 204 }
 
     /** Added with every video file chosen, and left in your torrents. */
     override suspend fun keepInCloud(source: Source): Boolean {
@@ -278,6 +282,17 @@ class Premiumize(private val prefs: Prefs) : DebridService(), DeviceLinkable, Ke
         val o = Http.postForm(url("transfer/create"), listOf("src" to source.magnet), auth()).obj() ?: return false
         return o.optString("status") == "success"
     }
+
+    /** A top-level file by its id; a transfer's folder by its name in your root folder. */
+    override suspend fun removeFromCloud(item: CloudItem): Boolean {
+        if (!item.id.startsWith("folder:")) {
+            return Http.postForm(url("item/delete"), listOf("id" to item.id), auth()).obj()?.optString("status") == "success"
+        }
+        val name = item.id.removePrefix("folder:")
+        val folder = Http.get(url("folder/list"), auth()).obj()?.optJSONArray("content")?.objects().orEmpty()
+            .firstOrNull { it.optString("type") == "folder" && it.optString("name") == name } ?: return false
+        return Http.postForm(url("folder/delete"), listOf("id" to folder.optString("id")), auth()).obj()?.optString("status") == "success"
+    }
 }
 
 // ---------------------------------------------------------------- AllDebrid
@@ -383,6 +398,9 @@ class AllDebrid(private val prefs: Prefs) : DebridService(), DeviceLinkable {
         val link = ref.link ?: ref.fileId
         return Http.get(url("link/unlock", "&link=" + link.urlEncode())).obj()?.optJSONObject("data")?.str("link")
     }
+
+    override suspend fun removeFromCloud(item: CloudItem): Boolean =
+        Http.get(url("magnet/delete", "&id=${item.id}")).obj()?.optString("status") == "success"
 
     override suspend fun keepInCloud(source: Source): Boolean {
         val up = Http.get(url("magnet/upload", "&magnets[]=" + source.magnet.urlEncode())).obj()
@@ -533,6 +551,13 @@ class TorBox(private val prefs: Prefs) : DebridService(), DeviceLinkable, KeyLin
         val url = if (kind == "u") "${api}usenet/requestdl?token=${key.urlEncode()}&usenet_id=$itemId&file_id=${ref.fileId}"
         else "${api}torrents/requestdl?token=${key.urlEncode()}&torrent_id=$itemId&file_id=${ref.fileId}"
         return Http.get(url, auth(), timeoutSec = 28).obj()?.str("data")
+    }
+
+    override suspend fun removeFromCloud(item: CloudItem): Boolean {
+        val id = item.id.substringAfter(':').toLongOrNull() ?: return false
+        val r = if (item.id.startsWith("u:")) Http.postJson("${api}usenet/controlusenetdownload", JSONObject().put("usenet_id", id).put("operation", "delete").toString(), auth())
+        else Http.postJson("${api}torrents/controltorrent", JSONObject().put("torrent_id", id).put("operation", "delete").toString(), auth())
+        return r.obj()?.optBoolean("success") == true
     }
 
     override suspend fun keepInCloud(source: Source): Boolean {
@@ -729,6 +754,8 @@ class Offcloud(private val prefs: Prefs) : DebridService(), DeviceLinkable, KeyL
     }
 
     override suspend fun cloudLink(ref: CloudRef): String? = ref.link ?: ref.fileId.takeIf { it.startsWith("http") }
+
+    override suspend fun removeFromCloud(item: CloudItem): Boolean = runCatching { removeFromCloud(item.id); true }.getOrDefault(false)
 
     override suspend fun keepInCloud(source: Source): Boolean {
         val o = Http.postJson(url("cloud"), JSONObject().put("url", source.magnet).toString(), auth()).obj() ?: return false

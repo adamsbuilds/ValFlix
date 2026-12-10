@@ -46,7 +46,7 @@ private val background = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Su
  * Where a card sits, so its hold-OK menu can offer what fits there: "Remove from list" inside one
  * of your own lists, "Go to show/movie" on cards that skip the details page.
  */
-data class CardContext(val list: TraktList? = null, val direct: Boolean = false)
+data class CardContext(val list: TraktList? = null, val direct: Boolean = false, val cloud: String? = null)
 
 val LocalCardContext = compositionLocalOf { CardContext() }
 
@@ -129,24 +129,6 @@ private fun refreshAfterChange(graph: AppGraph, type: MediaType, id: Int) {
     }
 }
 
-/**
- * Add to debrid cloud: searches as the sources page does and keeps the best cached source in the first
- * cloud-enabled debrid that has it (a show's season pack when there's one of the same quality).
- */
-private suspend fun addToCloud(graph: AppGraph, details: Details, ep: Episode?): String {
-    val cloud = graph.sources.cloud
-    val active = cloud.active()
-    val q = com.adamsbuilds.valflix.player.scrapeQueryFor(details, ep)
-    if (q.imdbId.isBlank() && q.title.isBlank()) return "Couldn't search for this title."
-    val found = runCatching { graph.sources.find(q) }.getOrNull() ?: return "The search didn't work. Try again."
-    val order = graph.prefs.servicePriority
-    val candidates = found.sources.filter { s -> s.cloud == null && s.cachedOn.any { id -> active.any { it.id == id } } }
-    val best = candidates.firstOrNull() ?: return "Nothing cached on your cloud debrids for this one."
-    val pick = if (ep == null) best else candidates.firstOrNull { it.pack.isNotEmpty() && it.quality == best.quality } ?: best
-    val d = active.filter { it.id in pick.cachedOn }.minByOrNull { order.indexOf(it.id).let { i -> if (i < 0) 99 else i } } ?: return "Couldn't pick a debrid for it."
-    return if (cloud.keep(d, pick)) "Added to your ${d.name} cloud: ${pick.name.take(80)}" else "${d.name} didn't take it. Try again later."
-}
-
 /** Has this episode aired (or has no date, so we can't tell)? */
 private fun aired(ep: Episode): Boolean = ep.airDate.isBlank() || ep.airDate <= java.time.LocalDate.now().toString()
 
@@ -155,17 +137,21 @@ fun CardMenuHost() {
     CardMenu.list?.let { ListTileMenu(it); return }
     val t = CardMenu.target ?: return
     if (t.season != null) { SeasonMenu(t.item, t.season); return }
-    // A cloud file that isn't matched to a title can only be played.
-    if (t.item.id < 0) { CloudFileMenu(t.item); return }
+    var removeCloud by remember(t) { mutableStateOf(false) }
+    if (removeCloud && t.context.cloud != null) { RemoveFromCloudDialog(t.item, t.context.cloud); return }
+    // A cloud file that isn't matched to a title can be played or removed.
+    if (t.item.id < 0) { CloudFileMenu(t.item, onRemove = { removeCloud = true }); return }
     var addToList by remember(t) { mutableStateOf(false) }
     var rate by remember(t) { mutableStateOf(false) }
+    var addCloud by remember(t) { mutableStateOf(false) }
     if (addToList) { AddToListDialog(t.item, onDone = { CardMenu.close() }); return }
     if (rate) { RateDialog(t.item); return }
-    TitleMenu(t, onAddToList = { addToList = true }, onRate = { rate = true })
+    if (addCloud) { AddToCloudDialog(t); return }
+    TitleMenu(t, onAddToList = { addToList = true }, onRate = { rate = true }, onAddCloud = { addCloud = true }, onRemoveCloud = { removeCloud = true })
 }
 
 @Composable
-private fun CloudFileMenu(item: MediaItem) {
+private fun CloudFileMenu(item: MediaItem, onRemove: () -> Unit) {
     val nav = LocalNav.current
     val l = LocalLayout.current
     val firstFocus = remember { FocusRequester() }
@@ -173,8 +159,116 @@ private fun CloudFileMenu(item: MediaItem) {
         Text(item.title, color = VF.Text, fontSize = l.pageTitle * 0.7f, fontWeight = FontWeight.Bold, maxLines = 3)
         Text(item.subtitle, color = VF.TextDim, fontSize = l.meta)
         Spacer(Modifier.height(16.dp))
-        PillButton("Play", focusRequester = firstFocus, primary = true, onClick = { CardMenu.close(); nav.open(item) })
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            PillButton("Play", focusRequester = firstFocus, primary = true, onClick = { CardMenu.close(); nav.open(item) })
+            PillButton("Remove from ${item.subtitle.ifBlank { "cloud" }}", onClick = onRemove)
+        }
         RequestFocusOnce(firstFocus)
+    }
+}
+
+/** Remove from cloud (a card in a Library cloud row): deletes it from that debrid account. */
+@Composable
+private fun RemoveFromCloudDialog(item: MediaItem, debrid: String) {
+    val context = LocalContext.current
+    val graph = context.graph
+    val cloud = graph.sources.cloud
+    val d = cloud.service(debrid) ?: run { CardMenu.close(); return }
+    ConfirmDialog(
+        title = "Remove from ${d.name} cloud?",
+        message = "\"${item.title}\" will be deleted from your ${d.name} account" + if (item.id > 0) " (every file of it there)." else ".",
+        confirm = "Remove",
+        onConfirm = {
+            CardMenu.close()
+            background.launch {
+                val ok = cloud.remove(d, item)
+                UiCache.clear()
+                Toast.makeText(context, if (ok) "Removed from your ${d.name} cloud" else "${d.name} didn't remove it. Try again later.", Toast.LENGTH_LONG).show()
+            }
+        },
+        onDismiss = { CardMenu.close() },
+    )
+}
+
+/**
+ * Add to debrid cloud: searches as the sources page does, takes the best cached source that really is
+ * this title (name and year checked; a show's season pack when there's one of the same quality), then
+ * asks which cloud to put it in when more than one debrid has it (your top service first).
+ */
+@Composable
+private fun AddToCloudDialog(t: CardMenu.Target) {
+    val context = LocalContext.current
+    val graph = context.graph
+    val l = LocalLayout.current
+    val item = t.item
+    var message by remember { mutableStateOf<String?>(null) }
+    var pick by remember { mutableStateOf<com.adamsbuilds.valflix.scrape.Source?>(null) }
+    var choices by remember { mutableStateOf<List<com.adamsbuilds.valflix.debrid.DebridService>>(emptyList()) }
+    var busy by remember { mutableStateOf(true) }
+    val firstFocus = remember { FocusRequester() }
+    fun keep(d: com.adamsbuilds.valflix.debrid.DebridService, s: com.adamsbuilds.valflix.scrape.Source) {
+        busy = true
+        background.launch {
+            val ok = graph.sources.cloud.keep(d, s)
+            UiCache.clear()
+            Toast.makeText(context, if (ok) "Added to your ${d.name} cloud: ${s.name.take(80)}" else "${d.name} didn't take it. Try again later.", Toast.LENGTH_LONG).show()
+            CardMenu.close()
+        }
+    }
+    LaunchedEffect(item.id) {
+        val details = runCatching { graph.tmdb.details(item.type, item.id) }.getOrNull()
+        if (details == null) { message = "Couldn't load this title."; busy = false; return@LaunchedEffect }
+        val epNumbers = t.episode?.let { it.season to it.number } ?: episodeOfCard(item)
+        val ep = when {
+            item.type == MediaType.MOVIE -> null
+            epNumbers != null -> t.episode ?: graph.tmdb.season(item.id, epNumbers.first).firstOrNull { it.number == epNumbers.second }
+            else -> nextEpisode(graph, details)
+        }
+        if (item.type == MediaType.TV && ep == null) { message = "Couldn't find the next episode."; busy = false; return@LaunchedEffect }
+        val q = com.adamsbuilds.valflix.player.scrapeQueryFor(details, ep)
+        val active = graph.sources.cloud.active()
+        val found = runCatching { graph.sources.find(q) }.getOrNull()
+        if (found == null) { message = "The search didn't work. Try again."; busy = false; return@LaunchedEffect }
+        // Only sources whose name is this title (and year, for a movie): scrapers sometimes list another one.
+        val candidates = found.sources.filter { s ->
+            s.cloud == null && s.cachedOn.any { id -> active.any { it.id == id } } && com.adamsbuilds.valflix.scrape.NameSearch.releaseMatch(s.name, q) != null
+        }
+        val best = candidates.firstOrNull()
+        if (best == null) { message = "Nothing cached on your cloud debrids that's clearly this title."; busy = false; return@LaunchedEffect }
+        val chosen = if (ep == null) best else candidates.firstOrNull { it.pack.isNotEmpty() && it.quality == best.quality } ?: best
+        val order = graph.prefs.servicePriority
+        val ds = active.filter { it.id in chosen.cachedOn }.sortedBy { order.indexOf(it.id).let { i -> if (i < 0) 99 else i } }
+        pick = chosen
+        choices = ds
+        busy = false
+        if (ds.size == 1) keep(ds[0], chosen)
+    }
+    VfDialog(onDismiss = { CardMenu.close() }) {
+        Text("Add to debrid cloud", color = VF.Text, fontSize = l.pageTitle * 0.75f, fontWeight = FontWeight.Bold)
+        Text(item.title, color = VF.TextDim, fontSize = l.meta, maxLines = 2)
+        Spacer(Modifier.height(14.dp))
+        val p = pick
+        when {
+            message != null -> {
+                Text(message!!, color = VF.Text, fontSize = l.body)
+                Spacer(Modifier.height(14.dp))
+                PillButton("OK", focusRequester = firstFocus, primary = true, onClick = { CardMenu.close() })
+                RequestFocusOnce(firstFocus)
+            }
+            busy || p == null || choices.size < 2 -> Loading(label = if (p == null) "Looking for the best source…" else "Adding it…")
+            else -> {
+                Text(p.name, color = VF.Text, fontSize = l.small, maxLines = 2)
+                Spacer(Modifier.height(6.dp))
+                Text("Which cloud should it go in?", color = VF.TextDim, fontSize = l.meta)
+                Spacer(Modifier.height(12.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    choices.forEachIndexed { i, d ->
+                        PillButton(d.name, focusRequester = if (i == 0) firstFocus else null, primary = i == 0, onClick = { keep(d, p) })
+                    }
+                }
+                RequestFocusOnce(firstFocus)
+            }
+        }
     }
 }
 
@@ -231,7 +325,7 @@ private fun RateDialog(item: MediaItem) {
 }
 
 @Composable
-private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit, onRate: () -> Unit) {
+private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit, onRate: () -> Unit, onAddCloud: () -> Unit, onRemoveCloud: () -> Unit) {
     val context = LocalContext.current
     val graph = context.graph
     val nav = LocalNav.current
@@ -416,15 +510,13 @@ private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit, onRate: () ->
                 CardMenu.close()
                 nav.push(Screen.Grid("More like ${item.title}", "similar:${item.type.path}:${item.id}"))
             })
-            // Scrape debrid cloud: put the best source (or its pack) in your cloud, ready for later.
-            if (graph.sources.cloud.active().isNotEmpty()) PillButton(if (epNumbers != null || item.type == MediaType.MOVIE) "Add to debrid cloud" else "Add next episode's pack to debrid cloud", onClick = {
-                CardMenu.close()
-                Toast.makeText(context, "Looking for the best source to add…", Toast.LENGTH_SHORT).show()
-                background.launch {
-                    val (details, ep) = titleAndEpisode() ?: return@launch
-                    Toast.makeText(context, addToCloud(graph, details, ep), Toast.LENGTH_LONG).show()
-                }
-            })
+            // In a Library cloud row: take it out of that cloud. Elsewhere: put the best source (or its pack) in one.
+            val inCloud = t.context.cloud?.let { graph.sources.cloud.service(it) }
+            if (inCloud != null) PillButton("Remove from ${inCloud.name} cloud", onClick = onRemoveCloud)
+            else if (graph.sources.cloud.active().isNotEmpty()) PillButton(
+                if (epNumbers != null || item.type == MediaType.MOVIE) "Add to debrid cloud" else "Add next episode's pack to debrid cloud",
+                onClick = onAddCloud,
+            )
             val key = "${item.type.path}:${item.id}"
             val hidden = key in graph.prefs.hiddenTitles
             PillButton(if (hidden) "Show in rows again" else "Hide from Home", onClick = {

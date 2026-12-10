@@ -50,6 +50,7 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
                 put("punchplay.expires", System.currentTimeMillis() / 1000 + o.optLong("expires_in", 3600))
             }
         },
+        onGone = { unlink() },
     )
 
     private fun headers(): Map<String, String> = mapOf(

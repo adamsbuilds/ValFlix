@@ -71,6 +71,16 @@ class SortPriorityTest {
         }
     }
 
+    @Test fun onlyVideosCountAsCloudVideos() {
+        assertTrue(CloudNames.looksLikeVideo("The.Witcher.S03.ITA.ENG.1080p.NFRip.AAC.x265-Pir8"))
+        assertTrue(CloudNames.looksLikeVideo("some.clip.mp4"))
+        assertTrue(CloudNames.looksLikeVideo("Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX"))
+        assertFalse(CloudNames.looksLikeVideo("Crimson Desert [FitGirl HV Repack]"))
+        assertFalse(CloudNames.looksLikeVideo("CleverGet 19.0.0.2 (x64)"))
+        assertFalse(CloudNames.looksLikeVideo("Ginga.Force.rar"))
+        assertFalse(CloudNames.looksLikeVideo("rolw1"))
+    }
+
     @Test fun cloudFilesMatchLikeScrapedReleases() {
         val q = ScrapeQuery("tt1", isMovie = false, season = 3, episode = 2, title = "The Witcher", year = 2019)
         assertEquals("", NameSearch.releaseMatch("The.Witcher.S03E02.Unbound.2160p.mkv", q))
@@ -78,5 +88,10 @@ class SortPriorityTest {
         assertNull(NameSearch.releaseMatch("The.Witcher.S03E03.2160p.mkv", q))
         val movie = ScrapeQuery("tt2", isMovie = true, title = "Dune Part Two", year = 2024)
         assertEquals("", NameSearch.releaseMatch("Dune.Part.Two.2024.2160p.REMUX.mkv", movie))
+        // Another movie's release under this one's id: not a match (it goes under Hidden).
+        val sf = ScrapeQuery("tt27419420", isMovie = true, title = "Street Fighter", year = 2026)
+        assertNull(NameSearch.releaseMatch("Street Fighter II: The Animated Movie 1994 [AI Remastered] 1080p", sf))
+        assertNull(NameSearch.releaseMatch("Street.Fighter.1994.1080p.BluRay.x264", sf))
+        assertEquals("", NameSearch.releaseMatch("Street.Fighter.2026.1080p.WEB-DL.x264", sf))
     }
 }

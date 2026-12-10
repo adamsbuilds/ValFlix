@@ -58,6 +58,7 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
                 put("simkl.expires", System.currentTimeMillis() / 1000 + o.optLong("expires_in", 7 * 86400L))
             }
         },
+        onGone = { unlink() },
     )
 
     /** The IMDb id Simkl has for a TMDb title. Needs no sign-in, only ValFlix's own Client ID. */

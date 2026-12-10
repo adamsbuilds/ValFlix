@@ -128,25 +128,21 @@ fun MainScreen() {
 
     // Trakt turned this device's sign-in down: say so once (rows would just be empty otherwise).
     LaunchedEffect(Unit) {
-        var told = false
         graph.trakt.rejectedNow.collect { bad ->
-            if (bad && !told) {
-                told = true
+            if (bad && !SignInNotes.traktTold) {
+                SignInNotes.traktTold = true
                 android.widget.Toast.makeText(context, "Trakt isn't accepting this device's sign-in anymore. Link Trakt again in Settings › Accounts.", android.widget.Toast.LENGTH_LONG).show()
             }
         }
     }
 
-    // Another service's sign-in was found gone (PunchPlay, MDBList, Simkl, Real-Debrid): say so once each.
+    // A service ended its sign-in, so it was unlinked: say so once, then it's done with.
     LaunchedEffect(Unit) {
-        // Scrape debrid cloud: read your clouds once, so cards and episodes in them get their cloud.
-        graph.sources.cloud.refreshMarks(graph.tmdb)
-        val told = HashSet<String>()
         com.adamsbuilds.valflix.accounts.SignIn.alerts.collect { gone ->
-            (gone - told).forEach { name ->
-                told += name
-                android.widget.Toast.makeText(context, "$name isn't accepting this device's sign-in anymore. Link $name again in Settings › Accounts.", android.widget.Toast.LENGTH_LONG).show()
+            gone.forEach { name ->
+                android.widget.Toast.makeText(context, "$name's sign-in ended, so it was unlinked. Link $name again in Settings › Accounts.", android.widget.Toast.LENGTH_LONG).show()
             }
+            if (gone.isNotEmpty()) com.adamsbuilds.valflix.accounts.SignIn.alerts.value = emptySet()
         }
     }
 
@@ -476,6 +472,7 @@ fun HomeLayout(
                                 onClick = { onRowClick(shelf.title); if (shelf.direct) onDirectClick(it) else onClick(it) },
                                 onFocus = onFocus,
                                 direct = shelf.direct,
+                                cloud = shelf.cloud,
                                 restoreKey = if (restoreRow == null || restoreRow == shelf.title) restoreKey else null,
                                 firstFocus = firstCardOf(index),
                                 posters = if (shelf.landscape && LocalContext.current.graph.prefs.progressRowsLandscape) false else null,
@@ -593,3 +590,8 @@ private val GENRE_SHORT = mapOf(
     "Science Fiction" to "Sci-Fi",
     "War & Politics" to "War",
 )
+
+/** Notes Home has already shown this run, so coming back to Home doesn't repeat them. */
+object SignInNotes {
+    @Volatile var traktTold = false
+}

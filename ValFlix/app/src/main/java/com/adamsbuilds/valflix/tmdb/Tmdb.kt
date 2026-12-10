@@ -118,6 +118,8 @@ data class Shelf(
     val direct: Boolean = false,
     /** Loads more cards as the row is scrolled to its end (null: the row is complete as it is). */
     val feed: com.adamsbuilds.valflix.ui.RowFeed? = null,
+    /** A debrid cloud row in Library (the debrid's id). */
+    val cloud: String? = null,
 )
 
 class Tmdb(private val prefs: Prefs) {
@@ -299,11 +301,11 @@ class Tmdb(private val prefs: Prefs) {
         call("${type.path}/$id/similar", "page=$page", ttlMs = 24 * 3600_000L)?.optJSONArray("results")?.objects()?.mapNotNull { parseItem(it, type) }.orEmpty()
     }
 
-    /** Movies or shows named [query], from [year] when it's known (0 = any). Kept a day. */
-    suspend fun searchTyped(query: String, type: MediaType, year: Int = 0): List<MediaItem> {
+    /** Movies or shows named [query], from [year] when it's known (0 = any). Kept a day. Null when TMDb couldn't be asked. */
+    suspend fun searchTyped(query: String, type: MediaType, year: Int = 0): List<MediaItem>? {
         if (query.isBlank()) return emptyList()
         val y = if (year <= 0) "" else if (type == MediaType.MOVIE) "&year=$year" else "&first_air_date_year=$year"
-        val json = call("search/${type.path}", "query=${query.urlEncode()}&include_adult=false$y", ttlMs = 24 * 3600_000L) ?: return emptyList()
+        val json = call("search/${type.path}", "query=${query.urlEncode()}&include_adult=false$y", ttlMs = 24 * 3600_000L) ?: return null
         return json.optJSONArray("results")?.objects()?.mapNotNull { parseItem(it, type) } ?: emptyList()
     }
 

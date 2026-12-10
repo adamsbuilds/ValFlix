@@ -573,7 +573,7 @@ object Rows {
         if (id.startsWith("cloud:")) {
             val d = graph.sources.cloud.active().firstOrNull { it.id == id.removePrefix("cloud:") } ?: return emptyList()
             val cards = graph.sources.cloud.catalog(graph.tmdb, d)
-            return if (cards.isEmpty()) emptyList() else listOf(Shelf(title, cards))
+            return if (cards.isEmpty()) emptyList() else listOf(Shelf(title, cards, cloud = d.id))
         }
         if (id in favoriteRows) {
             val favs = graph.favorites.all().filter {

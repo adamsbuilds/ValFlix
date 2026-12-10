@@ -80,6 +80,7 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
                 put("mdblist.key", null)
             }
         },
+        onGone = { unlink() },
     )
 
     /** Code sign-ins go through [signIn]; a key link is sent as it is. */

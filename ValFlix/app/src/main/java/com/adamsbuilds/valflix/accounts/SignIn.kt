@@ -21,8 +21,8 @@ import org.json.JSONObject
  * is resent with the same code only where the service allows it within a short window ([quickRetries],
  * PunchPlay: 60 seconds); otherwise it waits a minute.
  *
- * When the service says the sign-in is gone, ValFlix stops sending it requests, Settings says
- * "Sign-in expired", and Home says so once, until it's linked again.
+ * When the service says the sign-in is gone, ValFlix unlinks it ([onGone]) and Home says so once.
+ * Every link, renewal and refusal goes in a short history that survives restarts (shown in Send log).
  */
 class SignIn(
     private val prefs: Prefs,
@@ -40,6 +40,8 @@ class SignIn(
     private val send: suspend (code: String) -> HttpResult,
     /** What to store from a new sign-in (linked or renewed). */
     private val values: (JSONObject) -> Map<String, Any?>,
+    /** The service ended this sign-in: unlink it. */
+    private val onGone: () -> Unit = {},
 ) {
     enum class Renewal { RENEWED, NOT_DUE, GONE, NO_ANSWER }
 
@@ -54,24 +56,24 @@ class SignIn(
     /** The service no longer accepts this sign-in: it has to be linked again. */
     val rejected: Boolean get() = prefs.bool(rejectedKey, false)
 
-    /** A new sign-in (linked or renewed), on storage at once. */
+    /** A newly linked sign-in, on storage at once. */
     fun save(o: JSONObject) {
         prefs.setNow(values(o) + (rejectedKey to null))
         pausedUntil = 0L
-        alerts.value = alerts.value - service
+        history(prefs, service, "linked · code ${fingerprint(o.optString("refresh_token"))}")
     }
 
     /** Unlinked: forget that it was refused. */
     fun forget() {
         prefs.remove(rejectedKey)
-        alerts.value = alerts.value - service
     }
 
+    /** Gone for good: unlinked, with one note on Home. */
     private fun reject(why: String) {
-        if (!rejected) {
-            prefs.setNow(mapOf(rejectedKey to true))
-            AppLog.w(tag, "$why: no more $service requests until it's linked again")
-        }
+        AppLog.w(tag, "$why: $service unlinked, link it again in Settings")
+        history(prefs, service, "ended by $service ($why) · unlinked")
+        runCatching { onGone() }
+        prefs.remove(rejectedKey)
         alerts.value = alerts.value + service
     }
 
@@ -100,7 +102,9 @@ class SignIn(
             val r = send(code)
             val o = r.obj()?.takeIf { it.str("access_token") != null }
             if (o != null) {
-                save(o)
+                prefs.setNow(values(o) + (rejectedKey to null))
+                pausedUntil = 0L
+                history(prefs, service, "renewed" + (if (attempt > 0) " on try ${attempt + 1}" else "") + " · sent ${fingerprint(code)} · got ${fingerprint(o.optString("refresh_token"))}")
                 val until = prefs.long(expiresKey).takeIf { it > 0 }?.let {
                     " (good until " + java.text.SimpleDateFormat("MMM d HH:mm", java.util.Locale.US).format(java.util.Date(it * 1000)) + ")"
                 }.orEmpty()
@@ -110,7 +114,7 @@ class SignIn(
             last = "HTTP ${r.code} ${r.body.take(160)}"
             // A clear refusal: the code is spent or the sign-in was ended on the service.
             if (r.code in listOf(400, 401, 403)) {
-                reject("$service ended this sign-in ($last)")
+                reject("sent ${fingerprint(code)}, answer $last")
                 return Renewal.GONE
             }
             // Too many requests: the code wasn't used, so wait rather than resend.
@@ -119,18 +123,15 @@ class SignIn(
         }
         pausedUntil = System.currentTimeMillis() + 60_000
         AppLog.w(tag, "couldn't renew the sign-in: $last (trying again in a minute)")
+        history(prefs, service, "no answer · sent ${fingerprint(code)} · $last".take(200))
         return Renewal.NO_ANSWER
     }
 
-    /**
-     * A signed-in request: renewed first when due; a 401 renews once and tries again. Nothing is sent
-     * once the sign-in is known to be gone.
-     */
+    /** A signed-in request: renewed first when due; a 401 renews once and tries again. */
     suspend fun call(request: suspend () -> HttpResult): HttpResult {
-        if (rejected || ensureFresh() == Renewal.GONE) {
-            alerts.value = alerts.value + service
-            return expired()
-        }
+        // Refused before this version (when it stayed linked as "Sign-in expired"): unlink it now.
+        if (rejected) { reject("refused earlier"); return expired() }
+        if (ensureFresh() == Renewal.GONE) return expired()
         var r = request()
         if (r.code == 401) {
             when (ensureFresh(force = true)) {
@@ -154,8 +155,22 @@ class SignIn(
     companion object {
         private val all = java.util.concurrent.CopyOnWriteArrayList<SignIn>()
 
-        /** Services whose sign-in was found gone this session (Home tells the user once). */
+        /** Services just unlinked because their sign-in ended: Home tells you once, then clears it. */
         val alerts = MutableStateFlow<Set<String>>(emptySet())
+
+        /** A few characters of a code (never the whole thing), to tell codes apart in the history. */
+        fun fingerprint(code: String): String = if (code.length < 12) "(none)" else code.take(4) + "…" + code.takeLast(4)
+
+        private const val HISTORY = "signin.history"
+
+        /** One line in the sign-in history (the last 40 kept, across restarts). */
+        fun history(prefs: Prefs, service: String, event: String) {
+            val stamp = java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+            val lines = prefs.str(HISTORY).split('\n').filter { it.isNotBlank() } + "$stamp $service: $event"
+            prefs.setNow(mapOf(HISTORY to lines.takeLast(40).joinToString("\n")))
+        }
+
+        fun historyLines(prefs: Prefs): List<String> = prefs.str(HISTORY).split('\n').filter { it.isNotBlank() }
 
         suspend fun awaitAll() { all.forEach { it.await() } }
     }

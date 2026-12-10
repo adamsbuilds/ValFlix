@@ -90,6 +90,13 @@ class SourceEngine(
         return found.sortedWith(compareBy<Source> { it.qualityRank }.thenByDescending { it.sizeGb })
     }
 
+    private val collectionName = Regex("""(?i)(?<![a-z])(collection|trilogy|duology|quadrilogy|pentalogy|saga|anthology|complete|boxset|box set|\d+\s?(movies|films))(?![a-z])""")
+
+    /** A movie release whose name starts with a different title, or has a year more than one off (collections aside). */
+    private fun otherTitle(s: Source, q: ScrapeQuery): Boolean =
+        q.isMovie && q.title.isNotBlank() && s.directUrl == null && s.cloud == null &&
+            !collectionName.containsMatchIn(s.name) && NameSearch.releaseMatch(s.name, q) == null
+
     /** Can Autoplay pick this source (Settings › Autoplay limits)? */
     fun fitsAutoplay(s: Source, q: ScrapeQuery): Boolean =
         SortPriority.fitsAutoplay(s, prefs.autoplayMaxQuality, prefs.autoplaySizeGb(q.isMovie))
@@ -137,6 +144,8 @@ class SourceEngine(
         val extras = withinSize.mapNotNull { s ->
             val why = when {
                 everything -> null
+                // A movie result that's plainly another title or year (scrapers mix some in).
+                otherTitle(s, q) -> "another title or year"
                 !prefs.show3d && "3D" in s.tags -> "3D"
                 !prefs.showTrailers -> Extras.trailerReason(s.name, titles, s.sizeGb, q.isMovie)?.let { "trailer ($it)" }
                 else -> null

@@ -23,6 +23,8 @@ class SignInTest {
     private val sent = mutableListOf<String>()
     private var answer: (String) -> HttpResult = { HttpResult(-1, "") }
 
+    private var unlinked = 0
+
     private fun keeper(retries: Int = 0) = SignIn(
         prefs, "svc", "Service", "svc.token", "svc.refresh", "svc.expires",
         earlySec = 120, quickRetries = retries,
@@ -34,6 +36,7 @@ class SignInTest {
                 put("svc.expires", System.currentTimeMillis() / 1000 + o.optLong("expires_in", 3600))
             }
         },
+        onGone = { unlinked++; prefs.remove("svc.token", "svc.refresh", "svc.expires") },
     )
 
     private fun pair(n: Int) = HttpResult(200, JSONObject().put("access_token", "a$n").put("refresh_token", "r$n").put("expires_in", 3600).toString())
@@ -43,6 +46,7 @@ class SignInTest {
         context.getSharedPreferences("valflix", 0).edit().clear().commit()
         prefs = Prefs(context)
         sent.clear()
+        unlinked = 0
     }
 
     private fun linkedExpired() {
@@ -61,24 +65,35 @@ class SignInTest {
         assertEquals(listOf("r0"), sent)
     }
 
-    @Test fun aSpentCodeStopsEveryRequestUntilLinkedAgain() = runBlocking {
+    @Test fun aSpentCodeUnlinksOnceWithOneNote() = runBlocking {
         linkedExpired()
+        SignIn.alerts.value = emptySet()
         answer = { HttpResult(401, """{"error":"invalid_grant","message":"Refresh token is invalid."}""") }
         val s = keeper()
         var requests = 0
         val r = s.call { requests++; HttpResult(200, "{}") }
         assertEquals(401, r.code)
-        assertTrue(s.rejected)
-        assertTrue("Service" in SignIn.alerts.value)
         assertEquals(0, requests)
-        // Later calls send nothing at all: no renewal, no request.
+        assertEquals(1, unlinked)
+        assertEquals("", prefs.str("svc.refresh"))
+        assertFalse(s.rejected)
+        assertTrue("Service" in SignIn.alerts.value)
+        // The history says what was sent and what came back.
+        assertTrue(SignIn.historyLines(prefs).last().contains("ended by Service"))
+        // Linking again works as normal and is recorded.
+        s.save(JSONObject(pair(2).body))
+        assertEquals("r2", prefs.str("svc.refresh"))
+        assertTrue(SignIn.historyLines(prefs).last().contains("linked"))
+    }
+
+    @Test fun refusedBeforeThisVersionIsUnlinkedOnFirstUse() = runBlocking {
+        prefs.setNow(mapOf("svc.token" to "a0", "svc.refresh" to "r0", "svc.expires" to System.currentTimeMillis() / 1000 + 3000, "svc.rejected" to true))
+        val s = keeper()
+        var requests = 0
         s.call { requests++; HttpResult(200, "{}") }
         assertEquals(0, requests)
-        assertEquals(1, sent.size)
-        // Linking again clears it.
-        s.save(JSONObject(pair(2).body))
-        assertFalse(s.rejected)
-        assertFalse("Service" in SignIn.alerts.value)
+        assertEquals(1, unlinked)
+        assertTrue(sent.isEmpty())
     }
 
     @Test fun aRefusedRequestRenewsOnceAndTriesAgain() = runBlocking {

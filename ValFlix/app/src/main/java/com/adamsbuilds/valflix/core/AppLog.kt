@@ -105,6 +105,15 @@ object AppLog {
             sb.appendLine("Player mode ${p.playerMode} · autoplay ${p.autoplay} · remember source ${p.rememberSource} · match frame rate ${p.matchFrameRate} · audio sync ${p.audioOffsetMs} ms")
             sb.appendLine("Subtitles ${p.subtitleMode} · foreign ${p.foreignSubs.ifBlank { "off" }} · auto-fetch ${p.subsAuto} · sound ${p.soundMode} · picture ${p.aspectMode} · DV ${p.dolbyVision} · OpenSubtitles ${if (graph.subtitles.signedIn) "signed in" else "anonymous"}")
         }
+        // Every link, renewal and refusal of a sign-in, across restarts (the newest last).
+        runCatching {
+            val history = com.adamsbuilds.valflix.accounts.SignIn.historyLines(graph.prefs)
+            if (history.isNotEmpty()) {
+                sb.appendLine()
+                sb.appendLine("== Sign-in history")
+                history.forEach { sb.appendLine(it) }
+            }
+        }
         sb.appendLine()
         sb.appendLine("== ValFlix log (this session)")
         synchronized(lines) { lines.forEach { sb.appendLine(it) } }

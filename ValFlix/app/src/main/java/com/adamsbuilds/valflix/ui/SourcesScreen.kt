@@ -298,6 +298,10 @@ fun SourcesScreen(
         val found = pre?.let { runCatching { it.await() }.getOrNull() } ?: engine.find(query, everything)
         val r = if (cloud.isEmpty()) found else found.copy(sources = cloud + found.sources.filter { it.cloud == null }, totalFound = found.totalFound + cloud.size)
         result = r
+        // A cloud file already playing: the player's Sources button gets the whole list now it's in.
+        if (cloud.isNotEmpty() && PlaybackSession.rememberKey == rememberKey && PlaybackSession.playingHash?.startsWith("cloud:") == true) {
+            PlaybackSession.sources = r.sources.filter { (it.isDirect || it.cachedOn.isNotEmpty()) && it.key !in failed }
+        }
         if (autoplayWaiting) {
             autoplayWaiting = false
             runAutoplay(0)
@@ -519,7 +523,7 @@ internal fun SourceList(
                     }
                 }
                 if (filter == "hidden") Text(
-                    "Uncached, over your size limit, a quality you turned off, 3D or a trailer. Uncached ones are sent to your debrid to download first.",
+                    "Uncached, over your size limit, a quality you turned off, past your best-of-each-quality, 3D, a trailer, or another movie's release. Uncached ones are sent to your debrid to download first.",
                     color = VF.TextFaint, fontSize = l.small, modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
                 )
                 if (visible.isEmpty()) {

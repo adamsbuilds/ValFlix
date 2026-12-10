@@ -34,6 +34,9 @@ abstract class DebridService : Linkable {
 
     /** Adds a torrent to your account to keep (Add packs to cloud, Add to debrid cloud). */
     open suspend fun keepInCloud(source: Source): Boolean = false
+
+    /** Deletes one item from your account (Remove from cloud in Library). */
+    open suspend fun removeFromCloud(item: CloudItem): Boolean = false
 }
 
 object FilePick {

@@ -408,6 +408,7 @@ fun LibraryTab() {
                             onClick = { if (shelf.direct) QuickPlay.start(libContext, nav, it) else nav.open(it) },
                             posters = if (shelf.landscape && graph.prefs.progressRowsLandscape) false else null,
                             direct = shelf.direct,
+                            cloud = shelf.cloud,
                             lists = shelf.lists,
                             onListClick = { list -> nav.push(Screen.Grid(listTitle(list), listPath(list))) },
                             feed = shelf.feed,

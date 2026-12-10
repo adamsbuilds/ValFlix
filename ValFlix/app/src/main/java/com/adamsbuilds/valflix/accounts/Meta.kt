@@ -125,7 +125,8 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
     }
 
     /** A new sign-in (linked or renewed), on storage at once: the old renewal code is spent now. */
-    private fun save(o: JSONObject) {
+    private fun save(o: JSONObject, linked: Boolean = true) {
+        if (linked) SignIn.history(prefs, "Trakt", "linked · code ${SignIn.fingerprint(o.optString("refresh_token"))}")
         prefs.setNow(mapOf(
             "trakt.token" to o.optString("access_token"),
             "trakt.client" to prefs.traktClientId,
@@ -155,7 +156,12 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
 
     /** Signed-in calls: a 401 renews the sign-in once and tries again; still refused means relink. */
     private suspend fun authed(call: suspend () -> com.adamsbuilds.valflix.core.HttpResult): com.adamsbuilds.valflix.core.HttpResult {
-        if (linked && dead) { rejectedNow.value = true; return com.adamsbuilds.valflix.core.HttpResult(401, "") }
+        // Ended before this version (it stayed linked): unlink it now.
+        if (linked && dead) {
+            unlink()
+            SignIn.alerts.value = SignIn.alerts.value + "Trakt"
+            return com.adamsbuilds.valflix.core.HttpResult(401, "")
+        }
         var r = call()
         if (r.code == 401 && linked) {
             if (ensureFresh(force = true)) r = call()
@@ -257,13 +263,20 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
             prefs.traktClientSecret.takeIf { it.isNotBlank() }?.let { body.put("client_secret", it) }
             val res = Http.postJsonOnce("${auth}oauth/token", body.toString(), headers(false))
             val o = res.obj()?.takeIf { it.str("access_token") != null }
-            if (o != null) { save(o); renewedRecently = true; AppLog.i("trakt", "sign-in renewed"); return true }
+            if (o != null) {
+                save(o, linked = false)
+                renewedRecently = true
+                AppLog.i("trakt", "sign-in renewed")
+                SignIn.history(prefs, "Trakt", "renewed · sent ${SignIn.fingerprint(code)} · got ${SignIn.fingerprint(o.optString("refresh_token"))}")
+                return true
+            }
             lastError = "HTTP ${res.code} ${res.body.take(120)}"
             if (res.code in 400..401 && res.body.contains("invalid_grant")) {
-                // Gone on Trakt's side: no renewal can help, so stop asking until it's linked again.
-                prefs.setNow(mapOf("trakt.dead" to true, "trakt.rejected" to true))
-                rejectedNow.value = true
-                AppLog.w("trakt", "Trakt ended this sign-in ($lastError): no more Trakt requests until Trakt is linked again")
+                // Gone on Trakt's side: no renewal can help, so it's unlinked (Home says so once).
+                AppLog.w("trakt", "Trakt ended this sign-in ($lastError): Trakt unlinked, link it again in Settings")
+                SignIn.history(prefs, "Trakt", "ended by Trakt (sent ${SignIn.fingerprint(code)}, answer $lastError) · unlinked")
+                unlink()
+                SignIn.alerts.value = SignIn.alerts.value + "Trakt"
                 renewedRecently = false
                 return false
             }

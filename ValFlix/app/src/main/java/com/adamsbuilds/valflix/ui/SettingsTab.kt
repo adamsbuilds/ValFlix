@@ -278,8 +278,8 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
             SettingRow(
                 t.name,
                 value = statuses[t.id] ?: if (t.linked) "Linked" else "Not linked",
-                detail = if (t.needsRelink) "${t.name} no longer accepts this device's sign-in. Select to link again" else if (t.linked) "Select to unlink" else if (t is DeviceLinkable && t.codeLinking) "Select to link: scan the QR code or enter the code shown" else "Select to enter your API key",
-            ) { open(if (t.linked && !t.needsRelink) SettingsDialog.Unlink(t) else SettingsDialog.Link(t)) }
+                detail = if (t.needsRelink) "${t.name} no longer accepts this device's sign-in. Select to unlink, then link it again" else if (t.linked) "Select to unlink" else if (t is DeviceLinkable && t.codeLinking) "Select to link: scan the QR code or enter the code shown" else "Select to enter your API key",
+            ) { open(if (t.linked) SettingsDialog.Unlink(t) else SettingsDialog.Link(t)) }
         }
         // Code sign-in first; typing an API key stays available as the fallback.
         if (!t.linked && t is DeviceLinkable && t.codeLinking && t is KeyLinkable) scope.item(key = "acct:${t.id}:key") {
@@ -633,11 +633,10 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
                 item(key = "p:cloud") {
                     SettingRow(
                         "Scrape debrid cloud", if (prefs.cloudScrape) "On" else "Off",
-                        detail = "Looks in your own debrid accounts first: a match goes to the top (Autoplay plays it at once), they get a row in Library and a cloud on their cards",
+                        detail = "Looks in your own debrid accounts first: a match goes to the top (Autoplay plays it at once), and each gets a row in Library",
                     ) {
                         prefs.cloudScrape = !prefs.cloudScrape
                         UiCache.clear()
-                        if (prefs.cloudScrape) graph.sources.cloud.refreshMarks(graph.tmdb)
                     }
                 }
                 if (prefs.cloudScrape) {
