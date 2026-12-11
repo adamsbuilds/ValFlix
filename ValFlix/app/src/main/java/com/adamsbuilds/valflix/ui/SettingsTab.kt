@@ -341,8 +341,24 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
                 s.customAddons().forEach { url ->
                     item(key = "addon:$url") {
                         val named by androidx.compose.runtime.produceState<String?>(null, url) { value = s.addonName(url) }
-                        SettingRow(named ?: url.removePrefix("https://").removePrefix("http://").substringBefore("/"), "Remove", detail = url.take(70)) {
-                            open(SettingsDialog.Confirm("Remove add-on?", url, "Remove") { s.setCustomAddons(s.customAddons() - url) })
+                        val title = named ?: url.removePrefix("https://").removePrefix("http://").substringBefore("/")
+                        SettingRow(title, "Edit", detail = url.take(70)) {
+                            val edit = SettingsDialog.Input("Edit add-on", "Change the add-on's link (ending in manifest.json; stremio:// links work too).", "$url/manifest.json") { changed ->
+                                if (!changed.startsWith("http") && !changed.startsWith("stremio://")) "That doesn't look like an add-on link."
+                                else {
+                                    val base = com.adamsbuilds.valflix.scrape.Scrapers.normalizeBase(changed)
+                                    // Same place in the list; the old name is looked up again from the new link.
+                                    s.setCustomAddons(s.customAddons().map { if (it == url) base else it })
+                                    s.addonName(base)
+                                    null
+                                }
+                            }
+                            open(SettingsDialog.Choice(title, listOf("edit" to "Edit link", "remove" to "Remove"), "") { pick ->
+                                when (pick) {
+                                    "edit" -> DialogChain.next = edit
+                                    "remove" -> DialogChain.next = SettingsDialog.Confirm("Remove add-on?", url, "Remove") { s.setCustomAddons(s.customAddons() - url) }
+                                }
+                            })
                         }
                     }
                 }
