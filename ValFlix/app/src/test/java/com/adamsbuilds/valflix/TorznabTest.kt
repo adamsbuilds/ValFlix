@@ -60,7 +60,7 @@ class TorznabTest {
 
     @Test fun infoHashFromTorrentFile() {
         val info = "d6:lengthi1024e4:name8:file.mkv12:piece lengthi16384e6:pieces20:AAAAAAAAAAAAAAAAAAAAe"
-        val torrent = "d8:announce19:http://tracker/ann13:creation datei1700000000e4:info${info}e"
+        val torrent = "d8:announce18:http://tracker/ann13:creation datei1700000000e4:info${info}e"
         val expected = java.security.MessageDigest.getInstance("SHA-1").digest(info.toByteArray(Charsets.ISO_8859_1))
             .joinToString("") { "%02x".format(it) }
         assertEquals(expected, TorrentIndexers.infoHash(torrent.toByteArray(Charsets.ISO_8859_1)))
