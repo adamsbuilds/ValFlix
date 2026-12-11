@@ -91,6 +91,7 @@ fun InputDialog(
     var text by remember { mutableStateOf(initial) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var fromPhone by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val fieldFocus = remember { FocusRequester() }
     val cancelFocus = remember { FocusRequester() }
@@ -183,11 +184,14 @@ fun InputDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
                     PillButton(if (busy) busyLabel else submitLabel, onClick = { submit() }, primary = true)
                     PillButton("Cancel", onClick = onDismiss, focusRequester = cancelFocus)
+                    // Long links and keys are easier to paste on a phone than to type with a remote.
+                    if (plain && !l.isPhone) PillButton("Paste from phone", onClick = { fromPhone = true })
                 }
             }
         }
         RequestFocusOnce(if (focusFieldFirst) fieldFocus else if (tv) boxFocus else cancelFocus)
     }
+    if (fromPhone) PhonePasteDialog(onText = { text = it; error = null }, onDismiss = { fromPhone = false })
 }
 
 /** Device-code linking: shows the code, the site and a QR code, and polls until approved. */

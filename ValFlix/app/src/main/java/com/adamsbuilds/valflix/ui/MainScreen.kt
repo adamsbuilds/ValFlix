@@ -149,6 +149,9 @@ fun MainScreen() {
         }
     }
 
+    // Settings just arrived from another device: link the sign-ins that couldn't come across.
+    RelinkAfterTransfer()
+
     Box(Modifier.fillMaxSize()) {
         val hasKey = remember(prefsVersion) { graph.tmdb.hasKey }
         when {

@@ -52,13 +52,15 @@ import com.adamsbuilds.valflix.graph
 import com.adamsbuilds.valflix.scrape.Release
 import com.adamsbuilds.valflix.scrape.SortPriority
 
-private val SECTIONS = listOf("Accounts", "Debrid", "Add-ons", "Sources & Playback", "Appearance", "API Keys", "About")
+private val SECTIONS = listOf("Accounts", "Debrid", "Add-ons", "Sources & Playback", "Appearance", "API Keys", "Transfer", "About")
 
 /** One open dialog at a time, described as data so the list can stay simple. */
 private sealed interface SettingsDialog {
     data class Link(val target: Linkable) : SettingsDialog
     /** Link with an API key even though code sign-in is offered (the manual fallback). */
     data class LinkKey(val target: KeyLinkable) : SettingsDialog
+    data object SendSettings : SettingsDialog
+    data object ReceiveSettings : SettingsDialog
     data class Unlink(val target: Linkable) : SettingsDialog
     data class Input(val title: String, val help: String, val initial: String, val submit: suspend (String) -> String?) : SettingsDialog
     data class Confirm(val title: String, val message: String, val confirm: String, val action: () -> Unit) : SettingsDialog
@@ -201,6 +203,8 @@ fun SettingsTab() {
         is SettingsDialog.Input -> InputDialog(d.title, d.help, d.initial, onDismiss = { dialog = DialogChain.next; DialogChain.next = null }, onSubmit = d.submit)
         is SettingsDialog.Confirm -> ConfirmDialog(d.title, d.message, d.confirm, onConfirm = d.action, onDismiss = { dialog = DialogChain.next; DialogChain.next = null })
         is SettingsDialog.Update -> UpdateDialog(onDismiss = { dialog = null })
+        is SettingsDialog.SendSettings -> SendSettingsDialog(onDismiss = { dialog = null })
+        is SettingsDialog.ReceiveSettings -> ReceiveSettingsDialog(onDismiss = { dialog = null })
         is SettingsDialog.Changelog -> ChangelogDialog(onDismiss = { dialog = null })
         is SettingsDialog.Licence -> LicenceDialog(onDismiss = { dialog = null })
         is SettingsDialog.RowsEditor -> RowsDialog(d.section, onDismiss = { dialog = null })
@@ -866,6 +870,22 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
                     SettingRow("Simkl Client ID", if (prefs.str("api.simkl_id").isNotBlank()) mask(prefs.str("api.simkl_id")) else "Built-in", detail = "ValFlix's own Simkl app is built in; only enter your own if asked to") {
                         open(SettingsDialog.Input("Simkl Client ID", "From your Simkl developer app.", prefs.str("api.simkl_id")) { k -> prefs.set("api.simkl_id", k); null })
                     }
+                }
+            }
+            6 -> {
+                header("Move to another device")
+                item(key = "t:note") {
+                    Text(
+                        "Copy your settings, add-ons, indexers, rows, keys and resume points from one device to another. " +
+                            "Start Receive on the new device, then Send on this one. It's encrypted so only the new device can open it.",
+                        color = VF.TextFaint, fontSize = l.small, modifier = Modifier.padding(8.dp),
+                    )
+                }
+                item(key = "t:send") {
+                    SettingRow("Send settings", "", detail = "From this device to a new one: enter the code the new device shows") { open(SettingsDialog.SendSettings) }
+                }
+                item(key = "t:receive") {
+                    SettingRow("Receive settings", "", detail = "On the new device: shows a code. Replaces this device's settings") { open(SettingsDialog.ReceiveSettings) }
                 }
             }
             else -> {

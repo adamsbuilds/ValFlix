@@ -355,6 +355,74 @@ class Prefs(context: Context) {
     // ---- Progress (resume points) ----
     private val progress: SharedPreferences = context.getSharedPreferences("valflix_progress", Context.MODE_PRIVATE)
 
+    // ---- Moving to another device ----
+
+    /**
+     * Settings, add-ons, keys, rows and resume points, for another device (Settings › Transfer). Logins
+     * are sent readable (they're encrypted again for the receiving device on the way). Left out: sign-ins
+     * that renew themselves (only the newest copy works, so two devices sharing one would sign each
+     * other out) and what belongs to this device alone.
+     */
+    fun exportForTransfer(): org.json.JSONObject {
+        val out = org.json.JSONObject()
+        val values = org.json.JSONObject()
+        for ((k, v) in sp.all) {
+            if (!transferable(k) || v == null) continue
+            val entry = org.json.JSONObject()
+            when (v) {
+                is String -> entry.put("t", "s").put("v", str(k))
+                is Boolean -> entry.put("t", "b").put("v", v)
+                is Int -> entry.put("t", "i").put("v", v)
+                is Long -> entry.put("t", "l").put("v", v)
+                is Float -> entry.put("t", "f").put("v", v.toDouble())
+                is Set<*> -> entry.put("t", "ss").put("v", org.json.JSONArray(v.map { it.toString() }))
+                else -> continue
+            }
+            values.put(k, entry)
+        }
+        out.put("prefs", values)
+        val prog = org.json.JSONObject()
+        for ((k, v) in progress.all) if (v is String) prog.put(k, v)
+        out.put("progress", prog)
+        return out
+    }
+
+    /** Applies what another device sent, over this device's own settings (its own sign-ins stay). */
+    fun importFromTransfer(o: org.json.JSONObject) {
+        val values = o.optJSONObject("prefs") ?: org.json.JSONObject()
+        val e = sp.edit()
+        for (k in values.keys()) {
+            if (!transferable(k)) continue
+            val entry = values.optJSONObject(k) ?: continue
+            when (entry.optString("t")) {
+                "s" -> put(e, k, entry.optString("v"))
+                "b" -> e.putBoolean(k, entry.optBoolean("v"))
+                "i" -> e.putInt(k, entry.optInt("v"))
+                "l" -> e.putLong(k, entry.optLong("v"))
+                "f" -> e.putFloat(k, entry.optDouble("v").toFloat())
+                "ss" -> e.putStringSet(k, entry.optJSONArray("v")?.let { a -> (0 until a.length()).map { a.optString(it) }.toSet() } ?: emptySet())
+            }
+            plain.remove(k)
+        }
+        e.commit()
+        val prog = o.optJSONObject("progress")
+        if (prog != null) {
+            val pe = progress.edit()
+            for (k in prog.keys()) pe.putString(k, prog.optString(k))
+            pe.commit()
+        }
+        touched()
+    }
+
+    companion object {
+        /** Sign-ins that renew themselves: never copied, linked again on the new device. */
+        private val RENEWING = Regex("""^(trakt|simkl|punchplay|rd|mdblist)\.(token|refresh|expires|client|client_id|secret|user|username|dead|rejected)$""")
+        /** This device's own: its id with services, update state, Watch Next entries, caches, logs. */
+        private val DEVICE_ONLY = Regex("""^(update|wn|cast|signin|cloudmatch|cloudpos|transfer)\..*|^punchplay\.device_id$""")
+
+        fun transferable(key: String): Boolean = !RENEWING.matches(key) && !DEVICE_ONLY.matches(key)
+    }
+
     fun progressKey(tmdbId: Int, season: Int?, episode: Int?): String =
         if (season == null || episode == null) "m:$tmdbId" else "e:$tmdbId:$season:$episode"
 
