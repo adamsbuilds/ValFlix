@@ -64,6 +64,9 @@ jobs:
           [ "$CHANNEL" = "test" ] && NAME="$NAME-test$CODE"
           printf '{"versionCode": %s, "versionName": "%s", "channel": "%s", "commit": "%s"}\n' "$CODE" "$NAME" "$CHANNEL" "${{ github.sha }}" > build.json
           cat build.json
+          echo "VF_CHANNEL=$CHANNEL" >> "$GITHUB_ENV"
+          echo "VF_NAME=$NAME" >> "$GITHUB_ENV"
+          echo "VF_CODE=$CODE" >> "$GITHUB_ENV"
 
       - name: Publish to the valflix-latest release
         uses: softprops/action-gh-release@v2
@@ -76,6 +79,22 @@ jobs:
             ValFlix/ValFlix.apk
             ValFlix/build.json
           body: Test build of ValFlix (run ${{ github.run_number }}). Releases to users are published from adamsbuilds/repo.
+
+      # Betas and official versions get a release of their own: the update check's apkUrl points at
+      # its ValFlix.apk, so APKs no longer pile up in the publishing repo's history.
+      - name: Publish this version's release (beta and official only)
+        if: env.VF_CHANNEL == 'beta' || env.VF_CHANNEL == 'official'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.VF_CHANNEL == 'beta' && format('v{0}-beta', env.VF_NAME) || format('v{0}', env.VF_NAME) }}
+          name: ${{ env.VF_CHANNEL == 'beta' && format('ValFlix {0} (beta)', env.VF_NAME) || format('ValFlix {0}', env.VF_NAME) }}
+          prerelease: ${{ env.VF_CHANNEL == 'beta' }}
+          make_latest: ${{ env.VF_CHANNEL == 'official' && 'true' || 'false' }}
+          target_commitish: ${{ github.sha }}
+          files: |
+            ValFlix/ValFlix.apk
+            ValFlix/build.json
+          body: ValFlix ${{ env.VF_NAME }} (version code ${{ env.VF_CODE }}). What's new is in the app under Settings › About › Changelog.
 
       - name: Render screenshots
         id: screens
