@@ -638,6 +638,7 @@ private fun AddToListDialog(item: MediaItem, onDone: () -> Unit) {
             submitLabel = "Create",
             busyLabel = "Creating…",
             placeholder = "List name",
+            plain = false,
         ) { name ->
             if (name.isBlank()) return@InputDialog "Type a name for the list"
             val (made, lst) = service.createList(name)

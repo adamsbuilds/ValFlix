@@ -1103,19 +1103,22 @@ class PlayerActivity : ComponentActivity() {
                             else -> ""
                         }
                         val ch = when (f.channelCount) { 1 -> "Mono"; 2 -> "Stereo"; 6 -> "5.1"; 8 -> "7.1"; Format.NO_VALUE -> ""; else -> "${f.channelCount}ch" }
+                        // The track's name in plain English ("Castellano" -> Spain, "Audiodescripción" -> Audio description).
+                        val kind = TrackNames.describe(f.label, roleFlags = f.roleFlags)
                         audio += TrackOption(
                             lang.ifBlank { f.label ?: "Track ${audio.size + 1}" },
-                            listOfNotNull(f.label?.takeIf { lang.isNotBlank() }, codec.ifBlank { null }, ch.ifBlank { null }).joinToString("  ·  "),
+                            ((if (lang.isNotBlank()) kind.notes else emptyList()) + listOfNotNull(codec.ifBlank { null }, ch.ifBlank { null })).joinToString("  ·  "),
                             gi, ti, g.isTrackSelected(ti),
                         )
                     }
                     C.TRACK_TYPE_TEXT -> {
-                        val forced = f.selectionFlags and C.SELECTION_FLAG_FORCED != 0
+                        // Forced by the file's flag or by its name in any of the common languages ("Inglés Forzados").
+                        val kind = TrackNames.describe(f.label, f.selectionFlags and C.SELECTION_FLAG_FORCED != 0, f.roleFlags)
                         val sel = !textDisabled && g.isTrackSelected(ti)
                         if (sel) anyText = true
                         subs += TrackOption(
-                            lang.ifBlank { f.label ?: "Subtitles ${subs.size + 1}" },
-                            listOfNotNull(f.label?.takeIf { lang.isNotBlank() }, if (forced) "Forced" else null).joinToString("  ·  "),
+                            lang.ifBlank { f.label ?: "Subtitles ${subs.size + 1}" } + if (kind.forced) " (Forced)" else "",
+                            (if (lang.isNotBlank()) kind.notes else emptyList()).joinToString("  ·  "),
                             gi, ti, sel,
                         )
                     }
@@ -1819,6 +1822,7 @@ class PlayerActivity : ComponentActivity() {
         if (audioGroups.isEmpty()) return
         languageChecked = true
         preferFirstAudioTrack(exo, audioGroups)
+        pickSubtitles(exo, tracks)
         autoFetchSubtitles(tracks)
         val prefs = graph.prefs
         val mine = prefs.audioLanguage.ifBlank { "en" }
@@ -1841,24 +1845,59 @@ class PlayerActivity : ComponentActivity() {
         // Unknown audio language: leave subtitles as they are.
         if (playing.isNullOrBlank() || playing == "und") return
         if (sameLanguage(playing, mine) || sameLanguage(playing, prefs.audioLanguage2)) return
-        // The best full (not forced-only) subtitle track in that language.
-        var best: Pair<androidx.media3.common.TrackGroup, Int>? = null
-        for (g in tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }) {
-            for (i in 0 until g.length) {
-                val f = g.getTrackFormat(i)
-                if (!g.isTrackSupported(i) || !sameLanguage(f.language, subsLang)) continue
-                val forced = (f.selectionFlags and C.SELECTION_FLAG_FORCED) != 0 || f.label?.contains("forced", ignoreCase = true) == true
-                if (forced) continue
-                best = g.mediaTrackGroup to i
-                break
-            }
-            if (best != null) break
-        }
-        val (group, index) = best ?: return
+        // The best full subtitle track in that language: not forced-only or commentary; plain before SDH.
+        val full = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.flatMap { g -> (0 until g.length).map { g to it } }
+            .filter { (g, i) -> g.isTrackSupported(i) && sameLanguage(g.getTrackFormat(i).language, subsLang) && !trackKind(g, i).special }
+        val (bestGroup, index) = full.firstOrNull { (g, i) -> !trackKind(g, i).sdh } ?: full.firstOrNull() ?: return
+        val group = bestGroup.mediaTrackGroup
         AppLog.i("player", "audio is $playing: turning on $subsLang subtitles")
         exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
             .setOverrideForType(androidx.media3.common.TrackSelectionOverride(group, index))
+            .build()
+    }
+
+    private fun trackKind(g: Tracks.Group, i: Int): TrackKind = g.getTrackFormat(i).let {
+        TrackNames.describe(it.label, it.selectionFlags and C.SELECTION_FLAG_FORCED != 0, it.roleFlags)
+    }
+
+    /**
+     * The file's flags alone don't say which subtitle track is which when a release only names them
+     * ("Inglés Forzados", "Inglés Completos"). Forced only: the forced track in the audio's language
+     * comes on. A subtitle language: its full track (not forced or commentary; plain before SDH).
+     */
+    private fun pickSubtitles(exo: Player, tracks: Tracks) {
+        val mode = graph.prefs.subtitleMode
+        if (mode.isBlank() || mode == "off") return
+        val text = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.flatMap { g -> (0 until g.length).map { g to it } }
+            .filter { (g, i) -> g.isTrackSupported(i) }
+        if (text.isEmpty()) return
+        val textOff = exo.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+        val selected = if (textOff) null else text.firstOrNull { (g, i) -> g.isTrackSelected(i) }
+        val want = if (mode == "forced") {
+            val audioLang = tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+                ?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it).language } }
+            if (audioLang.isNullOrBlank() || audioLang == "und") return
+            if (selected != null && trackKind(selected.first, selected.second).let { it.forced && !it.commentary }) return
+            text.firstOrNull { (g, i) ->
+                val k = trackKind(g, i)
+                k.forced && !k.commentary && sameLanguage(g.getTrackFormat(i).language, audioLang)
+            } ?: return
+        } else {
+            val full = text.filter { (g, i) -> sameLanguage(g.getTrackFormat(i).language, mode) && !trackKind(g, i).special }
+            if (full.isEmpty()) return
+            val best = full.firstOrNull { (g, i) -> !trackKind(g, i).sdh } ?: full.first()
+            if (selected != null && sameLanguage(selected.first.getTrackFormat(selected.second).language, mode) &&
+                !trackKind(selected.first, selected.second).special && (trackKind(selected.first, selected.second).sdh == trackKind(best.first, best.second).sdh)
+            ) return
+            best
+        }
+        if (selected != null && selected.first === want.first && selected.second == want.second) return
+        val f = want.first.getTrackFormat(want.second)
+        AppLog.i("player", "subtitles: picking \"${f.label ?: f.language}\" (${if (mode == "forced") "forced" else "full $mode"})")
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .setOverrideForType(TrackSelectionOverride(want.first.mediaTrackGroup, want.second))
             .build()
     }
 
@@ -1875,9 +1914,20 @@ class PlayerActivity : ComponentActivity() {
         fun sameLang(a: String?, b: String?) =
             if (a.isNullOrBlank() || a == "und" || b.isNullOrBlank() || b == "und") (a.isNullOrBlank() || a == "und") && (b.isNullOrBlank() || b == "und")
             else sameLanguage(a, b)
-        val candidates = audioGroups.flatMap { g -> (0 until g.length).map { g to it } }.filter { (g, i) ->
+        val all = audioGroups.flatMap { g -> (0 until g.length).map { g to it } }.filter { (g, i) -> g.isTrackSupported(i) }
+        // Commentary or audio description picked for the main audio: the movie's own track in that language instead.
+        if (trackKind(playingGroup, pi).special) {
+            val main = all.filter { (g, i) -> !trackKind(g, i).special && sameLang(g.getTrackFormat(i).language, playing.language) }
+            val (g, i) = main.firstOrNull { (g, i) -> (g.getTrackFormat(i).selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0 } ?: main.firstOrNull() ?: return
+            AppLog.i("player", "audio: the picked track is commentary or audio description (\"${playing.label}\"): playing the main ${playing.language ?: "und"} track")
+            exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i))
+                .build()
+            return
+        }
+        val candidates = all.filter { (g, i) ->
             val f = g.getTrackFormat(i)
-            g.isTrackSupported(i) && f.channelCount == playing.channelCount && sameLang(f.language, playing.language)
+            f.channelCount == playing.channelCount && sameLang(f.language, playing.language) && !trackKind(g, i).special
         }
         if (candidates.size < 2) return
         val (g, i) = candidates.firstOrNull { (g, i) -> (g.getTrackFormat(i).selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0 }
@@ -2327,7 +2377,7 @@ class PlayerActivity : ComponentActivity() {
         val has = tracks.groups.any { g ->
             g.type == C.TRACK_TYPE_TEXT && (0 until g.length).any { i ->
                 val f = g.getTrackFormat(i)
-                sameLanguage(f.language, wanted) && (f.selectionFlags and C.SELECTION_FLAG_FORCED) == 0 && f.label?.contains("forced", ignoreCase = true) != true
+                sameLanguage(f.language, wanted) && !trackKind(g, i).special
             }
         }
         if (has) return

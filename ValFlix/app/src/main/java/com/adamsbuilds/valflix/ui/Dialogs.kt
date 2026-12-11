@@ -83,6 +83,8 @@ fun InputDialog(
     submitLabel: String = "Save",
     busyLabel: String = "Checking…",
     placeholder: String = "Type or paste it here",
+    /** Addresses, keys and logins: no autocorrect, suggestions or capitals (keyboards add spaces after suggestions). */
+    plain: Boolean = true,
     onSubmit: suspend (String) -> String?,
 ) {
     val l = LocalLayout.current
@@ -145,7 +147,12 @@ fun InputDialog(
                         onValueChange = { text = it; error = null },
                         singleLine = true,
                         placeholder = { Text(placeholder, color = VF.TextFaint) },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardOptions = if (plain) KeyboardOptions(
+                            capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                            autoCorrectEnabled = false,
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri,
+                            imeAction = ImeAction.Done,
+                        ) else KeyboardOptions(imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = {
                             // TV: the keyboard closes and the remote goes back to the box, then it's checked.
                             if (tv) { keyboard?.hide(); editing = false; backToBox = true }
