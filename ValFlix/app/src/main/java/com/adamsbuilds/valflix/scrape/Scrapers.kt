@@ -219,7 +219,7 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
             else if (hints.has("fileIdx")) hints.optInt("fileIdx") else null
 
             if (hash == null) {
-                // Add-ons configured with the user's own debrid (AIOStreams etc.) hand back playable links.
+                // Add-ons configured with the user's own debrid hand back playable links.
                 if (url == null || !url.startsWith("http")) return null
                 val name = filename.ifBlank { torrentName.ifBlank { raw.str("name") ?: "Stream" } }
                 // Other short lines (and the stream's name) often say what this link is: "Direct Play 4k",

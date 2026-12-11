@@ -125,7 +125,7 @@ data class Source(
     val fileIndex: Int? = null,
     /** debrid ids (rd, pm, ad, tb, oc) that report this hash as cached */
     val cachedOn: Set<String> = emptySet(),
-    /** Ready-to-play link from an add-on that already resolved it (e.g. AIOStreams with your debrid). */
+    /** Ready-to-play link from an add-on that already resolved it (one set up with your own debrid). */
     val directUrl: String? = null,
     val kind: SourceKind = SourceKind.TORRENT,
     /** Easynews file URL or NZB download link. */
