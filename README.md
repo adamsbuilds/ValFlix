@@ -1,8 +1,9 @@
 # ValFlix
 
-ValFlix is a TMDb front end for Android TV, with a phone layout. It finds sources from Torrentio,
-Comet, MediaFusion, Zilean, Torz and its own scrapers, plus any Stremio add-on you add, checks them
-against your debrid services, and plays them in the built-in player, another app, or on a cast device.
+ValFlix is a TMDb front end for Android TV, with a phone layout. It doesn't come with any sources:
+it uses the ones you add yourself (Stremio-compatible add-ons, your own Torznab indexer such as
+Jackett or Prowlarr, Easynews or Usenet), checks them against your debrid services, and plays them in
+the built-in player, another app, or on a cast device.
 The app is in `ValFlix/`.
 
 ## Download
@@ -33,8 +34,7 @@ key can't install over the official app.
 ValFlix is free software, licensed under the **GNU General Public License v3** (see `LICENSE`).
 It comes with no warranty.
 
-ValFlix's source-finding code (scrapers, release-name parsing, debrid and Easynews handling) is
-adapted from **[Red Light](https://github.com/The-Red-Wizard)** by **The Red Wizard** (GPL-3), which
+Parts of ValFlix's release-name parsing and debrid and Easynews handling are adapted from **[Red Light](https://github.com/The-Red-Wizard)** by **The Red Wizard** (GPL-3), which
 builds on **Fen Light** by **Tikipeter** (GPL-3). Its release-name parsing traces back to work by
 **123Venom**. That code was translated to Kotlin and changed for ValFlix in 2026. Thank you to all of them.
 

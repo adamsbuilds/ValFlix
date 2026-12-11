@@ -49,13 +49,10 @@ import com.adamsbuilds.valflix.accounts.DeviceLinkable
 import com.adamsbuilds.valflix.accounts.KeyLinkable
 import com.adamsbuilds.valflix.accounts.Linkable
 import com.adamsbuilds.valflix.graph
-import com.adamsbuilds.valflix.scrape.BUILT_IN_SCRAPERS
-import com.adamsbuilds.valflix.scrape.ANIME_SCRAPERS
-import com.adamsbuilds.valflix.scrape.NYAA_CATEGORIES
 import com.adamsbuilds.valflix.scrape.Release
 import com.adamsbuilds.valflix.scrape.SortPriority
 
-private val SECTIONS = listOf("Accounts", "Debrid", "Scrapers", "Sources & Playback", "Appearance", "API Keys", "About")
+private val SECTIONS = listOf("Accounts", "Debrid", "Add-ons", "Sources & Playback", "Appearance", "API Keys", "About")
 
 /** One open dialog at a time, described as data so the list can stay simple. */
 private sealed interface SettingsDialog {
@@ -334,42 +331,71 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
             }
             2 -> {
                 val s = graph.scrapers
-                header("Built-in scrapers")
-                BUILT_IN_SCRAPERS.forEach { def ->
-                    item(key = "sc:${def.id}") {
-                        val note = when (def.id) {
-                            "nyaa", "animetosho" -> "Anime trackers"
-                            "piratebay", "torrentdownloads" -> "Searches by title"
-                            else -> null
-                        }
-                        SettingRow(def.name, if (s.enabled(def)) "On" else "Off", detail = note) { s.setEnabled(def, !s.enabled(def)) }
-                    }
-                    if (s.enabled(def) && def.id in ANIME_SCRAPERS) item(key = "sc:${def.id}:anime") {
-                        SettingRow("${def.name}: only for anime", if (s.animeOnly(def)) "On" else "Off", detail = "Off searches it for everything") {
-                            s.setAnimeOnly(def, !s.animeOnly(def))
-                        }
-                    }
-                    if (s.enabled(def) && def.id == "nyaa") item(key = "sc:nyaa:cat") {
-                        SettingRow("Nyaa category", NYAA_CATEGORIES.firstOrNull { it.first == s.nyaaCategory }?.second ?: "All categories") {
-                            open(SettingsDialog.Choice("Nyaa category", NYAA_CATEGORIES, s.nyaaCategory) { s.nyaaCategory = it })
+                header("Add-ons")
+                item(key = "addon:note") {
+                    Text(
+                        "ValFlix doesn't come with any sources. Add the ones you use: a Stremio-compatible add-on link, your own torrent indexer, Easynews or Usenet.",
+                        color = VF.TextFaint, fontSize = l.small, modifier = Modifier.padding(8.dp),
+                    )
+                }
+                s.customAddons().forEach { url ->
+                    item(key = "addon:$url") {
+                        val named by androidx.compose.runtime.produceState<String?>(null, url) { value = s.addonName(url) }
+                        SettingRow(named ?: url.removePrefix("https://").removePrefix("http://").substringBefore("/"), "Remove", detail = url.take(70)) {
+                            open(SettingsDialog.Confirm("Remove add-on?", url, "Remove") { s.setCustomAddons(s.customAddons() - url) })
                         }
                     }
-                    if (s.enabled(def)) item(key = "sc:${def.id}:srv") {
-                        val idx = s.instanceIndex(def)
-                        val label = if (idx >= def.instances.size) "Custom: " + s.customUrl(def).ifBlank { "not set" }
-                        else def.instances[idx].removePrefix("https://")
-                        SettingRow("${def.name} server", label, detail = "Pick a server, or enter your own") {
-                            val options = def.instances.mapIndexed { i, url ->
-                                i.toString() to url.removePrefix("https://").removeSuffix("/") + if (i == 0) "  (default)" else ""
-                            } + ("custom" to "Custom address…" + s.customUrl(def).takeIf { it.isNotBlank() }?.let { "  ($it)" }.orEmpty())
-                            val current = if (idx >= def.instances.size) "custom" else idx.toString()
-                            open(SettingsDialog.Choice("${def.name} server", options, current) { picked ->
-                                if (picked == "custom") {
-                                    // Opens once the list closes.
-                                    DialogChain.next = SettingsDialog.Input("${def.name} custom server", "Enter the base URL of your own ${def.name} instance.", s.customUrl(def)) { url ->
-                                        if (url.isBlank()) "Enter a URL first." else { s.setCustomUrl(def, url); s.setInstanceIndex(def, def.instances.size); null }
+                }
+                item(key = "addon:add") {
+                    SettingRow("Add an add-on", "", detail = "Paste a Stremio-compatible add-on link. Direct links from add-ons play without a debrid") {
+                        open(SettingsDialog.Input("Add an add-on", "Paste the add-on's manifest link (ending in manifest.json; stremio:// links work too).", "") { url ->
+                            if (!url.startsWith("http") && !url.startsWith("stremio://")) "That doesn't look like an add-on link."
+                            else { s.setCustomAddons(s.customAddons() + url); s.addonName(com.adamsbuilds.valflix.scrape.Scrapers.normalizeBase(url)); null }
+                        })
+                    }
+                }
+                header("Torrent indexers")
+                val tz = s.torrents
+                item(key = "tzn:on") {
+                    SettingRow(
+                        "Search torrent indexers", if (tz.enabled) "On" else "Off",
+                        detail = "Your own Jackett or Prowlarr (Torznab); torrents play through your debrid",
+                    ) { tz.enabled = !tz.enabled }
+                }
+                if (tz.enabled) tz.indexers().forEach { ix ->
+                    item(key = "tzn:${ix.slot}") {
+                        SettingRow(
+                            if (ix.configured) ix.name else "Torrent indexer ${ix.slot}",
+                            when { !ix.configured -> "Add"; ix.on -> "On"; else -> "Off" },
+                            detail = if (ix.configured) ix.url.removePrefix("https://").removePrefix("http://").take(70) else "Jackett or Prowlarr: its Torznab feed address",
+                        ) {
+                            val add = SettingsDialog.Input(
+                                "Torrent indexer ${ix.slot} address",
+                                "The Torznab feed address from Jackett or Prowlarr, e.g. http://192.168.1.10:9117/api/v2.0/indexers/all/results/torznab",
+                                ix.url,
+                            ) { url ->
+                                if (!url.trim().startsWith("http")) "Enter the address, starting with http:// or https://" else {
+                                    DialogChain.next = SettingsDialog.Input("Torrent indexer ${ix.slot} API key", "Shown in Jackett or Prowlarr's settings (leave empty if it has none).", ix.key) { key ->
+                                        tz.test(url, key) ?: run {
+                                            val guess = when {
+                                                url.contains("/indexers/") -> "Jackett"
+                                                url.contains(":9696") -> "Prowlarr"
+                                                else -> "Torrent indexer ${ix.slot}"
+                                            }
+                                            tz.save(ix.slot, ix.name.takeIf { ix.configured } ?: guess, url, key)
+                                            null
+                                        }
                                     }
-                                } else picked.toIntOrNull()?.let { s.setInstanceIndex(def, it) }
+                                    null
+                                }
+                            }
+                            if (!ix.configured) open(add)
+                            else open(SettingsDialog.Choice(ix.name, listOf("toggle" to if (ix.on) "Turn off" else "Turn on", "edit" to "Change address or key", "remove" to "Remove"), "") { pick ->
+                                when (pick) {
+                                    "toggle" -> tz.setOn(ix.slot, !ix.on)
+                                    "edit" -> DialogChain.next = add
+                                    "remove" -> tz.remove(ix.slot)
+                                }
                             })
                         }
                     }
@@ -409,9 +435,9 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
                         SettingRow(
                             if (ix.configured) ix.name else "Indexer ${ix.slot}",
                             when { !ix.configured -> "Add"; ix.on -> "On"; else -> "Off" },
-                            detail = if (ix.configured) ix.url.removePrefix("https://") else "NZBGeek, NZBPlanet, DrunkenSlug, NZBHydra2, Prowlarr…",
+                            detail = if (ix.configured) ix.url.removePrefix("https://") else "Any Newznab indexer (or NZBHydra2, Prowlarr)",
                         ) {
-                            val add = SettingsDialog.Input("Indexer ${ix.slot} address", "The indexer's address, e.g. https://api.nzbgeek.info", ix.url) { url ->
+                            val add = SettingsDialog.Input("Indexer ${ix.slot} address", "The indexer's address, e.g. https://indexer.example.com", ix.url) { url ->
                                 if (!url.startsWith("http")) "Enter the address, starting with https://" else {
                                     DialogChain.next = SettingsDialog.Input("Indexer ${ix.slot} API key", "Find it in your account on the indexer's site.", ix.key) { key ->
                                         un.test(url, key) ?: run {
@@ -435,26 +461,9 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
                         }
                     }
                 }
-                header("Your Stremio add-ons")
-                s.customAddons().forEach { url ->
-                    item(key = "addon:$url") {
-                        val named by androidx.compose.runtime.produceState<String?>(null, url) { value = s.addonName(url) }
-                        SettingRow(named ?: url.removePrefix("https://").removePrefix("http://").substringBefore("/"), "Remove", detail = url.take(70)) {
-                            open(SettingsDialog.Confirm("Remove add-on?", url, "Remove") { s.setCustomAddons(s.customAddons() - url) })
-                        }
-                    }
-                }
-                item(key = "addon:add") {
-                    SettingRow("Add a Stremio add-on", "", detail = "AIOStreams, a configured Torrentio, Comet with your debrid, Plexio for your Plex server, etc. Direct links from add-ons play without a debrid") {
-                        open(SettingsDialog.Input("Add a Stremio add-on", "Paste the add-on's manifest URL (stremio:// links work too).", "") { url ->
-                            if (!url.startsWith("http") && !url.startsWith("stremio://")) "That doesn't look like an add-on URL."
-                            else { s.setCustomAddons(s.customAddons() + url); s.addonName(com.adamsbuilds.valflix.scrape.Scrapers.normalizeBase(url)); null }
-                        })
-                    }
-                }
                 item(key = "sc:timeout") {
                     val opts = listOf(10, 15, 20, 30, 45)
-                    SettingRow("Scraper timeout", "${prefs.scrapeTimeout} seconds") {
+                    SettingRow("Search timeout", "${prefs.scrapeTimeout} seconds") {
                         prefs.scrapeTimeout = opts[(opts.indexOf(prefs.scrapeTimeout) + 1).mod(opts.size)]
                     }
                 }
@@ -850,15 +859,17 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
                     SettingRow("Changelog", "What changed in each release") { open(SettingsDialog.Changelog) }
                 }
                 item(key = "a:gpl") {
-                    SettingRow("Licence & credits", "Free software (GPL-3) · Red Light, Fen Light") { open(SettingsDialog.Licence) }
+                    SettingRow("Licence & credits", "Free software (GPL-3) · Red Light, Fen Light · TMDb", detail = "This product uses the TMDB API but is not endorsed or certified by TMDB") { open(SettingsDialog.Licence) }
                 }
                 item(key = "a:licences") {
-                    SettingRow("Open-source licences", "mpv, FFmpeg, dav1d, Media3…") {
+                    SettingRow("Open-source licences", "mpv, FFmpeg, dav1d, Media3, NewPipe Extractor…") {
                         open(SettingsDialog.Confirm(
                             "Open-source licences",
                             "ValFlix's players use open-source software: Media3/ExoPlayer (Apache 2.0); the backup player mpv (LGPL 2.1+) " +
                                 "with FFmpeg (LGPL 3+), libass (ISC), libplacebo and FriBidi (LGPL 2.1+), HarfBuzz, FreeType, fontconfig, " +
-                                "libxml2, Lua, curl and mbedTLS; and dav1d (BSD). mpv and FFmpeg are built without their GPL parts and " +
+                                "libxml2, Lua, curl and mbedTLS; and dav1d (BSD). Audio formats the TV can't decode use Jellyfin's FFmpeg " +
+                                "decoder for Media3 (Apache 2.0, FFmpeg LGPL). Trailers use NewPipe Extractor (GPL-3); QR codes ZXing " +
+                                "(Apache 2.0); networking OkHttp (Apache 2.0). mpv and FFmpeg are built without their GPL parts and " +
                                 "ship as separate libraries you may replace. Their source code and how ValFlix builds them: " +
                                 "github.com/adamsbuilds/repo/blob/master/valflix/THIRD_PARTY.md",
                             "OK",

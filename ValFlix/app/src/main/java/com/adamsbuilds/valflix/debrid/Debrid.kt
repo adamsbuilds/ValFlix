@@ -1,11 +1,8 @@
 package com.adamsbuilds.valflix.debrid
 
 import com.adamsbuilds.valflix.accounts.Linkable
-import com.adamsbuilds.valflix.core.Http
-import com.adamsbuilds.valflix.core.objects
 import com.adamsbuilds.valflix.scrape.Release
 import com.adamsbuilds.valflix.scrape.ScrapeQuery
-import com.adamsbuilds.valflix.scrape.Scrapers
 import com.adamsbuilds.valflix.scrape.Source
 
 abstract class DebridService : Linkable {
@@ -97,24 +94,4 @@ object FilePick {
 
     /** A folder that's just a season ("Season 2", "S02"). */
     private val seasonFolder = Regex("""(?:season|s)\s*0*(\d{1,2})""")
-}
-
-/**
- * Red Light's trick for services whose own instant-availability endpoint is gone (Real-Debrid,
- * AllDebrid): ask Torrentio configured with the user's key which hashes come back cached.
- */
-object TorrentioCacheCheck {
-    private val HASH = Regex("""(?<![a-fA-F0-9])([a-fA-F0-9]{40})(?![a-fA-F0-9])""")
-
-    suspend fun cached(config: String, marker: String, q: ScrapeQuery): Set<String> {
-        val base = "https://torrentio.strem.fun/$config"
-        val res = Http.get(Scrapers.stremioUrl(base, q), timeoutSec = 12)
-        if (!res.ok) return emptySet()
-        val streams = res.obj()?.optJSONArray("streams")?.objects() ?: return emptySet()
-        return streams.filter { (it.optString("name") + it.optString("title")).contains(marker) }
-            .mapNotNull { s ->
-                Scrapers.normalizeHash(s.optString("infoHash"))
-                    ?: HASH.find(s.optString("url"))?.groupValues?.get(1)?.lowercase()
-            }.toSet()
-    }
 }

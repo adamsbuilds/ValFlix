@@ -208,7 +208,7 @@ class ScreenshotTest {
     @Test fun osdInfo() = osdShot("osd_11_info") {
         it.infoOpen = true
         it.info = listOf(
-            com.adamsbuilds.valflix.player.InfoSection("File", listOf("Release" to "The.Long.Voyage.S01E03.2160p.WEB-DL.DDP5.1.Atmos.DV.HDR.H.265-GRP", "Size" to "14.20 GB", "Found by" to "Torrentio", "Through" to "Real-Debrid", "Container" to "Matroska (MKV)", "Length" to "52:10", "Overall bitrate" to "36.3 Mb/s")),
+            com.adamsbuilds.valflix.player.InfoSection("File", listOf("Release" to "The.Long.Voyage.S01E03.2160p.WEB-DL.DDP5.1.Atmos.DV.HDR.H.265-GRP", "Size" to "14.20 GB", "Found by" to "Add-on", "Through" to "Real-Debrid", "Container" to "Matroska (MKV)", "Length" to "52:10", "Overall bitrate" to "36.3 Mb/s")),
             com.adamsbuilds.valflix.player.InfoSection("Video", listOf("Codec" to "Dolby Vision profile 8, level 6 (HEVC)", "Resolution" to "3840 × 2160", "Frame rate" to "23.976 fps", "Dynamic range" to "Dolby Vision with HDR10 (PQ) base", "Colour" to "BT.2020 · PQ · limited range", "Bit depth" to "10-bit", "Decoder" to "OMX.amlogic.hevc.decoder.awesome2 (hardware)", "Dropped frames" to "0 of 21344")),
             com.adamsbuilds.valflix.player.InfoSection("Audio", listOf("Codec" to "Dolby Digital Plus with Atmos (E-AC3 JOC)", "Channels" to "5.1", "Sample rate" to "48000 Hz", "Bitrate" to "768 kb/s", "Output" to "5.1 at 48000 Hz, passed through as DD+")),
         )
@@ -758,7 +758,7 @@ class ScreenshotTest {
     fun sources() {
         fun src(i: Int, q: String, gb: Double, on: Set<String>, name: String, tags: List<String>, direct: String? = null) =
             com.adamsbuilds.valflix.scrape.Source(
-                hash = "h$i", name = name, provider = if (direct != null) "AIOStreams" else "Torrentio",
+                hash = "h$i", name = name, provider = if (direct != null) "My server" else "Add-on",
                 sizeGb = gb, seeders = 40 + i, quality = q, tags = tags, cachedOn = on, directUrl = direct,
             )
         val result = com.adamsbuilds.valflix.scrape.ScrapeResult(
@@ -784,7 +784,7 @@ class ScreenshotTest {
     fun sourcesAnimeBadges() {
         fun src(i: Int, q: String, gb: Double, on: Set<String>, name: String, tags: List<String>, direct: String? = null) =
             com.adamsbuilds.valflix.scrape.Source(
-                hash = "h$i", name = name, provider = if (direct != null) "AIOStreams" else "Torrentio",
+                hash = "h$i", name = name, provider = if (direct != null) "My server" else "Add-on",
                 sizeGb = gb, seeders = 40 + i, quality = q, tags = tags, cachedOn = on, directUrl = direct,
             )
         val result = com.adamsbuilds.valflix.scrape.ScrapeResult(
@@ -1043,30 +1043,6 @@ class PhoneScreenshotTest {
         }
         File("build/screens").apply { mkdirs() }.resolve("$name.txt").writeText(log.toString())
         println(log)
-    }
-
-    /** Runs the name-search scrapers against the real sites and writes what they keep to build/screens/live_scrapers.txt. */
-    @Test
-    fun liveNameScrapers() {
-        val app = ApplicationProvider.getApplicationContext<ValFlixApp>()
-        val g = app.graph
-        com.adamsbuilds.valflix.scrape.BUILT_IN_SCRAPERS.forEach { g.scrapers.setEnabled(it, it.id in setOf("nyaa", "animetosho", "piratebay", "torrentdownloads")) }
-        val out = StringBuilder()
-        val cases = listOf(
-            com.adamsbuilds.valflix.scrape.ScrapeQuery("tt22248376", false, 1, 5, title = "Frieren: Beyond Journey's End", year = 2023,
-                aliases = listOf("Sousou no Frieren"), absoluteEpisode = 5, isAnime = true),
-            com.adamsbuilds.valflix.scrape.ScrapeQuery("tt9813792", false, 2, 3, title = "Jujutsu Kaisen", year = 2020,
-                aliases = emptyList(), absoluteEpisode = 27, isAnime = true),
-            com.adamsbuilds.valflix.scrape.ScrapeQuery("tt0816692", true, title = "Interstellar", year = 2014),
-            com.adamsbuilds.valflix.scrape.ScrapeQuery("tt0903747", false, 3, 7, title = "Breaking Bad", year = 2008),
-        )
-        cases.forEach { q ->
-            val found = kotlinx.coroutines.runBlocking { runCatching { g.scrapers.scrape(q) }.getOrElse { out.append("ERROR $it\n"); emptyList() } }
-            out.append("== ${q.title} ${if (q.isMovie) q.year.toString() else "S${q.season}E${q.episode} (abs ${q.absoluteEpisode})"}: ${found.size} kept\n")
-            g.scrapers.status.value.forEach { out.append("   ${it.provider}: ${it.count}${if (it.failed) " (failed)" else ""}\n") }
-            found.groupBy { it.provider }.forEach { (p, list) -> list.take(6).forEach { out.append("   [$p] ${it.pack.ifBlank { "ep" }} ${"%.2f".format(it.sizeGb)}GB ${it.name}\n") } }
-        }
-        File("build/screens").apply { mkdirs() }.resolve("live_scrapers.txt").writeText(out.toString())
     }
 
     @Test

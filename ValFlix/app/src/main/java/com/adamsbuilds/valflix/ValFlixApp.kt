@@ -100,7 +100,8 @@ class AppGraph(context: Context) {
 
     val easynews = Easynews(prefs)
     val usenet = Usenet(prefs)
-    val scrapers = Scrapers(prefs, easynews, usenet)
+    val torrentIndexers = com.adamsbuilds.valflix.scrape.TorrentIndexers(prefs)
+    val scrapers = Scrapers(prefs, easynews, usenet, torrentIndexers)
     val subtitles = com.adamsbuilds.valflix.subs.OpenSubtitles(prefs)
     val sources = SourceEngine(prefs, scrapers, debrids, torbox)
 }

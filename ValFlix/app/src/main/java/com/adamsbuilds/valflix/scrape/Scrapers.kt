@@ -19,7 +19,7 @@ data class ScrapeQuery(
     val isMovie: Boolean,
     val season: Int? = null,
     val episode: Int? = null,
-    /** For the scrapers that search by name (Nyaa, The Pirate Bay, Easynews, Usenet…). */
+    /** For the searches by name (torrent indexers, Easynews, Usenet). */
     val title: String = "",
     val year: Int = 0,
     /** Other names it's released under (e.g. the original Japanese title in romaji). */
@@ -31,7 +31,7 @@ data class ScrapeQuery(
     val tmdbId: Int = 0,
 )
 
-/** Raw hit before filtering, mirroring Red Light's parsed stream dict. */
+/** Raw hit before filtering, like Red Light's parsed stream dict. */
 data class RawHit(
     val hash: String,
     val name: String,
@@ -44,6 +44,8 @@ data class RawHit(
     /** Direct links: what kind of stream this is ("Direct Play", "Transcode 720p"), shown as a tag. */
     val variant: String? = null,
     val subtitles: List<StreamSub> = emptyList(),
+    /** Debrids the add-on itself says this torrent is cached on ("[RD+]"), when set up with the user's own key. */
+    val cachedHint: Set<String> = emptySet(),
 )
 
 /** [byName]: results get Red Light's title check. [direct]: the job builds its own sources (Easynews, Usenet). */
@@ -56,64 +58,17 @@ private class Job(
     val directSizes: Boolean = false,
 )
 
-enum class ScraperKind { STREMIO, ZILEAN, TORZ, NYAA, ANIMETOSHO, PIRATEBAY, TORRENTDOWNLOADS }
-
-data class ScraperDef(
-    val id: String,
-    val name: String,
-    val kind: ScraperKind,
-    val instances: List<String>,
-    val defaultOn: Boolean = true,
-)
-
-/** Same built-in scrapers and public instances Red Light uses. */
-val BUILT_IN_SCRAPERS = listOf(
-    ScraperDef("torrentio", "Torrentio", ScraperKind.STREMIO, listOf("https://torrentio.strem.fun")),
-    ScraperDef("comet", "Comet", ScraperKind.STREMIO, listOf(
-        "https://comet.feels.legal", "https://comet.stremio.ru", "https://cometfortheweebs.midnightignite.me")),
-    ScraperDef("mediafusion", "MediaFusion", ScraperKind.STREMIO, listOf(
-        "https://mediafusionfortheweebs.midnightignite.me", "https://mediafusion.elfhosted.com"), defaultOn = false),
-    ScraperDef("zilean", "Zilean", ScraperKind.ZILEAN, listOf(
-        "https://zilean.stremio.ru", "https://zileanfortheweebs.midnightignite.me"), defaultOn = false),
-    ScraperDef("torz", "Torz", ScraperKind.TORZ, listOf(
-        "https://stremthru.stremio.ru", "https://stremthru.13377001.xyz", "https://stremthrufortheweebs.midnightignite.me"), defaultOn = false),
-    // Search by name, like Red Light's native indexers.
-    ScraperDef("nyaa", "Nyaa", ScraperKind.NYAA, listOf("https://nyaa.si")),
-    ScraperDef("animetosho", "AnimeTosho", ScraperKind.ANIMETOSHO, listOf("https://feed.animetosho.net")),
-    ScraperDef("piratebay", "The Pirate Bay", ScraperKind.PIRATEBAY, listOf("https://apibay.org"), defaultOn = false),
-    ScraperDef("torrentdownloads", "TorrentDownloads", ScraperKind.TORRENTDOWNLOADS, listOf("https://www.torrentdownloads.pro"), defaultOn = false),
-)
-
-/** Scrapers made for anime: by default they only run for anime. */
-val ANIME_SCRAPERS = setOf("nyaa", "animetosho")
-
-/** Nyaa's category choices (Red Light's nyaa.category setting). */
-val NYAA_CATEGORIES = listOf("0_0" to "All categories", "1_2" to "Anime · English-translated", "1_0" to "Anime · all")
-
 data class ScrapeStatus(val provider: String, val count: Int, val done: Boolean, val failed: Boolean = false)
 
-class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Usenet) {
+class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Usenet, val torrents: TorrentIndexers) {
 
-    fun enabled(def: ScraperDef) = prefs.bool("scraper.${def.id}.on", def.defaultOn)
+    init { forgetBuiltIns() }
 
-    /** Nyaa/AnimeTosho only run for anime unless this is turned off. */
-    fun animeOnly(def: ScraperDef) = prefs.bool("scraper.${def.id}.anime_only", true)
-    fun setAnimeOnly(def: ScraperDef, on: Boolean) = prefs.set("scraper.${def.id}.anime_only", on)
-    var nyaaCategory: String
-        get() = prefs.str("scraper.nyaa.category").ifBlank { "0_0" }
-        set(v) = prefs.set("scraper.nyaa.category", v)
-    fun setEnabled(def: ScraperDef, on: Boolean) = prefs.set("scraper.${def.id}.on", on)
-
-    /** Index into def.instances, or instances.size for the custom URL. */
-    fun instanceIndex(def: ScraperDef) = prefs.int("scraper.${def.id}.instance", 0)
-    fun setInstanceIndex(def: ScraperDef, i: Int) = prefs.set("scraper.${def.id}.instance", i)
-    fun customUrl(def: ScraperDef) = prefs.str("scraper.${def.id}.custom")
-    fun setCustomUrl(def: ScraperDef, url: String) = prefs.set("scraper.${def.id}.custom", normalizeBase(url))
-
-    fun baseUrl(def: ScraperDef): String {
-        val i = instanceIndex(def)
-        return if (i >= def.instances.size) customUrl(def).ifBlank { def.instances.first() }
-        else def.instances.getOrElse(i) { def.instances.first() }
+    /** Settings older versions kept for their built-in sources (now gone): nothing reads them any more. */
+    private fun forgetBuiltIns() {
+        val keep = listOf("scraper.custom_addons", "scraper.addon_name.", "scraper.easynews.")
+        val stale = prefs.keysWithPrefix("scraper.").filter { k -> keep.none { k.startsWith(it) } }
+        if (stale.isNotEmpty()) prefs.remove(*stale.toTypedArray())
     }
 
     /** The name an add-on gives itself in its manifest ("Plexio"), looked up once and kept. */
@@ -161,7 +116,7 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
         }.getOrNull()
     }
 
-    /** User-added Stremio add-ons (AIOStreams, a configured Torrentio, etc). One URL per line. */
+    /** Add-ons the user added (Stremio-compatible manifest links). One URL per line. */
     fun customAddons(): List<String> = prefs.str("scraper.custom_addons").lines().map { it.trim() }.filter { it.isNotBlank() }
     fun setCustomAddons(list: List<String>) = prefs.set("scraper.custom_addons", list.map { normalizeBase(it) }.filter { it.isNotBlank() }.distinct().joinToString("\n"))
 
@@ -180,6 +135,12 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
         private val SEEDERS = Regex("""(?:👤|seeders?)\s*[:\s]*(\d+)""", RegexOption.IGNORE_CASE)
         private val INFO_LINE = Regex("(💾|👤|⚙️)")
         private val VARIANT = Regex("(?i)direct play|direct stream|transcode|original")
+        /** Cache marks add-ons put on a stream when set up with a debrid key: "[RD+]", "AD+", "TB⚡"… */
+        private val CACHE_MARK = Regex("""(?<![A-Za-z])(RD|AD|TB|PM|OC)(?:\+|⚡)""")
+        private val MARK_IDS = mapOf("RD" to "rd", "AD" to "ad", "TB" to "tb", "PM" to "pm", "OC" to "oc")
+
+        fun cacheMarks(text: String): Set<String> = CACHE_MARK.findAll(text).mapNotNull { MARK_IDS[it.groupValues[1]] }.toSet()
+
         private val RES = Regex("(?i)(?<![a-z0-9])(2160p?|4k|uhd|1080[pi]?|720p?|576p?|480p?|sd)(?![a-z0-9])")
 
         /** "4K" / "1080p" / "720p" / "SD" from a line like "Direct Play 4k" or "Transcode 720p". */
@@ -272,10 +233,11 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
                 )
             }
             val name = filename.ifBlank { torrentName.ifBlank { raw.str("name") ?: hash } }
-            return RawHit(hash, name, size, parseSeeders(infoLine), fileIdx)
+            val marks = cacheMarks((raw.str("name") ?: "") + "\n" + (raw.str("title") ?: ""))
+            return RawHit(hash, name, size, parseSeeders(infoLine), fileIdx, cachedHint = marks)
         }
 
-        /** Torrentio-compatible stream path, as in Red Light's stremio_stream_url. */
+        /** The Stremio add-on stream path, as in Red Light's stremio_stream_url. */
         fun stremioUrl(base: String, q: ScrapeQuery): String =
             if (q.isMovie) "$base/stream/movie/${q.imdbId}.json"
             else "$base/stream/series/${q.imdbId}:${q.season}:${q.episode}.json"
@@ -285,37 +247,6 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
         val res = Http.get(stremioUrl(base, q), timeoutSec = timeout)
         if (!res.ok) return emptyList()
         return res.obj()?.optJSONArray("streams")?.objects()?.mapNotNull { parseStremioStream(it) }.orEmpty()
-    }
-
-    private suspend fun searchZilean(base: String, q: ScrapeQuery, timeout: Int): List<RawHit> {
-        val url = if (q.isMovie) "$base/dmm/filtered?ImdbId=${q.imdbId}"
-        else "$base/dmm/filtered?ImdbId=${q.imdbId}&Season=${q.season}&Episode=${q.episode}"
-        val res = Http.get(url, timeoutSec = timeout)
-        if (!res.ok) return emptyList()
-        val items = res.arr()?.objects() ?: res.obj()?.let { o ->
-            (o.optJSONArray("files") ?: o.optJSONArray("results"))?.objects()
-        } ?: return emptyList()
-        return items.mapNotNull { raw ->
-            val hash = normalizeHash(raw.str("info_hash") ?: raw.str("infoHash")) ?: return@mapNotNull null
-            if (hash.all { it == '0' }) return@mapNotNull null
-            val name = raw.str("raw_title") ?: raw.str("filename") ?: raw.str("name") ?: return@mapNotNull null
-            val bytes = raw.optDouble("size", raw.optDouble("filesize", 0.0))
-            RawHit(hash, name, if (bytes > 0) bytes / 1073741824.0 else 0.0, 0, null)
-        }
-    }
-
-    private suspend fun searchTorz(base: String, q: ScrapeQuery, timeout: Int): List<RawHit> {
-        val url = if (q.isMovie) "$base/v0/torrents?sid=${q.imdbId}"
-        else "$base/v0/torrents?sid=${q.imdbId}:${q.season}:${q.episode}"
-        val res = Http.get(url, timeoutSec = timeout)
-        if (!res.ok) return emptyList()
-        val items = res.obj()?.optJSONObject("data")?.optJSONArray("items")?.objects() ?: return emptyList()
-        return items.mapNotNull { raw ->
-            val hash = normalizeHash(raw.str("hash")) ?: return@mapNotNull null
-            val name = raw.str("name") ?: return@mapNotNull null
-            val bytes = raw.optDouble("size", 0.0)
-            RawHit(hash, name, if (bytes > 0) bytes / 1073741824.0 else 0.0, raw.optInt("seeders", 0), null)
-        }
     }
 
     /** Red Light's filter_and_build_sources, trimmed to the parts that matter outside Kodi. */
@@ -341,6 +272,7 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
                 fileIndex = h.fileIndex,
                 directUrl = h.directUrl,
                 subtitles = h.subtitles,
+                cachedOn = h.cachedHint,
             )
         }
     }
@@ -395,46 +327,42 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
     private val _status = MutableStateFlow<List<ScrapeStatus>>(emptyList())
     val status: StateFlow<List<ScrapeStatus>> = _status
 
-    /** Names of the scrapers that are switched on (for the log report). */
-    fun enabledNames(): List<String> = BUILT_IN_SCRAPERS.filter { enabled(it) }.map { it.name } +
-        listOfNotNull(if (easynews.configured) "Easynews" else null) + customAddons().map { "add-on" }
+    /** What's set up to search (for the log report); add-ons aren't named, only counted. */
+    fun enabledNames(): List<String> =
+        listOfNotNull(
+            if (customAddons().isNotEmpty()) "${customAddons().size} add-on(s)" else null,
+            if (torrents.active().isNotEmpty()) "${torrents.active().size} torrent indexer(s)" else null,
+            if (easynews.active) "Easynews" else null,
+            if (usenet.active().isNotEmpty()) "${usenet.active().size} Usenet indexer(s)" else null,
+        )
+
+    /** True when nothing at all is set up to find sources. */
+    fun nothingAdded(): Boolean = customAddons().isEmpty() && torrents.active().isEmpty() && !easynews.active && usenet.active().isEmpty()
 
     private fun update(provider: String, count: Int, done: Boolean, failed: Boolean = false) {
         if (done) AppLog.add(if (failed) "W" else "I", "scraper", "$provider: ${if (failed) "failed" else "$count results"}")
         _status.value = _status.value.map { if (it.provider == provider) ScrapeStatus(provider, count, done, failed) else it }
     }
 
-    /** Runs every enabled scraper in parallel and returns the merged, de-duplicated list. */
+    /** Runs every add-on and search the user set up, in parallel and returns the merged, de-duplicated list. */
     suspend fun scrape(q: ScrapeQuery): List<Source> = coroutineScope {
         val timeout = prefs.scrapeTimeout.coerceIn(5, 60)
         val jobs = mutableListOf<Job>()
         val queries = NameSearch.queries(q)
-        // No IMDb id: the scrapers that look titles up by id can't help, so the ones that search by
-        // name are used instead, even those switched off for everyday searches.
+        // Add-ons look titles up by IMDb id; without one, only the searches by name can help.
         val noId = q.imdbId.isBlank()
-        val byNameKinds = setOf(ScraperKind.NYAA, ScraperKind.ANIMETOSHO, ScraperKind.PIRATEBAY, ScraperKind.TORRENTDOWNLOADS)
-        BUILT_IN_SCRAPERS.filter { enabled(it) || (noId && it.kind in byNameKinds && it.id !in ANIME_SCRAPERS) }.forEach { def ->
-            if (def.id in ANIME_SCRAPERS && animeOnly(def) && !q.isAnime) return@forEach
-            val byName = def.kind in byNameKinds
-            if (noId && !byName) return@forEach
-            if (byName && queries.isEmpty()) return@forEach
-            val base = baseUrl(def)
-            jobs += Job(def.name, byName, run = {
-                when (def.kind) {
-                    ScraperKind.STREMIO -> searchStremio(base, q, timeout)
-                    ScraperKind.ZILEAN -> searchZilean(base, q, timeout)
-                    ScraperKind.TORZ -> searchTorz(base, q, timeout)
-                    ScraperKind.NYAA -> NameSearch.merged(queries, timeout) { NameSearch.nyaa(base, it, nyaaCategory, timeout) }
-                    ScraperKind.ANIMETOSHO -> NameSearch.merged(queries, timeout) { NameSearch.animeTosho(base, it, timeout) }
-                    ScraperKind.PIRATEBAY -> NameSearch.merged(queries, timeout) { NameSearch.pirateBay(base, it, timeout) }
-                    ScraperKind.TORRENTDOWNLOADS -> {
-                        // Like Red Light: season-pack searches too, and the extra results page for the main query.
-                        val extra = if (!q.isMovie) listOf("${NameSearch.clean(q.title)} S%02d".format(q.season ?: 1)) else emptyList()
-                        val all = (queries.take(2) + extra).distinct()
-                        NameSearch.merged(all, timeout) { NameSearch.torrentDownloads(base, it, q.isMovie, it == all.first() || it in extra, timeout) }
-                    }
-                }
-            })
+        val ixs = torrents.active()
+        if (ixs.isNotEmpty() && queries.isNotEmpty()) {
+            // Season packs too for episodes, like Red Light's name searches.
+            val extra = if (!q.isMovie) listOf("${NameSearch.clean(q.title)} S%02d".format(q.season ?: 1)) else emptyList()
+            val all = (queries.take(3) + extra).distinct()
+            val ixLabels = mutableListOf<String>()
+            ixs.forEach { ix ->
+                var label = ix.name
+                if (label in ixLabels) label = "$label ${ix.slot}"
+                ixLabels += label
+                jobs += Job(label, byName = true, run = { NameSearch.merged(all, timeout) { torrents.search(ix, it, timeout) } })
+            }
         }
         if (easynews.active && queries.isNotEmpty()) {
             jobs += Job("Easynews", byName = true, direct = { searchEasynews(queries, q, timeout) })
@@ -467,20 +395,17 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
                 built
             }
         }.map { it.await() }
-        // One entry per torrent, remembering every scraper that found it. For anime, a copy from
-        // Nyaa/AnimeTosho is the one kept (their names carry the sub/dub details).
-        val animeNames = BUILT_IN_SCRAPERS.filter { it.id in ANIME_SCRAPERS }.map { it.name }.toSet()
+        // One entry per torrent, remembering every source that found it.
         val merged = LinkedHashMap<String, Source>()
         results.flatten().forEach { s ->
             val existing = merged[s.hash]
             merged[s.hash] = when {
                 existing == null -> s
-                q.isAnime && s.provider in animeNames && existing.provider !in animeNames ->
-                    s.copy(alsoFrom = (existing.providers + s.alsoFrom).distinct() - s.provider, sizeGb = if (s.sizeGb > 0) s.sizeGb else existing.sizeGb)
                 else -> existing.copy(
                     alsoFrom = (existing.alsoFrom + s.provider).distinct() - existing.provider,
                     sizeGb = if (existing.sizeGb > 0) existing.sizeGb else s.sizeGb,
                     seeders = maxOf(existing.seeders, s.seeders),
+                    cachedOn = existing.cachedOn + s.cachedOn,
                 )
             }
         }

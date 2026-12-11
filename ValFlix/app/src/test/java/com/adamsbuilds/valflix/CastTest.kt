@@ -102,7 +102,7 @@ class CastTest {
     }
 
     private fun src(name: String, q: String = "1080p", cached: Boolean = true, size: Double = 2.0) =
-        Source(hash = name, name = name, provider = "Torrentio", sizeGb = size, seeders = 1, quality = q, tags = emptyList(),
+        Source(hash = name, name = name, provider = "Add-on", sizeGb = size, seeders = 1, quality = q, tags = emptyList(),
             cachedOn = if (cached) setOf("pm") else emptySet())
 
     @Test fun audioGuesses() {

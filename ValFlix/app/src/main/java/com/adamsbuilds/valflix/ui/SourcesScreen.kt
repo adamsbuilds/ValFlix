@@ -525,6 +525,15 @@ internal fun SourceList(
     Box(modifier) {
         when {
             result == null -> Loading(Modifier.align(Alignment.Center), "Searching for sources…")
+            shown.isEmpty() && hidden.isEmpty() && result.totalFound == 0 && graph.scrapers.nothingAdded() ->
+                Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("No sources added yet", color = VF.Text, fontSize = l.pageTitle, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "ValFlix doesn't come with any sources. Add a Stremio-compatible add-on, your own torrent indexer, Easynews or Usenet in Settings › Add-ons.",
+                        color = VF.TextDim, fontSize = l.body, textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = 480.dp),
+                    )
+                }
             noImdb && shown.isEmpty() && hidden.isEmpty() -> Text(
                 "This title has no IMDb ID yet, so it was searched by name, and nothing was found.",
                 color = VF.TextDim, fontSize = l.body,
@@ -550,7 +559,7 @@ internal fun SourceList(
                 Spacer(Modifier.height(8.dp))
                 Text(
                     when {
-                        result.totalFound == 0 -> "None of the scrapers returned anything for this title."
+                        result.totalFound == 0 -> "None of your add-ons or indexers returned anything for this title."
                         result.hiddenBySize > 0 -> "${result.totalFound} were found; ${result.hiddenBySize} are over your size limit (Settings › Sources & Playback)."
                         else -> "${result.totalFound} were found, but none are cached on " + result.linkedDebrids.joinToString(", ") + " or they're hidden by your filters."
                     },

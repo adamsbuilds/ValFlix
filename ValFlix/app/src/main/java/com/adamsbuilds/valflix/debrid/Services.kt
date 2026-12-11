@@ -98,10 +98,9 @@ class RealDebrid(private val prefs: Prefs) : DebridService(), DeviceLinkable {
             if (until.isNotBlank()) " until $until" else ""
     }
 
-    override suspend fun checkCached(hashes: List<String>, q: ScrapeQuery): Set<String> {
-        val t = token() ?: return emptySet()
-        return TorrentioCacheCheck.cached("realdebrid=$t", "[RD+]", q).intersect(hashes.toSet())
-    }
+    // Real-Debrid has no cache check of its own any more: sources show as cached on it when one of the
+    // user's add-ons (set up with their Real-Debrid key) marks them so.
+    override suspend fun checkCached(hashes: List<String>, q: ScrapeQuery): Set<String> = emptySet()
 
     override suspend fun resolve(source: Source, q: ScrapeQuery): String? {
         if (signIn.rejected) return null
@@ -339,8 +338,8 @@ class AllDebrid(private val prefs: Prefs) : DebridService(), DeviceLinkable {
         return u.optString("username") + if (date.isNotBlank()) " · Premium until $date" else ""
     }
 
-    override suspend fun checkCached(hashes: List<String>, q: ScrapeQuery): Set<String> =
-        TorrentioCacheCheck.cached("alldebrid=$key", "[AD+]", q).intersect(hashes.toSet())
+    // Same as Real-Debrid: cached marks come from the user's add-ons.
+    override suspend fun checkCached(hashes: List<String>, q: ScrapeQuery): Set<String> = emptySet()
 
     private fun flatten(arr: JSONArray?, prefix: String, out: MutableList<Triple<String, Long, String>>) {
         arr?.objects()?.forEach { f ->

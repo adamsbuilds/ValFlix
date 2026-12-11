@@ -273,8 +273,13 @@ const val LICENCE_NOTICE =
     "ValFlix © 2026 adamsbuilds. ValFlix is free software: you can share and change it under the " +
         "GNU General Public License, version 3. It comes with no warranty."
 
+/** TMDb's API terms ask for this in the app's About/credits. */
+const val TMDB_NOTICE =
+    "Film and TV information and images come from TMDb (themoviedb.org). " +
+        "This product uses the TMDB API but is not endorsed or certified by TMDB."
+
 const val CREDITS =
-    "ValFlix's source-finding code is adapted from Red Light by The Red Wizard (GPL-3), which builds " +
+    "Parts of ValFlix's release-name parsing and debrid handling are adapted from Red Light by The Red Wizard (GPL-3), which builds " +
         "on Fen Light by Tikipeter (GPL-3); its release-name parsing traces back to work by 123Venom. " +
         "Changed for ValFlix, 2026. Thank you to all of them."
 
@@ -295,6 +300,9 @@ fun LicenceDialog(onDismiss: () -> Unit) {
         val text = androidx.compose.ui.text.buildAnnotatedString {
             withStyle(androidx.compose.ui.text.SpanStyle(color = VF.Text, fontWeight = FontWeight.Bold)) { append("Credits") }
             append("\n$CREDITS")
+            append("\n\n")
+            withStyle(androidx.compose.ui.text.SpanStyle(color = VF.Text, fontWeight = FontWeight.Bold)) { append("TMDb") }
+            append("\n$TMDB_NOTICE")
             append("\n\n")
             withStyle(androidx.compose.ui.text.SpanStyle(color = VF.Text, fontWeight = FontWeight.Bold)) { append("GNU General Public License v3") }
             append("\n$licence")

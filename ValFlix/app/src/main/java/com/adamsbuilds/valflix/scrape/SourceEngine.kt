@@ -122,8 +122,9 @@ class SourceEngine(
 
         val withCache = found.map { s ->
             val on = if (s.kind == SourceKind.NZB) (if (s.hash in usenetReady) setOf(torbox.id) else emptySet())
-            else cacheMaps.filterValues { s.hash in it }.keys
-            if (on.isEmpty()) s else s.copy(cachedOn = on)
+            // The debrids' own checks, plus what the user's add-ons marked as cached on a linked debrid.
+            else cacheMaps.filterValues { s.hash in it }.keys + s.cachedOn.filter { id -> linked.any { it.id == id } }
+            s.copy(cachedOn = on)
         }
 
         // Torrents only play through a linked debrid, so without one only add-on links are usable.

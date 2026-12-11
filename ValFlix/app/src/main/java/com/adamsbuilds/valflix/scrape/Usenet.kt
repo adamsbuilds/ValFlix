@@ -15,7 +15,7 @@ fun md5(s: String): String =
 
 /**
  * Easynews: searches its Usenet archive and plays files straight from Easynews (no debrid needed).
- * Ported from Red Light's easynews_api.py / scrapers/easynews.py.
+ * Adapted from Red Light's easynews_api.py / scrapers/easynews.py.
  */
 class Easynews(private val prefs: Prefs) {
     val user: String get() = prefs.str("easynews.user")
@@ -87,7 +87,7 @@ class Easynews(private val prefs: Prefs) {
     }
 }
 
-/** One Newznab indexer (NZBGeek, NZBPlanet, DrunkenSlug, NZBHydra2, Prowlarr…). */
+/** One Newznab indexer the user adds (any indexer, NZBHydra2, Prowlarr…). */
 data class NzbIndexer(val slot: Int, val name: String, val url: String, val key: String, val on: Boolean) {
     val configured: Boolean get() = url.isNotBlank() && key.isNotBlank()
 }

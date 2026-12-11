@@ -102,7 +102,7 @@ data class Details(
     val lastAired: AirMark? = null,
     val nextAiring: AirMark? = null,
 ) {
-    /** Japanese animation, which anime trackers (Nyaa, AnimeTosho) are for. */
+    /** Japanese animation (anime-only searches and anime numbering apply). */
     val isAnime: Boolean get() = "Animation" in genres && originalLanguage in setOf("ja", "zh", "ko")
 }
 

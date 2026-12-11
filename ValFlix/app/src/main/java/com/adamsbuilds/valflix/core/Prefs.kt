@@ -42,8 +42,7 @@ class Prefs(context: Context) {
         val existing = sp.all.keys.any { it != "defaults.version" }
         val e = sp.edit()
         if (existing && version < 1) {
-            // Before 0.1.64: every scraper on, Usenet searched, the file's own audio, no subtitles.
-            for (id in listOf("mediafusion", "zilean", "torz")) if (!sp.contains("scraper.$id.on")) e.putBoolean("scraper.$id.on", true)
+            // Before 0.1.64: Usenet searched, the file's own audio, no subtitles.
             if (!sp.contains("nzb.on")) e.putBoolean("nzb.on", true)
             if (!sp.contains("play.audio_lang")) e.putString("play.audio_lang", "")
             if (!sp.contains("play.sub_mode")) e.putString("play.sub_mode", "off")
