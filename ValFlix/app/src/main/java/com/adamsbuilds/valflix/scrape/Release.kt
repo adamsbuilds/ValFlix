@@ -136,6 +136,9 @@ data class Source(
     val alsoFrom: List<String> = emptyList(),
     /** Subtitle files an add-on hands over with its link (Plexio's from Plex, say). */
     val subtitles: List<StreamSub> = emptyList(),
+    /** An add-on's link that plays torrent [urlHash] through debrid [urlDebrid] ("[RD+]" links). */
+    val urlHash: String? = null,
+    val urlDebrid: String? = null,
     /**
      * Plays through this debrid only (its id), never another: set on the rows of a debrid filter,
      * and on every torrent row when Group sources is off (one row per debrid).

@@ -46,6 +46,9 @@ data class RawHit(
     val subtitles: List<StreamSub> = emptyList(),
     /** Debrids the add-on itself says this torrent is cached on ("[RD+]"), when set up with the user's own key. */
     val cachedHint: Set<String> = emptySet(),
+    /** Add-on links that play a torrent through a debrid ("[RD+]" links): the torrent and which debrid. */
+    val urlHash: String? = null,
+    val urlDebrid: String? = null,
 )
 
 /** [byName]: results get Red Light's title check. [direct]: the job builds its own sources (Easynews, Usenet). */
@@ -141,6 +144,10 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
 
         fun cacheMarks(text: String): Set<String> = CACHE_MARK.findAll(text).mapNotNull { MARK_IDS[it.groupValues[1]] }.toSet()
 
+        /** Any debrid mark, cached or not: "[RD+]", "[RD download]", "RD⏳", "[AD]"… */
+        private val DEBRID_MARK = Regex("""(?<![A-Za-z])(RD|AD|TB|PM|OC)(?:\+|⚡|⏳|\s*download|])""")
+        fun debridMark(text: String): String? = DEBRID_MARK.find(text)?.let { MARK_IDS[it.groupValues[1]] }
+
         private val RES = Regex("(?i)(?<![a-z0-9])(2160p?|4k|uhd|1080[pi]?|720p?|576p?|480p?|sd)(?![a-z0-9])")
 
         /** "4K" / "1080p" / "720p" / "SD" from a line like "Direct Play 4k" or "Transcode 720p". */
@@ -225,11 +232,18 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
                     val u = o.str("url")?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
                     StreamSub(u, o.str("lang") ?: o.str("id") ?: "Subtitles")
                 }.orEmpty()
+                // A link that plays a torrent through a debrid set up in the add-on ("[RD+]"): the torrent is
+                // in the address, so ValFlix can play it through the same debrid itself when it's linked here.
+                val label = (raw.str("name") ?: "") + "\n" + (raw.str("title") ?: "") + "\n" + (raw.str("description") ?: "")
+                val viaDebrid = debridMark(label)
+                val inUrl = if (viaDebrid != null) HASH_IN_URL.find(url)?.groupValues?.get(1)?.lowercase() else null
                 return RawHit(
                     hash = "url:" + url.hashCode().toString(16),
                     name = name, sizeGb = size, seeders = parseSeeders(infoLine),
                     fileIndex = null, directUrl = url,
                     qualityHint = hint, variant = variant?.replace(Regex("\\s+"), " "), subtitles = subs,
+                    cachedHint = if (inUrl != null) cacheMarks(label) else emptySet(),
+                    urlHash = inUrl, urlDebrid = viaDebrid.takeIf { inUrl != null },
                 )
             }
             val name = filename.ifBlank { torrentName.ifBlank { raw.str("name") ?: hash } }
@@ -273,6 +287,8 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
                 directUrl = h.directUrl,
                 subtitles = h.subtitles,
                 cachedOn = h.cachedHint,
+                urlHash = h.urlHash,
+                urlDebrid = h.urlDebrid,
             )
         }
     }

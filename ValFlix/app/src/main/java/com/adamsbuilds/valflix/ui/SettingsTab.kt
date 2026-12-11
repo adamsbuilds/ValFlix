@@ -875,7 +875,7 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
                     SettingRow("Changelog", "What changed in each release") { open(SettingsDialog.Changelog) }
                 }
                 item(key = "a:gpl") {
-                    SettingRow("Licence & credits", "Free software (GPL-3) · Red Light, Fen Light · TMDb", detail = "This product uses the TMDB API but is not endorsed or certified by TMDB") { open(SettingsDialog.Licence) }
+                    SettingRow("Licence & credits", "Free software (GPL-3) · Red Light, Fen Light · TMDb · TVmaze", detail = "This product uses the TMDB API but is not endorsed or certified by TMDB") { open(SettingsDialog.Licence) }
                 }
                 item(key = "a:licences") {
                     SettingRow("Open-source licences", "mpv, FFmpeg, dav1d, Media3, NewPipe Extractor…") {

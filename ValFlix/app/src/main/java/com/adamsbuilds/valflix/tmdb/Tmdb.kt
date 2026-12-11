@@ -158,6 +158,12 @@ class Tmdb(private val prefs: Prefs) {
         fun img(path: String?, size: String = "w780"): String? = path?.let { "$IMG$size$it" }
     }
 
+    /** A show's IMDb and TheTVDB ids (for looking it up on TVmaze). */
+    suspend fun showIds(id: Int): Pair<String?, Int?> {
+        val o = call("tv/$id/external_ids", ttlMs = 24 * 60 * 60_000L) ?: return null to null
+        return o.str("imdb_id")?.takeIf { it.startsWith("tt") } to o.optInt("tvdb_id", 0).takeIf { it > 0 }
+    }
+
     /** The IMDb id TMDb has for a title right now (not the saved copy: it may have been added since). */
     suspend fun freshImdbId(type: MediaType, id: Int): String? {
         val kind = if (type == MediaType.MOVIE) "movie" else "tv"

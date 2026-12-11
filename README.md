@@ -38,6 +38,10 @@ Parts of ValFlix's release-name parsing and debrid and Easynews handling are ada
 builds on **Fen Light** by **Tikipeter** (GPL-3). Its release-name parsing traces back to work by
 **123Venom**. That code was translated to Kotlin and changed for ValFlix in 2026. Thank you to all of them.
 
+Film and TV information and images come from [TMDb](https://www.themoviedb.org). This product uses
+the TMDB API but is not endorsed or certified by TMDB. Episode air times come from
+[TVmaze](https://www.tvmaze.com) (CC BY-SA).
+
 Keys and the signing key are never kept in this repository: builds take them from GitHub secrets
 (`TMDB_API_KEY`, `TRAKT_CLIENT_ID`, `SIMKL_CLIENT_ID`, `PM_CLIENT_ID`, `OPENSUBTITLES_API_KEY`,
 `PUNCHPLAY_CLIENT_ID`, `MDBLIST_CLIENT_ID`, `LOG_UPLOAD_KEY`, `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`).

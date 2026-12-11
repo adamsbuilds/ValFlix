@@ -107,8 +107,20 @@ class SourceEngine(
      */
     suspend fun find(q: ScrapeQuery, everything: Boolean = false): ScrapeResult = coroutineScope {
         AppLog.i("search", "${q.title} (${q.year}) ${q.imdbId}" + (if (q.isMovie) "" else " S${q.season}E${q.episode}") + (if (q.isAnime) " [anime]" else ""))
-        val found = scrapers.scrape(q)
         val linked = linkedDebrids()
+        // Add-on links through a debrid that's linked here ("[RD+]"): played as the torrent through
+        // ValFlix's own debrid handling (file picking, packs, cloud), with the add-on's cached mark.
+        val found = scrapers.scrape(q).map { s ->
+            val viaHash = s.urlHash
+            if (viaHash != null && linked.any { it.id == s.urlDebrid }) s.copy(hash = viaHash, directUrl = null) else s
+        }.groupBy { it.hash }.map { (_, same) ->
+            if (same.size == 1) same[0]
+            else same[0].copy(
+                cachedOn = same.flatMap { it.cachedOn }.toSet(),
+                alsoFrom = (same[0].alsoFrom + same.drop(1).flatMap { it.providers }).distinct() - same[0].provider,
+                sizeGb = same.firstOrNull { it.sizeGb > 0 }?.sizeGb ?: 0.0,
+            )
+        }
         val hashes = found.filter { !it.isDirect && it.kind == SourceKind.TORRENT }.map { it.hash }
         val nzbs = found.filter { it.kind == SourceKind.NZB }.map { it.hash }
         val nzbCached = async {

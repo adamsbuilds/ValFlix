@@ -660,7 +660,7 @@ fun formatTime(ms: Long): String {
     return if (totalMin >= 60) "%dh %02dm".format(totalMin / 60, totalMin % 60) else "${totalMin}m"
 }
 
-/** An episode that hasn't aired yet: when it airs (exact time from Trakt or Simkl, else TMDb's date), if known. */
+/** An episode that hasn't aired yet: when it airs (exact time from TVmaze, Trakt or Simkl, else TMDb's date), if known. */
 data class Upcoming(val at: Long?, val date: String) {
     /** "FRI, DEC 12 · 8:00 PM", "FRI, DEC 12", or "AIR DATE TBA". */
     fun label(): String {
@@ -690,7 +690,8 @@ private fun mightBeUpcoming(ep: Episode, lastAired: com.adamsbuilds.valflix.tmdb
  * or no date at all for an episode past the show's latest aired one. (Picking it still looks for sources.)
  */
 private fun upcomingFor(ep: Episode, times: Map<Pair<Int, Int>, Long>, lastAired: com.adamsbuilds.valflix.tmdb.AirMark?): Upcoming? {
-    times[ep.season to ep.number]?.let { at -> return if (at > System.currentTimeMillis()) Upcoming(at, ep.airDate) else null }
+    times[ep.season to ep.number]?.takeIf { ep.airDate.isBlank() || com.adamsbuilds.valflix.accounts.AirTimes.sameDay(it, ep.airDate) }
+        ?.let { at -> return if (at > System.currentTimeMillis()) Upcoming(at, ep.airDate) else null }
     if (ep.airDate.isBlank()) {
         val afterLast = lastAired == null || ep.season > lastAired.season || (ep.season == lastAired.season && ep.number > lastAired.episode)
         return if (afterLast) Upcoming(null, "") else null

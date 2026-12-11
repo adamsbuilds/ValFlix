@@ -75,4 +75,24 @@ class TorznabTest {
         val stream = JSONObject("""{"name":"[RD+] Add-on\n4k","title":"Movie.2020.2160p.mkv\n💾 10 GB 👤 5","infoHash":"0123456789abcdef0123456789abcdef01234567"}""")
         assertEquals(setOf("rd"), Scrapers.parseStremioStream(stream)?.cachedHint)
     }
+
+    @Test fun debridAddOnLinksKeepTheirTorrent() {
+        val hash = "0123456789abcdef0123456789abcdef01234567"
+        val cached = Scrapers.parseStremioStream(JSONObject(
+            """{"name":"[RD+] Add-on\n4k","title":"Movie.2020.2160p.mkv\n💾 10 GB","url":"https://addon.example/resolve/realdebrid/KEY/$hash/null/0/Movie.2020.2160p.mkv"}""",
+        ))!!
+        assertEquals(hash, cached.urlHash)
+        assertEquals("rd", cached.urlDebrid)
+        assertEquals(setOf("rd"), cached.cachedHint)
+        val download = Scrapers.parseStremioStream(JSONObject(
+            """{"name":"[RD download] Add-on\n1080p","title":"Movie.2020.1080p.mkv","url":"https://addon.example/resolve/realdebrid/KEY/$hash/null/0/x.mkv"}""",
+        ))!!
+        assertEquals("rd", download.urlDebrid)
+        assertTrue(download.cachedHint.isEmpty())
+        // A plain direct link (no debrid mark) stays a direct link.
+        val plain = Scrapers.parseStremioStream(JSONObject(
+            """{"name":"My server\n1080p","title":"Movie.2020.1080p.mkv","url":"https://media.example/$hash.mkv"}""",
+        ))!!
+        assertNull(plain.urlHash)
+    }
 }

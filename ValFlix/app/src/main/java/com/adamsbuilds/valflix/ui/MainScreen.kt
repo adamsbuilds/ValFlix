@@ -558,12 +558,16 @@ private fun BoxScope.HeroBody(item: MediaItem, details: Details?) {
 }
 
 /**
- * Year · rating · runtime or seasons · ★ score · genre. Movie/TV Show isn't spelled out (runtime or
- * seasons already says which), and the score comes before the genres so a long genre can't push it off.
+ * Release date · rating · runtime or seasons · ★ score · genre. The date is the movie's release or the
+ * show's first air date ("Dec 7, 2016"; the year alone when TMDb has no full date). Movie/TV Show isn't
+ * spelled out (runtime or seasons already says which), and the score comes before the genres so a long
+ * genre can't push it off.
  */
 fun metaLine(item: MediaItem, d: Details?, genres: Int = 1, star: Boolean = true): String {
     val parts = mutableListOf<String>()
-    if (item.year.isNotBlank()) parts += item.year
+    val date = d?.item?.releaseDate?.ifBlank { null } ?: item.releaseDate
+    val full = runCatching { java.time.LocalDate.parse(date.take(10)).format(java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy")) }.getOrNull()
+    if (full != null) parts += full else if (item.year.isNotBlank()) parts += item.year
     if (d != null) {
         if (d.certification.isNotBlank()) parts += d.certification
         if (item.type == MediaType.MOVIE && d.runtime > 0) parts += "%dh %02dm".format(d.runtime / 60, d.runtime % 60)

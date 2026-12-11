@@ -81,8 +81,8 @@ class AppGraph(context: Context) {
     /** The watch provider (ValFlix, Trakt, Simkl, MDBList or PunchPlay) and where watched changes go. */
     val providers = WatchProviders(prefs, listOf(trakt, simkl, mdblist, punchplay), LocalTracker(prefs, tmdb))
     val watch = WatchState(prefs, providers, tmdb)
-    /** Exact air times for upcoming episodes (Trakt or Simkl; TMDb only has dates). */
-    val airTimes = com.adamsbuilds.valflix.accounts.AirTimes(trakt, simkl, providers)
+    /** Exact air times for upcoming episodes (TVmaze, else Trakt or Simkl; TMDb only has dates). */
+    val airTimes = com.adamsbuilds.valflix.accounts.AirTimes(trakt, simkl, providers, tmdb)
     val personal = PersonalRows(prefs, tmdb) { providers.current }
     /** Favorites (this device only), shown in Library. */
     val favorites = com.adamsbuilds.valflix.core.Favorites(prefs)
