@@ -1,0 +1,14 @@
+<testsuite name="com.adamsbuilds.valflix.AirTimesTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-12T02:52:35" hostname="runnervm5g69j" time="6.954">
+<testsuite name="com.adamsbuilds.valflix.CastTest" tests="11" skipped="0" failures="0" errors="0" timestamp="2026-12-12T02:52:42" hostname="runnervm5g69j" time="0.043">
+<testsuite name="com.adamsbuilds.valflix.ExtrasTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-12T02:52:42" hostname="runnervm5g69j" time="0.006">
+<testsuite name="com.adamsbuilds.valflix.MediaInfoTest" tests="14" skipped="0" failures="0" errors="0" timestamp="2026-12-12T02:52:42" hostname="runnervm5g69j" time="4.294">
+<testsuite name="com.adamsbuilds.valflix.NameSearchTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-12T02:52:46" hostname="runnervm5g69j" time="0.016">
+<testsuite name="com.adamsbuilds.valflix.NextUpTest" tests="22" skipped="0" failures="0" errors="0" timestamp="2026-12-12T02:52:46" hostname="runnervm5g69j" time="0.088">
+<testsuite name="com.adamsbuilds.valflix.ProvidersTest" tests="13" skipped="0" failures="0" errors="0" timestamp="2026-12-12T02:52:46" hostname="runnervm5g69j" time="0.521">
+<testsuite name="com.adamsbuilds.valflix.RelayTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-12T02:52:47" hostname="runnervm5g69j" time="0.113">
+<testsuite name="com.adamsbuilds.valflix.RowsTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-12T02:52:47" hostname="runnervm5g69j" time="0.003">
+<testsuite name="com.adamsbuilds.valflix.SignInTest" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-12-12T02:52:47" hostname="runnervm5g69j" time="5.291">
+<testsuite name="com.adamsbuilds.valflix.SortPriorityTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-12T02:52:52" hostname="runnervm5g69j" time="0.01">
+<testsuite name="com.adamsbuilds.valflix.SubtitlesTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-12T02:52:52" hostname="runnervm5g69j" time="0.66">
+<testsuite name="com.adamsbuilds.valflix.TorznabTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-12T02:52:53" hostname="runnervm5g69j" time="0.151">
+<testsuite name="com.adamsbuilds.valflix.TrackNamesTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-12T02:52:53" hostname="runnervm5g69j" time="0.01">
