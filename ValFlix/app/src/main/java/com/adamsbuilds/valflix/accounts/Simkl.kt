@@ -11,6 +11,7 @@ import com.adamsbuilds.valflix.tmdb.MediaType
 import com.adamsbuilds.valflix.tmdb.Tmdb
 import org.json.JSONArray
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -33,7 +34,8 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
     override fun unlink() {
         prefs.remove("simkl.token", "simkl.refresh", "simkl.expires")
         signIn.forget()
-        library.drop(); playback.drop()
+        saved = null; checkedStamp = null; playback.drop()
+        runCatching { store.delete() }
     }
 
     private val ua = "ValFlix/${BuildConfig.VERSION_NAME}"
@@ -61,15 +63,38 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
         onGone = { unlink() },
     )
 
-    /** The IMDb id Simkl has for a TMDb title. Needs no sign-in, only ValFlix's own Client ID. */
-    suspend fun imdbFor(isMovie: Boolean, tmdbId: Int): String? {
-        val res = Http.get(url("search/id?tmdb=$tmdbId&type=${if (isMovie) "movie" else "show"}"), headers(false))
-        val arr = runCatching { org.json.JSONArray(res.body) }.getOrNull() ?: return null
-        for (i in 0 until arr.length()) {
-            val ids = arr.optJSONObject(i)?.optJSONObject("ids") ?: continue
-            ids.optString("imdb").takeIf { it.startsWith("tt") }?.let { return it }
+    /** Simkl ids found for TMDb ids ("movie:603" -> 53536), kept for the run. */
+    private val simklIds = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    /**
+     * Simkl's own id for a TMDb title. Simkl asks apps to use /redirect for this (it's cached on their
+     * side and doesn't count against the limits), reading the id from where it points; /search/id is
+     * the fallback.
+     */
+    private suspend fun simklIdFor(isMovie: Boolean, tmdbId: Int): Int? {
+        val key = "${if (isMovie) "movie" else "show"}:$tmdbId"
+        simklIds[key]?.let { return it }
+        val r = Http.getNoRedirect(url("redirect?to=simkl&tmdb=$tmdbId&type=${if (isMovie) "movie" else "show"}"), headers(false))
+        val where = r.header("location").orEmpty()
+        var id = Regex("/(?:movies|tv|anime)/(\\d+)").find(where)?.groupValues?.get(1)?.toIntOrNull()
+        if (id == null) {
+            val found = Http.get(url("search/id?tmdb=$tmdbId&type=${if (isMovie) "movie" else "show"}"), headers(false)).arr()
+            id = found?.let { arr ->
+                (0 until arr.length()).firstNotNullOfOrNull { i ->
+                    val ids = arr.optJSONObject(i)?.optJSONObject("ids") ?: return@firstNotNullOfOrNull null
+                    ids.optInt("simkl").takeIf { it > 0 } ?: ids.optInt("simkl_id").takeIf { it > 0 }
+                }
+            }
         }
-        return null
+        if (id != null) simklIds[key] = id
+        return id
+    }
+
+    /** The IMDb id Simkl has for a TMDb title (from its cached title record). Needs no sign-in. */
+    suspend fun imdbFor(isMovie: Boolean, tmdbId: Int): String? {
+        val sid = simklIdFor(isMovie, tmdbId) ?: return null
+        val o = Http.get(url("${if (isMovie) "movies" else "tv"}/$sid"), headers(false)).obj() ?: return null
+        return o.optJSONObject("ids")?.optString("imdb")?.takeIf { it.startsWith("tt") }
     }
 
     /**
@@ -77,11 +102,7 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
      * which TMDb doesn't have. Needs no sign-in, only ValFlix's own Client ID.
      */
     suspend fun airTimes(tmdbId: Int): Map<Pair<Int, Int>, Long>? {
-        val found = Http.get(url("search/id?tmdb=$tmdbId&type=show"), headers(false)).arr() ?: return null
-        val simklId = (0 until found.length()).firstNotNullOfOrNull { i ->
-            val ids = found.optJSONObject(i)?.optJSONObject("ids") ?: return@firstNotNullOfOrNull null
-            ids.optInt("simkl").takeIf { it > 0 } ?: ids.optInt("simkl_id").takeIf { it > 0 }
-        } ?: return null
+        val simklId = simklIdFor(false, tmdbId) ?: return null
         val episodes = Http.get(url("tv/episodes/$simklId"), headers(false)).arr() ?: return null
         val out = HashMap<Pair<Int, Int>, Long>()
         for (i in 0 until episodes.length()) {
@@ -110,11 +131,25 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
     private suspend fun get(path: String): HttpResult =
         signIn.call { reads.call { Http.get(url(path), headers(), timeoutSec = 45) } }.also { logFail("GET $path", it) }
 
-    private suspend fun post(path: String, body: JSONObject): HttpResult =
-        signIn.call { writes.call { Http.postJson(url(path), body.toString(), headers()) } }.also { logFail("POST $path", it) }
+    /**
+     * A write, one a second. Simkl locks a user's history writes for 20 seconds after each scrobble or
+     * history change (400 RATE_LIMIT): that's waited out and sent once more, not backed off for minutes.
+     */
+    private suspend fun post(path: String, body: JSONObject): HttpResult {
+        var r = signIn.call { writes.call { Http.postJson(url(path), body.toString(), headers()) } }
+        if (r.code == 400 && r.body.contains("RATE_LIMIT")) {
+            AppLog.i("simkl", "POST $path: Simkl's 20-second write lock, sending again in 21 s")
+            kotlinx.coroutines.delay(21_000)
+            r = signIn.call { writes.call { Http.postJson(url(path), body.toString(), headers()) } }
+        }
+        return r.also { logFail("POST $path", it) }
+    }
 
     private fun logFail(what: String, r: HttpResult) {
-        if (!r.ok && !r.body.contains("signin_expired")) AppLog.w("simkl", "$what -> HTTP ${r.code} ${r.body.take(160)}")
+        if (r.ok || r.body.contains("signin_expired")) return
+        // Simkl refusing ValFlix's app id: never the user's sign-in, so nothing is unlinked.
+        if (r.code == 412) AppLog.w("simkl", "IMPORTANT: Simkl refused ValFlix's app id on $what (HTTP 412 ${r.body.take(160)}). The sign-in is kept.")
+        else AppLog.w("simkl", "$what -> HTTP ${r.code} ${r.body.take(160)}")
     }
 
     // ---- Sign-in ----
@@ -164,7 +199,7 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
         return o.optJSONObject("user")?.str("name") ?: o.optJSONObject("account")?.optString("id")
     }
 
-    // ---- The library, read in one go and kept briefly ----
+    // ---- The library: read in full once, then only what changed ----
 
     private class Library(
         val movies: List<JSONObject>,
@@ -172,24 +207,138 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
         val shows: List<JSONObject>,
     )
 
-    private val library = Cached<Library>(5 * 60_000L)
-    private val playback = Cached<List<JSONObject>>(3 * 60_000L)
-
-    private suspend fun lib(): Library? = if (!linked) null else library.get {
-        val movies = get("sync/all-items/movies/all").obj()?.optJSONArray("movies")?.objects() ?: return@get null
-        val shows = get("sync/all-items/shows/all?extended=full&include_all_episodes=yes&episode_watched_at=yes").obj()
-            ?.optJSONArray("shows")?.objects().orEmpty()
-        val anime = get("sync/all-items/anime/all?extended=full&include_all_episodes=yes&episode_watched_at=yes").obj()
-            ?.optJSONArray("anime")?.objects().orEmpty()
-        Library(movies, shows + anime)
+    /**
+     * Simkl's rules (it suspends apps that break them): ask /sync/activities before reading the
+     * library, read nothing when it says nothing changed, and after the first full read ask only for
+     * what changed since then (date_from). One request at a time. The library is kept on the device, so
+     * restarting ValFlix doesn't read it all again.
+     */
+    private val activity = ChangeStamp(2 * 60_000L) stamp@{
+        if (!linked) return@stamp null
+        get("sync/activities").takeIf { it.ok }?.body
     }
+
+    override suspend fun activityStamp(): String? =
+        activity.current()?.let { runCatching { JSONObject(it).str("all") }.getOrNull() ?: it }
+
+    /** The saved library: per type ("movies", "shows", "anime") its items and the activity times they're from. */
+    private class Saved(val items: MutableMap<String, List<JSONObject>>, val stamps: MutableMap<String, String>, val removed: MutableMap<String, String>)
+
+    private val libLock = kotlinx.coroutines.sync.Mutex()
+    @Volatile private var saved: Saved? = null
+    @Volatile private var checkedStamp: String? = null
+    private val store get() = java.io.File(prefs.filesDir, "simkl_library.json")
+
+    private val types = listOf("movies" to "movies", "shows" to "tv_shows", "anime" to "anime")
+
+    private fun query(type: String) =
+        if (type == "movies") "" else "&extended=full&include_all_episodes=yes&episode_watched_at=yes"
+
+    private fun loadSaved(): Saved? = runCatching {
+        if (!store.exists()) return null
+        val o = JSONObject(store.readText())
+        val items = HashMap<String, List<JSONObject>>()
+        val stamps = HashMap<String, String>()
+        val removed = HashMap<String, String>()
+        types.forEach { (t, _) ->
+            items[t] = o.optJSONArray(t)?.objects().orEmpty()
+            o.optJSONObject("stamps")?.str(t)?.let { stamps[t] = it }
+            o.optJSONObject("removed")?.str(t)?.let { removed[t] = it }
+        }
+        Saved(items, stamps, removed)
+    }.getOrNull()
+
+    private fun writeSaved(sv: Saved) {
+        runCatching {
+            val o = JSONObject()
+            types.forEach { (t, _) -> o.put(t, JSONArray().apply { sv.items[t].orEmpty().forEach { put(it) } }) }
+            o.put("stamps", JSONObject().apply { sv.stamps.forEach { (k, v) -> put(k, v) } })
+            o.put("removed", JSONObject().apply { sv.removed.forEach { (k, v) -> put(k, v) } })
+            val tmp = java.io.File(store.path + ".tmp")
+            tmp.writeText(o.toString())
+            tmp.renameTo(store)
+        }.onFailure { AppLog.w("simkl", "couldn't save the library: ${it.message}") }
+    }
+
+    /** Simkl's own id of a library item (movie, show or anime), to merge changes into what's saved. */
+    private fun simklIdOf(o: JSONObject): String? {
+        val ids = (o.optJSONObject("movie") ?: o.optJSONObject("show") ?: o.optJSONObject("anime"))?.optJSONObject("ids") ?: return null
+        return ids.str("simkl") ?: ids.str("simkl_id")
+    }
+
+    /** One type's items: everything ([since] null), or only what changed since then. Null when Simkl didn't answer. */
+    private suspend fun pull(type: String, since: String?): List<JSONObject>? {
+        val params = listOfNotNull(
+            since?.let { "date_from=${java.net.URLEncoder.encode(it, "UTF-8")}" },
+            query(type).removePrefix("&").ifBlank { null },
+        )
+        val r = get("sync/all-items/$type/all" + if (params.isEmpty()) "" else "?" + params.joinToString("&"))
+        if (!r.ok) return null
+        // An empty library (or no change) can come back as "null" or {}.
+        if (r.body.isBlank() || r.body.trim() == "null") return emptyList()
+        val o = r.obj() ?: return null
+        return o.optJSONArray(if (type == "shows") "shows" else type)?.objects().orEmpty()
+    }
+
+    private suspend fun lib(): Library? {
+        if (!linked) return null
+        return libLock.withLock {
+            val sv = saved ?: loadSaved()?.also { saved = it }
+            val actBody = activity.current()
+            // Simkl didn't answer: keep what's saved.
+            if (actBody == null) return@withLock sv?.let { asLibrary(it) }
+            if (sv != null && actBody == checkedStamp) return@withLock asLibrary(sv)
+            val act = runCatching { JSONObject(actBody) }.getOrNull() ?: return@withLock sv?.let { asLibrary(it) }
+            val next = sv ?: Saved(HashMap(), HashMap(), HashMap())
+            var complete = true
+            var reads = 0
+            for ((t, actKey) in types) {
+                val a = act.optJSONObject(actKey)
+                val all = a?.str("all") ?: act.str("all") ?: continue
+                val removedAt = a?.str("removed_from_list").orEmpty()
+                val had = sv != null && next.items.containsKey(t) && next.stamps[t] != null
+                if (had && next.stamps[t] == all) continue
+                // Something was taken off the library, or nothing's saved yet: read this type in full.
+                val full = !had || removedAt != next.removed[t].orEmpty()
+                val got = pull(t, if (full) null else next.stamps[t])
+                reads++
+                if (got == null) { complete = false; continue }
+                if (full) next.items[t] = got
+                else if (got.isNotEmpty()) {
+                    val byId = LinkedHashMap<String, JSONObject>()
+                    next.items[t].orEmpty().forEach { o -> byId[simklIdOf(o) ?: o.toString()] = o }
+                    got.forEach { o -> byId[simklIdOf(o) ?: o.toString()] = o }
+                    next.items[t] = byId.values.toList()
+                }
+                next.stamps[t] = all
+                next.removed[t] = removedAt
+            }
+            saved = next
+            if (reads > 0) {
+                writeSaved(next)
+                AppLog.i("simkl", "library: ${if (sv == null) "read in full" else "read what changed"} ($reads of 3 types" + if (complete) ")" else ", some didn't answer)")
+            }
+            if (complete) checkedStamp = actBody
+            asLibrary(next)
+        }
+    }
+
+    private fun asLibrary(sv: Saved) = Library(sv.items["movies"].orEmpty(), sv.items["shows"].orEmpty() + sv.items["anime"].orEmpty())
+
+    /** Resume points: read again only when Simkl's playback times changed (or every 3 minutes if it doesn't say). */
+    private val playback = Cached<List<JSONObject>>(3 * 60_000L, ChangeStamp(60_000L) stamp@{
+        val body = activity.current() ?: return@stamp null
+        val act = runCatching { JSONObject(body) }.getOrNull() ?: return@stamp null
+        val parts = types.map { (_, k) -> act.optJSONObject(k)?.str("playback") }
+        if (parts.all { it == null }) null else parts.joinToString("|") { it ?: "-" }
+    })
 
     private suspend fun paused(): List<JSONObject> = if (!linked) emptyList() else playback.get {
         get("sync/playback").arr()?.objects()
     }.orEmpty()
 
-    /** Something changed on Simkl: read it again next time. */
-    private fun changed() { library.drop(); playback.drop() }
+    /** Something changed on Simkl (ValFlix just wrote to it): ask its activities again next time. */
+    private fun changed() { checkedStamp = null; activity.drop(); playback.drop() }
 
     private fun movieId(o: JSONObject) = tmdbIdOf(o.optJSONObject("movie")?.optJSONObject("ids"))
     private fun showId(o: JSONObject) = tmdbIdOf(o.optJSONObject("show")?.optJSONObject("ids"))

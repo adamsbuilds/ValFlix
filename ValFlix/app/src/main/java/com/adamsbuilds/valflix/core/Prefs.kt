@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.StateFlow
  */
 class Prefs(context: Context) {
     private val sp: SharedPreferences = context.getSharedPreferences("valflix", Context.MODE_PRIVATE)
+    /** ValFlix's private files folder (for data too big for settings, like a saved Simkl library). */
+    val filesDir: java.io.File = context.filesDir
     private val _version = MutableStateFlow(0)
     val version: StateFlow<Int> = _version
 
@@ -100,6 +102,12 @@ class Prefs(context: Context) {
      * picture) even when other rows use posters; off, they follow the card style like other rows.
      */
     val progressRowsLandscape: Boolean get() = bool("ui.progress_landscape", true)
+
+    /** Leave movies that aren't out yet out of rows and search (off: shown, as before). */
+    val hideUnreleasedMovies: Boolean get() = bool("ui.hide_unreleased_movies", false)
+
+    /** Leave episodes that haven't aired yet out of a show's episode list (off: shown, as before). */
+    val hideUnairedEpisodes: Boolean get() = bool("ui.hide_unaired_episodes", false)
 
     /** Small or Large cards (the actual size depends on posters vs landscape). */
     val cardBig: Boolean get() = bool("ui.card_big", false)
@@ -418,7 +426,9 @@ class Prefs(context: Context) {
         /** Sign-ins that renew themselves: never copied, linked again on the new device. */
         private val RENEWING = Regex("""^(trakt|simkl|punchplay|rd|mdblist)\.(token|refresh|expires|client|client_id|secret|user|username|dead|rejected)$""")
         /** This device's own: its id with services, update state, Watch Next entries, caches, logs. */
-        private val DEVICE_ONLY = Regex("""^(update|wn|cast|signin|cloudmatch|cloudpos|transfer)\..*|^punchplay\.device_id$""")
+        // Visual Style stays with each device: a phone's Touch Device style sent to a TV (or the other way)
+        // would leave it unusable. PunchPlay's change-feed cursor belongs to this install's sign-in.
+        private val DEVICE_ONLY = Regex("""^(update|wn|cast|signin|cloudmatch|cloudpos|transfer)\..*|^punchplay\.(device_id|changes)$|^ui\.style$""")
 
         fun transferable(key: String): Boolean = !RENEWING.matches(key) && !DEVICE_ONLY.matches(key)
     }

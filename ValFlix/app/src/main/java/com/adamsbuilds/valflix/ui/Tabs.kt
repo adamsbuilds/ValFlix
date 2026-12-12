@@ -90,7 +90,9 @@ fun SearchTab() {
         delay(450)
         searching = true
         // Titles with no artwork stay (something obscure may still be out there), after the ones with art.
-        results = graph.tmdb.search(query).let { r ->
+        results = graph.tmdb.search(query).let { found ->
+            // Unreleased movies left out when Settings › Not out yet says so.
+            val r = if (graph.prefs.hideUnreleasedMovies) found.filter { !Unreleased.isUnreleased(it) } else found
             val art = r.filter { it.posterPath != null || it.backdropPath != null }
             art + r.filter { it.posterPath == null && it.backdropPath == null }
         }
@@ -409,6 +411,7 @@ fun LibraryTab() {
                             posters = if (shelf.landscape && graph.prefs.progressRowsLandscape) false else null,
                             direct = shelf.direct,
                             cloud = shelf.cloud,
+                            sortKey = shelf.sortKey,
                             lists = shelf.lists,
                             onListClick = { list -> nav.push(Screen.Grid(listTitle(list), listPath(list))) },
                             feed = shelf.feed,

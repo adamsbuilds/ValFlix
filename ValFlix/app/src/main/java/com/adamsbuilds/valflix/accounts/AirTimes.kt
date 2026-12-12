@@ -9,7 +9,7 @@ import java.util.concurrent.ConcurrentHashMap
  * Exact air times for upcoming episodes (TMDb only has dates). TVmaze is asked first: it keeps each
  * episode's real broadcast time. Trakt and Simkl only fill in episodes TVmaze doesn't have (Simkl
  * before Trakt when it's the Main account), so one service's times win and they never disagree on
- * screen. None needs a sign-in. Kept for a few hours per show.
+ * screen. None needs a sign-in. Kept for a day per show (TVmaze asks apps to go easy on it).
  */
 class AirTimes(
     private val trakt: Trakt,
@@ -66,7 +66,7 @@ class AirTimes(
     }
 
     companion object {
-        private const val TTL = 6 * 60 * 60_000L
+        private const val TTL = 24 * 60 * 60_000L
         private const val RETRY = 10 * 60_000L
         private const val TVMAZE = "tvmaze"
         private const val TVMAZE_API = "https://api.tvmaze.com"

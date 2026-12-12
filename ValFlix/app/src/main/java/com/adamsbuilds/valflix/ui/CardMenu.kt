@@ -56,7 +56,7 @@ data class CardContext(
 
 /** Rows opened as a grid (Expand this row): the row's cards so far, and how it loads more. */
 object ExpandedRows {
-    class Row(val title: String, val items: () -> List<MediaItem>, val feed: RowFeed?, val direct: Boolean, val cloud: String?)
+    class Row(val title: String, val items: () -> List<MediaItem>, val feed: RowFeed?, val direct: Boolean, val cloud: String?, val sortKey: String? = null)
 
     private val open = java.util.concurrent.ConcurrentHashMap<String, Row>()
 
@@ -137,15 +137,33 @@ suspend fun nextEpisode(graph: AppGraph, d: Details): Episode? = NextUp.plan(gra
 /** The episode a card is about, if any: an episode card, or a "S2 E4" card in a personal row. */
 fun episodeOfCard(item: MediaItem): Pair<Int, Int>? = if (item.type == MediaType.TV) episodeFromLabel(item.subtitle) else null
 
-/** Re-read watched state and rows so check marks, progress bars and personal rows update. */
+/**
+ * After a change from a long-press menu: that one title's check marks update straight away (its own
+ * episodes for a show, the watched movies for a movie), and the full re-read of watched lists and
+ * personal rows happens once, 5 seconds after the last change. Clearing ten cards in a row is one
+ * refresh, not ten (ten full re-reads in a minute is what got a big Trakt account blocked).
+ */
 private fun refreshAfterChange(graph: AppGraph, type: MediaType, id: Int) {
     background.launch {
         if (type == MediaType.TV) runCatching {
             val imdb = graph.tmdb.details(MediaType.TV, id)?.imdbId
             graph.watch.loadShow(id, imdb, force = true)
+        } else runCatching { graph.watch.refreshMovies() }
+    }
+    AfterChanges.touch(graph)
+}
+
+/** Long-press changes, gathered into one quiet refresh 5 seconds after the last one. */
+private object AfterChanges {
+    private var pending: kotlinx.coroutines.Job? = null
+
+    fun touch(graph: AppGraph) {
+        pending?.cancel()
+        pending = background.launch {
+            kotlinx.coroutines.delay(5_000)
+            runCatching { graph.watch.refresh(force = true) }
+            Rows.invalidatePersonal()
         }
-        runCatching { graph.watch.refresh(force = true) }
-        Rows.invalidatePersonal()
     }
 }
 
@@ -164,10 +182,37 @@ fun CardMenuHost() {
     var addToList by remember(t) { mutableStateOf(false) }
     var rate by remember(t) { mutableStateOf(false) }
     var addCloud by remember(t) { mutableStateOf(false) }
+    var sortBy by remember(t) { mutableStateOf(false) }
+    if (sortBy) { t.context.row?.let { r -> r.sortKey?.let { SortByDialog(it, r.title) } }; return }
     if (addToList) { AddToListDialog(t.item, onDone = { CardMenu.close() }); return }
     if (rate) { RateDialog(t.item); return }
     if (addCloud) { AddToCloudDialog(t); return }
-    TitleMenu(t, onAddToList = { addToList = true }, onRate = { rate = true }, onAddCloud = { addCloud = true }, onRemoveCloud = { removeCloud = true })
+    TitleMenu(t, onAddToList = { addToList = true }, onRate = { rate = true }, onAddCloud = { addCloud = true }, onRemoveCloud = { removeCloud = true }, onSortBy = { sortBy = true })
+}
+
+/** Sort By: the order of one row (watchlists, lists, collections, favorites, clouds), remembered for that row. */
+@Composable
+private fun SortByDialog(rowKey: String, rowTitle: String) {
+    val graph = LocalContext.current.graph
+    val l = LocalLayout.current
+    val firstFocus = remember { FocusRequester() }
+    val current = Rows.sortOf(graph.prefs, rowKey)
+    VfDialog(onDismiss = { CardMenu.close() }) {
+        Text("Sort By", color = VF.Text, fontSize = l.pageTitle * 0.75f, fontWeight = FontWeight.Bold)
+        Text(rowTitle, color = VF.TextDim, fontSize = l.meta, maxLines = 1)
+        Spacer(Modifier.height(14.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Rows.sortOptions(rowKey).forEachIndexed { i, (mode, label) ->
+                PillButton(
+                    (if (mode == current) "✓  " else "") + label,
+                    focusRequester = if (i == 0) firstFocus else null,
+                    primary = mode == current,
+                    onClick = { CardMenu.close(); Rows.setSort(graph.prefs, rowKey, mode) },
+                )
+            }
+        }
+        RequestFocusOnce(firstFocus)
+    }
 }
 
 @Composable
@@ -347,7 +392,7 @@ private fun RateDialog(item: MediaItem) {
 }
 
 @Composable
-private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit, onRate: () -> Unit, onAddCloud: () -> Unit, onRemoveCloud: () -> Unit) {
+private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit, onRate: () -> Unit, onAddCloud: () -> Unit, onRemoveCloud: () -> Unit, onSortBy: () -> Unit = {}) {
     val context = LocalContext.current
     val graph = context.graph
     val nav = LocalNav.current
@@ -452,6 +497,8 @@ private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit, onRate: () ->
                     CardMenu.close()
                     nav.push(Screen.RowGrid(ExpandedRows.put(row)))
                 })
+                // Watchlists, lists, collections, favorites and clouds can be put in another order.
+                if (row.sortKey != null) PillButton("Sort By", onClick = onSortBy)
             }
             // Cards that skip the details page still get there from here.
             if (t.context.direct) PillButton(if (item.type == MediaType.TV) "Go to show" else "Go to movie", onClick = {

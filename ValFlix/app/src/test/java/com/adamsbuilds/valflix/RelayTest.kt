@@ -64,5 +64,25 @@ class RelayTest {
         assertEquals("torbox", out.getJSONObject("tb.key").getString("v"))
         assertTrue(Prefs.transferable("rows.home"))
         assertFalse(Prefs.transferable("simkl.token"))
+        // Visual Style stays with each device.
+        assertFalse(Prefs.transferable("ui.style"))
+        assertTrue(Prefs.transferable("ui.posters"))
+    }
+
+    @Test
+    fun addonLinksLoseTheirKeysInTheLog() {
+        val torrentio = com.adamsbuilds.valflix.scrape.AddonLinks.forLog(
+            "https://torrentio.strem.fun/providers=yts,eztv|realdebrid=ABCDEFGHIJKLMNOPQRSTUVWX12345|qualityfilter=480p"
+        )
+        assertTrue(torrentio, torrentio.contains("realdebrid=[Real-Debrid key]"))
+        assertTrue(torrentio, torrentio.contains("providers=yts,eztv"))
+        assertFalse(torrentio, torrentio.contains("ABCDEFGHIJ"))
+        val json = """{"debridService":"torbox","debridApiKey":"0123456789abcdef0123456789abcdef","indexers":["x"]}"""
+        val b64 = android.util.Base64.encodeToString(json.toByteArray(), android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP)
+        val comet = com.adamsbuilds.valflix.scrape.AddonLinks.forLog("https://comet.example.com/$b64")
+        assertTrue(comet, comet.contains("[TorBox key]"))
+        assertFalse(comet, comet.contains("0123456789abcdef"))
+        val sealed = com.adamsbuilds.valflix.scrape.AddonLinks.forLog("https://aio.example.com/stremio/a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8")
+        assertTrue(sealed, sealed.contains("[config hidden]"))
     }
 }

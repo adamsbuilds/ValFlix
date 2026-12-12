@@ -53,7 +53,24 @@ jobs:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
 
       - name: Build APK
-        run: gradle assembleRelease --no-daemon --stacktrace
+        run: |
+          set -o pipefail
+          gradle assembleRelease --no-daemon 2>&1 | tee build.log
+
+      # A failed build's log goes to the valflix-buildlog branch, so compile errors can be read without
+      # the Actions page (the keys above are masked in it, like in the Actions log).
+      - name: Publish the build log (failed builds only)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p /tmp/buildlog && cd /tmp/buildlog
+          grep -E '^e: |error:|FAILURE|What went wrong' -A3 "$GITHUB_WORKSPACE/ValFlix/build.log" | head -400 > errors.txt || true
+          tail -300 "$GITHUB_WORKSPACE/ValFlix/build.log" > tail.txt
+          echo "${{ github.sha }} run ${{ github.run_number }}" > commit.txt
+          git init -q && git checkout -q -b valflix-buildlog && git add .
+          git -c user.name="valflix-ci" -c user.email="ci@users.noreply.github.com" commit -qm "Build log ${{ github.run_number }}"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" valflix-buildlog
 
       - name: Rename APK and record its version
         run: |

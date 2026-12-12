@@ -28,7 +28,8 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
 
     override val linked: Boolean get() = prefs.str("punchplay.token").isNotBlank()
     override fun unlink() {
-        prefs.remove("punchplay.token", "punchplay.refresh", "punchplay.expires")
+        prefs.remove("punchplay.token", "punchplay.refresh", "punchplay.expires", "punchplay.changes")
+        changeCursor = null
         signIn.forget()
         history.drop(); inProgress.drop(); planning.drop(); collection.drop()
     }
@@ -65,7 +66,9 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
 
     private fun log(what: String, r: HttpResult) {
         // Requests skipped because the sign-in is gone aren't logged one by one ([SignIn] says it once).
-        if (!r.ok && !r.body.contains("signin_expired")) AppLog.w("punchplay", "$what -> HTTP ${r.code} ${r.body.take(200)}")
+        if (r.ok || r.body.contains("signin_expired")) return
+        if (r.code == 404 && what.startsWith("GET lists/")) { AppLog.i("punchplay", "$what: that list no longer exists on PunchPlay"); return }
+        AppLog.w("punchplay", "$what -> HTTP ${r.code} ${r.body.take(200)}")
     }
 
     private suspend fun get(path: String): HttpResult =
@@ -158,9 +161,46 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
 
     private class History(val movies: Map<Int, Long>, val episodes: Map<Int, Map<String, Long>>, val entries: List<JSONObject>)
 
-    private val history = Cached<History>(5 * 60_000L)
-    private val inProgress = Cached<List<JSONObject>>(3 * 60_000L)
-    private val planning = Cached<List<RowEntry>>(5 * 60_000L)
+    /**
+     * PunchPlay's change feed (me/sync/changes): asked with the cursor from last time and limit=1, an
+     * empty answer means nothing changed, so the library isn't read again. Asked at most once a minute
+     * (PunchPlay allows 120 a minute). The cursor is kept across restarts; PunchPlay forgets cursors
+     * after 90 days, which simply starts a new one.
+     */
+    @Volatile private var changeCursor: String? = null
+    @Volatile private var changeStamp = 0
+    private val activity = ChangeStamp(60_000L) stamp@{
+        if (!linked) return@stamp null
+        val known = changeCursor ?: prefs.str("punchplay.changes").ifBlank { null }
+        var r = get("me/sync/changes?limit=1" + (known?.let { "&cursor=${it.urlEncode()}" } ?: ""))
+        // An expired cursor: start a new one.
+        if (!r.ok && known != null && r.code in listOf(400, 404, 410)) r = get("me/sync/changes?limit=1")
+        val o = r.obj() ?: return@stamp null
+        val changes = o.optJSONArray("changes")?.length() ?: 0
+        var next = o.str("nextCursor")
+        // Something changed (or a fresh start): skip to the end of the feed, so the next check starts there.
+        if (changes > 0 || known == null || o.optBoolean("resetRequired")) {
+            changeStamp++
+            var pages = 0
+            var more = o.optBoolean("hasMore")
+            while (more && pages++ < 10) {
+                val at = next ?: break
+                val p = get("me/sync/changes?limit=500&cursor=${at.urlEncode()}").obj() ?: break
+                val further = p.str("nextCursor")
+                if (further != null) next = further
+                more = p.optBoolean("hasMore")
+            }
+        }
+        val end = next
+        if (end != null) { changeCursor = end; prefs.set("punchplay.changes", end) }
+        "punchplay:$changeStamp"
+    }
+
+    override suspend fun activityStamp(): String? = if (linked) activity.current() else null
+
+    private val history = Cached<History>(5 * 60_000L, activity)
+    private val inProgress = Cached<List<JSONObject>>(3 * 60_000L, activity)
+    private val planning = Cached<List<RowEntry>>(5 * 60_000L, activity)
 
     private suspend fun hist(): History? = if (!linked) null else history.get {
         val movies = HashMap<Int, Long>()
@@ -171,7 +211,8 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
         var ok = false
         do {
             val r = get("me/history?limit=100" + (cursor?.let { "&cursor=${it.urlEncode()}" } ?: ""))
-            val o = r.obj() ?: break
+            // Every page or none: a history cut short would take check marks away.
+            val o = r.obj() ?: return@get null
             ok = true
             o.optJSONArray("items")?.objects()?.forEach { e ->
                 entries += e
@@ -191,6 +232,12 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
     private fun changed() { history.drop(); inProgress.drop() }
 
     override suspend fun watchedMovieIds(): Set<Int>? = hist()?.movies?.keys
+
+    /** Every show's watched episodes in one go, so Home's show cards get check marks without opening each show. */
+    override val listsWatchedShows: Boolean get() = linked
+
+    override suspend fun watchedShows(): Map<Int, Set<String>>? =
+        hist()?.episodes?.mapValues { (_, eps) -> eps.keys.filter { !it.startsWith("0:") }.toSet() }?.filterValues { it.isNotEmpty() }
 
     override suspend fun showWatchedEpisodes(tmdbId: Int, imdbId: String?): Set<String>? =
         hist()?.episodes?.get(tmdbId)?.keys ?: if (linked) emptySet() else null
@@ -243,7 +290,7 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
         val out = mutableListOf<RowEntry>()
         var page = 1
         while (page <= 10) {
-            val o = get("me/watch-status?status=PLANNING&pageSize=100&page=$page").obj() ?: return@get if (page == 1) null else out
+            val o = get("me/watch-status?status=PLANNING&pageSize=100&page=$page").obj() ?: return@get null
             o.optJSONArray("items")?.objects()?.forEach { e ->
                 val tid = e.int("tmdbId") ?: return@forEach
                 out += RowEntry(kindOf(e), tid, at = timeOf(e, "updatedAt"))
@@ -378,7 +425,7 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
 
     // ---- Collection ----
 
-    private val collection = Cached<List<RowEntry>>(10 * 60_000L)
+    private val collection = Cached<List<RowEntry>>(10 * 60_000L, activity)
 
     /** Titles in your PunchPlay collection (needs the collection permission: relink PunchPlay once if it's missing). */
     private suspend fun collectionEntries(): List<RowEntry> = if (!linked) emptyList() else collection.get {
@@ -387,7 +434,7 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
         var pages = 0
         do {
             val r = get("me/collection?limit=100" + (cursor?.let { "&cursor=${it.urlEncode()}" } ?: ""))
-            val items = itemsOf(r) ?: return@get if (pages == 0) null else out
+            val items = itemsOf(r) ?: return@get null
             items.forEach { o ->
                 val tid = o.int("tmdbId", "sourceId", "tmdb_id") ?: o.optJSONObject("title")?.int("tmdbId", "sourceId") ?: return@forEach
                 out += RowEntry(kindOf(o), tid, at = timeOf(o, "collectedAt", "addedAt", "createdAt", "updatedAt"))
@@ -406,6 +453,7 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
         if (!linked) return emptyList()
         return itemsOf(get("me/lists?limit=100")).orEmpty().mapNotNull { o ->
             val lid = o.str("id") ?: return@mapNotNull null
+            goneLists -= lid
             val readOnly = o.optBoolean("isDynamic") || o.optBoolean("dynamic") || o.str("externalSource") != null
             TraktList(
                 o.optString("name").ifBlank { "Untitled list" }, "", "", lid,
@@ -422,6 +470,8 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
         var pages = 0
         do {
             val r = get("lists/$listId/items?limit=100" + (cursor?.let { "&cursor=${it.urlEncode()}" } ?: ""))
+            // A list deleted on PunchPlay: remembered, so it isn't asked for again this run.
+            if (r.code == 404) { goneLists += listId; break }
             val items = itemsOf(r) ?: break
             items.forEach { o ->
                 val tid = o.int("tmdbId", "sourceId", "tmdb_id") ?: o.optJSONObject("title")?.int("tmdbId", "sourceId") ?: return@forEach
@@ -432,7 +482,11 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
         return out
     }
 
-    override suspend fun listItems(user: String, listId: String): List<Ref> = listEntries(listId).map { it.first }.distinct()
+    /** Lists PunchPlay says no longer exist (deleted there). */
+    private val goneLists = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    override suspend fun listItems(user: String, listId: String): List<Ref> =
+        if (listId in goneLists) emptyList() else listEntries(listId).map { it.first }.distinct()
 
     override suspend fun addToList(list: TraktList, type: MediaType, tmdbId: Int): ListResult {
         if (list.description == "Read-only list") return ListResult(false, "That list can't be changed from here")

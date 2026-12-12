@@ -265,12 +265,27 @@ private fun BrowseTab(key: String, grabFocus: Boolean = false, onGrabbed: () -> 
     val listState = rememberLazyListState()
     val firstFocus = remember { FocusRequester() }
     val restoreScope = rememberCoroutineScope()
+    val tvLayout = LocalLayout.current.isTv
+    // The row and place of the card focus is on, kept as you move, so a reload can put focus back there.
+    var focusRow by remember(key) { mutableStateOf<String?>(null) }
+    var focusIndex by remember(key) { mutableStateOf(-1) }
 
     LaunchedEffect(key, Rows.version) {
         launch { graph.watch.refresh() }
-        // Rows show as they come in, except when coming back to a card: then the page waits for all of
-        // them (mostly cached by then), so the rows don't shift under the card focus is going back to.
-        val returning = restoreKey != null && !restoreDone
+        // Reloaded while the page is up (something changed, e.g. from a long-press menu): the rows swap in
+        // all at once and focus goes back to the card it was on (or the one now in its place), so the page
+        // doesn't jump back to the start.
+        val reloading = shelves != null
+        val midReturn = restoreKey != null && !restoreDone
+        if (reloading && tvLayout && !midReturn) {
+            hero?.let { h ->
+                restoreKey = h.key(); restoreRow = focusRow ?: restoreRow
+                restoreIndex = focusIndex; restoreFirstVisible = -1; restoreDone = false
+            }
+        }
+        // Rows show as they come in, except when coming back to a card or reloading: then the page waits
+        // for all of them (mostly cached by then), so the rows don't shift under the card that has focus.
+        val returning = (restoreKey != null && !restoreDone) || reloading
         val loaded = Rows.loadEach(graph, Section.of(key)) { partial ->
             if (!returning) {
                 shelves = partial
@@ -282,9 +297,10 @@ private fun BrowseTab(key: String, grabFocus: Boolean = false, onGrabbed: () -> 
         // row's first card), so there's no flash of another title's backdrop as the page fades in.
         if (hero == null && returning) hero = returnCard(loaded, restoreKey, restoreRow, restoreIndex)
         if (hero == null) hero = loaded.firstOrNull { it.items.isNotEmpty() }?.items?.firstOrNull()
+        // A reload's card may be gone (cleared from Continue Watching and its row now empty): don't keep waiting for it.
+        if (reloading && restoreKey != null && !restoreDone) launch { delay(1_500); if (!restoreDone) restoreDone = true }
     }
     // Logo, runtime and genres for the hero once focus rests on an item (TV only; touch screens have no hero).
-    val tvLayout = LocalLayout.current.isTv
     LaunchedEffect(hero?.key(), tvLayout) {
         if (!tvLayout) return@LaunchedEffect
         val item = hero ?: return@LaunchedEffect
@@ -335,6 +351,7 @@ private fun BrowseTab(key: String, grabFocus: Boolean = false, onGrabbed: () -> 
         hero = hero,
         heroInfo = heroInfo,
         onFocus = { hero = it },
+        onFocusAt = { row, index -> focusRow = row; focusIndex = index },
         onClick = { restoreKey = it.key(); restoreDone = false; nav.open(it) },
         onDirectClick = { restoreKey = it.key(); restoreDone = false; QuickPlay.start(context, nav, it) },
         onRowClick = { restoreRow = it },
@@ -385,6 +402,8 @@ fun HomeLayout(
     heroInfo: HeroInfo?,
     onFocus: (MediaItem) -> Unit,
     onClick: (MediaItem) -> Unit,
+    /** Focus moved to a card: its row and its place in that row. */
+    onFocusAt: (row: String, index: Int) -> Unit = { _, _ -> },
     restoreKey: String? = null,
     firstFocus: FocusRequester? = null,
     listState: LazyListState = rememberLazyListState(),
@@ -476,9 +495,13 @@ fun HomeLayout(
                                 items = shelf.items,
                                 feed = shelf.feed,
                                 onClick = { onRowClick(shelf.title); if (shelf.direct) onDirectClick(it) else onClick(it) },
-                                onFocus = onFocus,
+                                onFocus = { item ->
+                                    onFocus(item)
+                                    onFocusAt(shelf.title, (shelf.feed?.items ?: shelf.items).indexOfFirst { it.key() == item.key() })
+                                },
                                 direct = shelf.direct,
                                 cloud = shelf.cloud,
+                                sortKey = shelf.sortKey,
                                 restoreKey = if (restoreRow == null || restoreRow == shelf.title) restoreKey else null,
                                 firstFocus = firstCardOf(index),
                                 posters = if (shelf.landscape && LocalContext.current.graph.prefs.progressRowsLandscape) false else null,

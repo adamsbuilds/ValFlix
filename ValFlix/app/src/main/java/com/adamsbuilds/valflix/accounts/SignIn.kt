@@ -95,7 +95,20 @@ class SignIn(
         renew(code).also { if (force) lastForced = it }
     }
 
+    /** When renewals were sent this run: PunchPlay allows 20 an hour on one sign-in, so many in a row get logged. */
+    private val sentAt = java.util.ArrayDeque<Long>()
+
+    private fun countRenewal() {
+        val now = System.currentTimeMillis()
+        synchronized(sentAt) {
+            sentAt.addLast(now)
+            while (sentAt.isNotEmpty() && now - sentAt.first() > 3_600_000L) sentAt.removeFirst()
+            if (sentAt.size >= 8) AppLog.w(tag, "${sentAt.size} sign-in renewals in the last hour (some services refuse more than 20)")
+        }
+    }
+
     private suspend fun renew(code: String): Renewal {
+        countRenewal()
         var last = ""
         for (attempt in 0..quickRetries) {
             if (attempt > 0) delay(5_000L * attempt)

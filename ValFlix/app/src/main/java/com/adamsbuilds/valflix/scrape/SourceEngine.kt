@@ -257,7 +257,10 @@ class SourceEngine(
         // Already in your debrid cloud: a link straight to that file.
         source.cloud?.let { ref ->
             val d = debrids.firstOrNull { it.id == ref.service } ?: return null
-            return cloud.link(d, ref)?.let { it to d.name }
+            val started = System.currentTimeMillis()
+            val link = cloud.link(d, ref)
+            if (link == null) AppLog.w("resolve", "why: ${d.name} cloud: " + (com.adamsbuilds.valflix.core.RateGuard.problemSince(d.name, started) ?: "no link for that file"))
+            return link?.let { it to d.name }
         }
         when (source.kind) {
             SourceKind.EASYNEWS -> return source.link?.let { scrapers.easynews.resolve(it) }?.let { it to "Easynews" }
@@ -272,9 +275,20 @@ class SourceEngine(
         val cached = linked.filter { it.id in source.cachedOn }
         val all = if (prefs.hideUncached && !allowUncached) cached else cached + linked.filter { it.id !in source.cachedOn }
         val ordered = if (avoid == null) all else all.filter { it.name != avoid } + all.filter { it.name == avoid }
+        if (ordered.isEmpty()) {
+            AppLog.w("resolve", "why: no linked debrid has it cached" + if (source.pinned != null) " (pinned to ${source.pinned})" else "")
+            return null
+        }
         for (d in ordered) {
-            val url = runCatching { d.resolve(source, q) }.getOrNull()
+            val started = System.currentTimeMillis()
+            val tried = runCatching { d.resolve(source, q) }
+            val url = tried.getOrNull()
             if (!url.isNullOrBlank()) return url to d.name
+            // Why this debrid gave no link: what it refused with, or that it answered without a playable file.
+            val why = tried.exceptionOrNull()?.let { "error ${it.javaClass.simpleName} ${it.message.orEmpty().take(120)}" }
+                ?: com.adamsbuilds.valflix.core.RateGuard.problemSince(d.name, started)
+                ?: "answered, but gave no playable link (no matching video file, or not ready)"
+            AppLog.w("resolve", "why: ${d.name}: $why")
         }
         return null
     }

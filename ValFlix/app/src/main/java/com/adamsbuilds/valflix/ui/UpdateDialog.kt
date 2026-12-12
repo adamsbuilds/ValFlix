@@ -241,15 +241,20 @@ fun ChangelogDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
     val l = LocalLayout.current
     val ok = remember { FocusRequester() }
-    var releases by remember { mutableStateOf(com.adamsbuilds.valflix.update.Changelog.bundled(context)) }
+    // The published list, waited for (the copy in the app is only for when it can't be reached), so an
+    // older copy never shows first.
+    var releases by remember { mutableStateOf<List<com.adamsbuilds.valflix.update.Changelog.Release>?>(null) }
     LaunchedEffect(Unit) { releases = com.adamsbuilds.valflix.update.Changelog.load(context) }
     val installed = com.adamsbuilds.valflix.update.Changelog.installed
     VfDialog(onDismiss) {
         Text("Changelog", color = VF.Text, fontSize = l.pageTitle * 0.9f, fontWeight = FontWeight.Bold)
         Text("What changed in each release  ·  you have ${com.adamsbuilds.valflix.update.Updater.versionLabel}", color = VF.TextDim, fontSize = l.meta)
         Spacer(Modifier.height(14.dp))
+        val shown = releases
+        if (shown == null) Loading(label = "Loading the changelog…")
+        else {
         val text = androidx.compose.ui.text.buildAnnotatedString {
-            releases.forEachIndexed { i, r ->
+            shown.forEachIndexed { i, r ->
                 if (i > 0) append("\n\n")
                 withStyle(androidx.compose.ui.text.SpanStyle(color = VF.Text, fontWeight = FontWeight.Bold)) {
                     append("ValFlix ${r.version}")
@@ -262,6 +267,7 @@ fun ChangelogDialog(onDismiss: () -> Unit) {
         }
         // Sized so the title, the notes and Close all fit on screen together.
         ScrollingNotes(text, if (l.isTv) l.screenH * 0.46f else l.screenH * 0.5f)
+        }
         Spacer(Modifier.height(14.dp))
         PillButton("Close", onClick = onDismiss, focusRequester = ok, primary = true)
         RequestFocusOnce(ok)

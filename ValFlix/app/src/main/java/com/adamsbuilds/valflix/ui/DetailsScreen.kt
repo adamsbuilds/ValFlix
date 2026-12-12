@@ -489,7 +489,11 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                             }
                             .focusGroup(),
                     ) {
-                        items(episodes.distinctBy { it.number }, key = { "${it.season}x${it.number}" }) { ep ->
+                        // Hide unaired episodes (Settings): episodes still to come are left out of the list.
+                        val listed = episodes.distinctBy { it.number }.let { all ->
+                            if (graph.prefs.hideUnairedEpisodes) all.filter { upcomingFor(it, airTimes, d.lastAired) == null } else all
+                        }
+                        items(listed, key = { "${it.season}x${it.number}" }) { ep ->
                             val k = "${ep.season}x${ep.number}"
                             val fr = episodeFocus.getOrPut(k) { FocusRequester() }
                             androidx.compose.runtime.DisposableEffect(k) {
@@ -640,12 +644,14 @@ private fun EpisodeCard(
         Text(
             androidx.compose.ui.text.buildAnnotatedString {
                 append("EPISODE ${ep.number}")
+                if (ep.runtime > 0) append("  ·  ${ep.runtime}m")
+                // The air date, right of the runtime: when it aired, or (in ValFlix blue) when it airs.
                 if (upcoming != null) {
                     append("  ·  ")
                     pushStyle(androidx.compose.ui.text.SpanStyle(color = VF.Accent))
-                    append("UPCOMING")
+                    append(upcoming.label())
                     pop()
-                } else if (ep.runtime > 0) append("  ·  ${ep.runtime}m")
+                } else airedLabel(ep.airDate)?.let { append("  ·  $it") }
             },
             color = VF.TextFaint, fontSize = l.small, fontWeight = FontWeight.Bold, maxLines = 1,
         )
@@ -654,6 +660,10 @@ private fun EpisodeCard(
         AutoScrollText(ep.overview, color = VF.TextFaint, fontSize = l.small, lineHeight = l.small * 1.3f, maxLines = 3, active = focused)
     }
 }
+
+/** "2024-12-12" -> "DEC 12, 2024" (null without a date). */
+private fun airedLabel(date: String): String? =
+    runCatching { java.time.LocalDate.parse(date).format(java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy", java.util.Locale.US)).uppercase() }.getOrNull()
 
 fun formatTime(ms: Long): String {
     val totalMin = ms / 60_000
