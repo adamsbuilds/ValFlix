@@ -1,0 +1,216 @@
+package com.adamsbuilds.valflix.accounts
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.adamsbuilds.valflix.core.AppLog
+import com.adamsbuilds.valflix.core.Prefs
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+/** What a card should show: a check mark when watched, otherwise a progress bar (0..1) if started. */
+data class WatchMark(val watched: Boolean, val progress: Float?) {
+    companion object { val NONE = WatchMark(false, null) }
+}
+
+/**
+ * Watched / in-progress state from two places: ValFlix's own resume points and the watch provider's
+ * history and paused playback (Trakt, Simkl, MDBList or PunchPlay; nothing extra when the provider is
+ * ValFlix itself). Backed by Compose state so cards update by themselves.
+ */
+class WatchState(private val prefs: Prefs, private val providers: WatchProviders, private val tmdb: com.adamsbuilds.valflix.tmdb.Tmdb) {
+    private var watchedMovies by mutableStateOf<Set<Int>>(emptySet())
+    /** Every show with watched episodes on the provider (show id -> "season:episode"), for show check marks. */
+    private var watchedShows by mutableStateOf<Map<Int, Set<String>>>(emptyMap())
+    /** How many regular episodes each show has had air so far (from TMDb), looked up as cards appear. */
+    private val aired = mutableStateMapOf<Int, Int>()
+    private val airedAsked = java.util.Collections.synchronizedSet(HashSet<Int>())
+    private var playback by mutableStateOf<Map<String, Float>>(emptyMap())
+    private val showEpisodes = mutableStateMapOf<Int, Set<String>>()
+    private var lastRefresh = 0L
+    /** The provider's activity stamp as of the last complete refresh (see [WatchTracker.activityStamp]). */
+    private var lastStamp: String? = null
+    /** Which provider the data above came from; switching providers starts afresh. */
+    private var from = ""
+
+    private fun provider(): WatchTracker {
+        val p = providers.current
+        if (p.id != from) {
+            from = p.id
+            watchedMovies = emptySet(); playback = emptyMap(); showEpisodes.clear(); watchedShows = emptyMap(); lastRefresh = 0L
+            lastStamp = null
+        }
+        return p
+    }
+
+    private val refreshLock = Mutex()
+
+    /**
+     * Pulls the provider's watched movies, paused playback and (where it can list them) every show
+     * with watched episodes, at most every few minutes unless forced. It runs to the end even if the
+     * screen that asked goes away (switching tabs used to cut the slow watched-shows list off), and it
+     * only counts as done once every part is in: if one fails, the next screen tries again straight away.
+     */
+    suspend fun refresh(force: Boolean = false) {
+        val p = provider()
+        if (p is LocalTracker) return
+        withContext(NonCancellable) {
+            refreshLock.withLock {
+                if (!force && System.currentTimeMillis() - lastRefresh < 5 * 60_000L) return@withLock
+                val started = System.currentTimeMillis()
+                // Nothing watched or paused since the last full load: keep what's here (one small request).
+                val stamp = attempt { p.activityStamp() }
+                if (!force && stamp != null && stamp == lastStamp && lastRefresh > 0L && from == p.id) {
+                    lastRefresh = System.currentTimeMillis()
+                    AppLog.i("watch", "${p.name}: nothing new since the last check, watched lists kept (${System.currentTimeMillis() - started} ms)")
+                    return@withLock
+                }
+                val movies = attempt { p.watchedMovieIds() }
+                val progress = attempt { p.playbackProgress() }
+                val shows = if (p.listsWatchedShows) attempt { p.watchedShows() } else null
+                if (from != p.id) return@withLock
+                movies?.let { watchedMovies = it }
+                progress?.let { playback = it }
+                shows?.let { watchedShows = it }
+                val complete = movies != null && progress != null && (shows != null || !p.listsWatchedShows)
+                if (complete) { lastRefresh = System.currentTimeMillis(); lastStamp = stamp }
+                val showsNote = when {
+                    !p.listsWatchedShows -> "can't list watched shows"
+                    shows == null -> "couldn't get watched shows"
+                    else -> "${shows.size} shows with watched episodes"
+                }
+                AppLog.i("watch", "${p.name}: ${movies?.size ?: "couldn't get"} watched movies, " +
+                    "${progress?.size ?: "couldn't get"} resume points, $showsNote " +
+                    "(${System.currentTimeMillis() - started} ms${if (complete) "" else ", will try again on the next screen"})")
+            }
+        }
+    }
+
+    /** One provider call; a failure is null (and logged), never a crash. */
+    private suspend fun <T> attempt(call: suspend () -> T?): T? = try {
+        call()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        AppLog.w("watch", "provider call failed: ${e.message}")
+        null
+    }
+
+    /** Loads which episodes of a show are watched on the provider. */
+    suspend fun loadShow(tmdbId: Int, imdbId: String?, force: Boolean = false) {
+        val p = provider()
+        if (p is LocalTracker) return
+        if (!force && showEpisodes.containsKey(tmdbId)) return
+        p.showWatchedEpisodes(tmdbId, imdbId)?.let {
+            if (from == p.id) {
+                showEpisodes[tmdbId] = it
+                // Fresher than the all-shows list: keeps the show's check mark right straight away.
+                watchedShows = watchedShows + (tmdbId to it.filter { e -> !e.startsWith("0:") }.toSet())
+            }
+        }
+    }
+
+    /**
+     * A show's check mark: every episode aired so far (specials aside) is watched. A new episode
+     * airing takes it away again. Shows started but not finished get nothing for now.
+     */
+    fun show(tmdbId: Int): WatchMark {
+        val watched = watchedShows[tmdbId] ?: return WatchMark.NONE
+        val total = aired[tmdbId] ?: return WatchMark.NONE
+        return if (total > 0 && watched.size >= total) WatchMark(true, null) else WatchMark.NONE
+    }
+
+    /**
+     * Whether the provider lists watched episodes of the show. Read from Compose, so a card asks again
+     * for the aired count once the watched-shows list arrives (it's usually still loading when Home's
+     * cards first appear).
+     */
+    fun hasWatchedEpisodes(tmdbId: Int): Boolean = tmdbId in watchedShows
+
+    /** Aired episodes not watched yet, for a show that's started and not finished; null otherwise or until known. */
+    fun episodesLeft(tmdbId: Int): Int? {
+        val watched = watchedShows[tmdbId]?.count { !it.startsWith("0:") } ?: return null
+        val total = aired[tmdbId] ?: return null
+        if (watched == 0) return null
+        return (total - watched).takeIf { it > 0 }
+    }
+
+    /**
+     * Looks up how many episodes a show has had air (once per show), if it has watched episodes. Uses
+     * TMDb's plain show record (no cast, pictures or trailers), kept for 12 hours.
+     */
+    suspend fun ensureAired(tmdbId: Int) {
+        if (tmdbId !in watchedShows || aired.containsKey(tmdbId) || !airedAsked.add(tmdbId)) return
+        val total = try {
+            tmdb.airedEpisodes(tmdbId)
+        } catch (e: CancellationException) {
+            airedAsked.remove(tmdbId); throw e
+        } catch (e: Exception) { null }
+        if (total == null) { airedAsked.remove(tmdbId); return }
+        aired[tmdbId] = total
+        val watched = watchedShows[tmdbId]?.size ?: 0
+        if (total > 0 && watched >= total) AppLog.i("watch", "show $tmdbId fully watched ($watched of $total aired episodes): check mark")
+    }
+
+    /** Drop cached provider data after something was played, so it's re-read next time. */
+    fun invalidate(showTmdbId: Int?) {
+        lastRefresh = 0L
+        lastStamp = null
+        if (showTmdbId != null) showEpisodes.remove(showTmdbId)
+    }
+
+    fun watchedEpisodes(showTmdbId: Int): Set<String> = showEpisodes[showTmdbId].orEmpty()
+
+    /** In-progress episodes of a show on the provider: (season, episode) -> percent. */
+    fun showProgress(showTmdbId: Int): Map<Pair<Int, Int>, Float> =
+        playback.mapNotNull { (k, v) ->
+            val p = k.split(":")
+            if (p.size == 4 && p[0] == "e" && p[1] == showTmdbId.toString()) (p[2].toInt() to p[3].toInt()) to v else null
+        }.toMap()
+
+    /** ValFlix's own saved position, only while ValFlix is the watch provider. */
+    private fun local(key: String): WatchMark? {
+        if (!providers.showsLocalProgress) return null
+        val (pos, dur) = prefs.getProgress(key) ?: return null
+        if (dur <= 0) return null
+        val f = pos.toFloat() / dur
+        return when {
+            f >= 0.92f -> WatchMark(true, null)
+            f >= 0.02f -> WatchMark(false, f)
+            else -> null
+        }
+    }
+
+    // A paused spot on the provider always comes through, even on something watched before (a
+    // rewatch): it stays watched, and carries where you stopped so it can be resumed.
+    fun movie(tmdbId: Int): WatchMark {
+        local(prefs.progressKey(tmdbId, null, null))?.let { if (it.watched || tmdbId !in watchedMovies) return it }
+        val watched = tmdbId in watchedMovies
+        playback["m:$tmdbId"]?.let { return WatchMark(watched, it / 100f) }
+        if (watched) return WatchMark(true, null)
+        return WatchMark.NONE
+    }
+
+    fun episode(showTmdbId: Int, season: Int, episode: Int): WatchMark {
+        val loc = local(prefs.progressKey(showTmdbId, season, episode))
+        if (loc?.watched == true) return loc
+        val watched = "$season:$episode" in showEpisodes[showTmdbId].orEmpty()
+        playback["e:$showTmdbId:$season:$episode"]?.let { return WatchMark(watched, it / 100f) }
+        if (watched) return WatchMark(true, null)
+        return loc ?: WatchMark.NONE
+    }
+}
+
+/**
+ * Regular episodes aired so far: every season before the last-aired episode's season in full, plus
+ * that season up to the episode. Without a last-aired episode (TMDb doesn't say), every listed one.
+ */
+fun airedCount(seasons: List<Pair<Int, Int>>, lastSeason: Int?, lastEpisode: Int?): Int {
+    val regular = seasons.filter { it.first > 0 }
+    if (lastSeason == null || lastEpisode == null || lastSeason <= 0) return regular.sumOf { it.second }
+    return regular.filter { it.first < lastSeason }.sumOf { it.second } + lastEpisode
+}

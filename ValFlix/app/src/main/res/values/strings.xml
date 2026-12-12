@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ValFlix</string>
+    <color name="vf_black">#FF0B0B0F</color>
+    <color name="vf_white">#FFFFFFFF</color>
+    <color name="vf_icon_bg">#FF14141C</color>
+    <string name="search_hint">Movies and TV shows</string>
+</resources>

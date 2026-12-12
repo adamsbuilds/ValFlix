@@ -1,0 +1,102 @@
+name: ValFlix mpv engine (LGPL)
+
+# Builds libmpv (and its FFmpeg) for ARM TVs and phones WITHOUT the GPL-only parts, so ValFlix can
+# ship it while its own code stays private (LGPL). Uses the MIT-licensed libmpv-android build
+# scripts with two switches changed: FFmpeg without --enable-gpl, mpv with -Dgpl=false.
+# The AAR is published to the valflix-mpv release; ValFlix ships it from ValFlix/app/libs.
+# Re-run only when updating mpv.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/valflix-mpv.yml'
+
+permissions:
+  contents: write
+
+env:
+  LIBMPV_ANDROID_TAG: 'v1.1.0'
+
+jobs:
+  mpv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq autoconf pkg-config libtool ninja-build nasm unzip gperf python3-jinja2 wget
+          pip3 install --user meson jsonschema
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Sources (LGPL switches, ARM only)
+        run: |
+          git clone -q --depth 1 -b "$LIBMPV_ANDROID_TAG" https://github.com/jarnedemeulemeester/libmpv-android lm
+          cd lm/buildscripts
+          sed -i 's/^archs=.*/archs=(armv7l arm64)/' build.sh
+          # FFmpeg: LGPL (v3, for mbedtls). postproc is GPL-only, so it isn't built.
+          sed -i 's/--enable-{gpl,version3}/--enable-version3/' scripts/ffmpeg.sh
+          sed -i '/libpostproc.so/d' scripts/ffmpeg.sh
+          # mpv: LGPL build.
+          sed -i 's/-Dlibmpv=true/-Dlibmpv=true -Dgpl=false/' scripts/mpv.sh
+          grep -n 'enable-version3\|enable-gpl' scripts/ffmpeg.sh
+          grep -n 'gpl' scripts/mpv.sh
+          # Only the ABIs built above.
+          sed -i 's/minSdk = 26/minSdk = 26\n        ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }/' ../libmpv/build.gradle.kts
+          grep -n 'abiFilters' ../libmpv/build.gradle.kts
+
+      - name: Download SDK and sources
+        env:
+          IN_CI: '1'
+        run: cd lm/buildscripts && ./download.sh
+
+      - name: Patch
+        run: cd lm/buildscripts && ./patch.sh
+
+      - name: Build (armeabi-v7a)
+        env:
+          IN_CI: '1'
+        run: cd lm/buildscripts && ./build.sh --arch armv7l mpv
+
+      - name: Build (arm64-v8a)
+        env:
+          IN_CI: '1'
+        run: cd lm/buildscripts && ./build.sh --arch arm64 mpv
+
+      - name: Check the licence of what was built
+        run: |
+          cd lm/buildscripts
+          for so in prefix/*/lib/libavcodec.so prefix/*/lib/libmpv.so; do
+            echo "== $so"; strings "$so" | grep -iE '^(L?GPL|GNU (Lesser )?General Public License)|license' | sort -u | head -5
+          done | tee "$GITHUB_WORKSPACE/licence.txt"
+          # Fail if FFmpeg was configured as GPL.
+          if strings prefix/*/lib/libavcodec.so | grep -q 'enable-gpl'; then echo "FFmpeg is GPL!"; exit 1; fi
+
+      - name: Build the AAR
+        env:
+          IN_CI: '1'
+        run: |
+          cd lm/buildscripts && ./build.sh -n
+          AAR=$(find .. -path '*outputs/aar/*release*.aar' | head -1)
+          echo "AAR: $AAR"; unzip -l "$AAR" | grep -E '\.so|classes'
+          cp "$AAR" "$GITHUB_WORKSPACE/libmpv-lgpl-release.aar"
+          ( cd .. && git rev-parse HEAD ) > "$GITHUB_WORKSPACE/source.txt"
+          grep '^v_' include/depinfo.sh >> "$GITHUB_WORKSPACE/source.txt"
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: valflix-mpv
+          name: ValFlix mpv engine (LGPL)
+          prerelease: true
+          files: |
+            libmpv-lgpl-release.aar
+            licence.txt
+            source.txt
+          body: libmpv + FFmpeg built without GPL parts (LGPL), ARM only, by the valflix-mpv workflow from libmpv-android ${{ env.LIBMPV_ANDROID_TAG }}.

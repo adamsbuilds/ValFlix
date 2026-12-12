@@ -1,0 +1,459 @@
+package com.adamsbuilds.valflix.accounts
+
+import com.adamsbuilds.valflix.core.AppLog
+import com.adamsbuilds.valflix.core.Http
+import com.adamsbuilds.valflix.core.HttpResult
+import com.adamsbuilds.valflix.core.Prefs
+import com.adamsbuilds.valflix.core.objects
+import com.adamsbuilds.valflix.core.str
+import com.adamsbuilds.valflix.core.urlEncode
+import com.adamsbuilds.valflix.tmdb.MediaType
+import com.adamsbuilds.valflix.tmdb.Tmdb
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * PunchPlay.tv, signed in with a device code: history, resume points, Continue Watching, the
+ * watchlist ("Planning") and lists, all by TMDb id. Refresh tokens rotate on every use and an old one
+ * ends the whole connection, so renewals go through [SignIn]. Some response shapes aren't spelled out
+ * in PunchPlay's docs, so they're read leniently and anything unexpected is written to the log.
+ */
+class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, DeviceLinkable, WatchTracker, ListService {
+    override val id = "punchplay"
+    override val name = "PunchPlay"
+    private val base = "https://punchplay.tv/api/platform/v1/"
+    private val clientId get() = prefs.punchplayClientId
+    private val reads = Pacer(200)
+    private val writes = Pacer(600)
+
+    override val linked: Boolean get() = prefs.str("punchplay.token").isNotBlank()
+    override fun unlink() {
+        prefs.remove("punchplay.token", "punchplay.refresh", "punchplay.expires")
+        signIn.forget()
+        history.drop(); inProgress.drop(); planning.drop(); collection.drop()
+    }
+
+    override val needsRelink: Boolean get() = linked && signIn.rejected
+
+    /** A random id made once per install (kept when unlinking), sent when linking and with each play. */
+    private val deviceId: String
+        get() = prefs.str("punchplay.device_id").ifBlank { java.util.UUID.randomUUID().toString().also { prefs.setNow(mapOf("punchplay.device_id" to it)) } }
+
+    /**
+     * Access tokens last an hour; refresh tokens rotate on every use. Like Red Light, a renewal that got
+     * no answer isn't resent straight away (it waits a minute), so a code is never in flight twice.
+     */
+    private val signIn = SignIn(
+        prefs, "punchplay", "PunchPlay", "punchplay.token", "punchplay.refresh", "punchplay.expires",
+        earlySec = 120,
+        send = { code -> Http.postJsonOnce(base + "auth/refresh", JSONObject().put("client_id", clientId).put("refresh_token", code).toString()) },
+        values = { o ->
+            buildMap {
+                put("punchplay.token", o.optString("access_token"))
+                o.str("refresh_token")?.let { put("punchplay.refresh", it) }
+                put("punchplay.expires", System.currentTimeMillis() / 1000 + o.optLong("expires_in", 3600))
+            }
+        },
+        onGone = { unlink() },
+    )
+
+    private fun headers(): Map<String, String> = mapOf(
+        "Content-Type" to "application/json",
+        "Authorization" to "Bearer ${prefs.str("punchplay.token")}",
+        "User-Agent" to "ValFlix/${com.adamsbuilds.valflix.BuildConfig.VERSION_NAME}",
+    )
+
+    private fun log(what: String, r: HttpResult) {
+        // Requests skipped because the sign-in is gone aren't logged one by one ([SignIn] says it once).
+        if (!r.ok && !r.body.contains("signin_expired")) AppLog.w("punchplay", "$what -> HTTP ${r.code} ${r.body.take(200)}")
+    }
+
+    private suspend fun get(path: String): HttpResult =
+        signIn.call { reads.call { Http.get(base + path, headers(), timeoutSec = 30) } }.also { log("GET ${path.substringBefore('?')}", it) }
+
+    private suspend fun send(method: String, path: String, body: JSONObject?): HttpResult =
+        signIn.call {
+            writes.call {
+                if (method == "DELETE" && body == null) Http.delete(base + path, headers())
+                else Http.postJson(base + path, (body ?: JSONObject()).toString(), headers(), method = method)
+            }
+        }.also { log("$method $path", it) }
+
+    // ---- Sign-in ----
+
+    override val codeLinking: Boolean get() = clientId.isNotBlank()
+
+    private val scopes = "profile:read playback:read playback:write history:read history:write lists:read lists:write ratings:read ratings:write collection:read collection:write"
+
+    override suspend fun startDeviceLink(): DeviceCode? {
+        if (clientId.isBlank()) return null
+        val res = Http.postJson(base + "auth/device/code", JSONObject().put("client_id", clientId).put("scope", scopes).toString())
+        val o = res.obj()
+        val deviceCode = o?.str("device_code")
+        if (o == null || deviceCode == null) { log("device code", res); return null }
+        val userCode = o.optString("user_code")
+        var reason: String? = null
+        return DeviceCode(
+            userCode = userCode,
+            verifyUrl = o.str("verification_uri") ?: "https://punchplay.tv/activate",
+            intervalSec = o.optInt("interval", 5).coerceAtLeast(3),
+            expiresInSec = o.optInt("expires_in", 600),
+            qrUrl = completeUrl(o, userCode, "https://punchplay.tv/activate", CodeStyle.QUERY),
+            failureReason = { reason },
+        ) {
+            // This install's own device id and name, so PunchPlay keeps its session apart from other devices'
+            // (Red Light sends them too). Sent once per poll: a resent code exchange could spend it twice.
+            val body = JSONObject().put("client_id", clientId).put("device_code", deviceCode)
+                .put("device_id", deviceId).put("device_name", "ValFlix on ${android.os.Build.MODEL}")
+            val r = Http.postJsonOnce(base + "auth/device/token", body.toString())
+            val err = r.obj()?.str("error").orEmpty()
+            when {
+                r.ok && r.obj()?.str("access_token") != null -> { signIn.save(r.obj()!!); PollResult.DONE }
+                err.contains("expired") -> { reason = "The code expired before it was approved. Close this and try again."; PollResult.FAILED }
+                err.contains("denied") -> { reason = "The sign-in was turned down on PunchPlay."; PollResult.FAILED }
+                r.code == 401 && err.contains("client") -> { reason = "PunchPlay rejected ValFlix's app ($err)."; PollResult.FAILED }
+                else -> PollResult.PENDING
+            }
+        }
+    }
+
+    override suspend fun status(): String? {
+        val o = get("me/profile").obj() ?: get("me").obj() ?: return null
+        return o.str("displayName") ?: o.str("username") ?: o.optJSONObject("user")?.str("username") ?: "Linked"
+    }
+
+    // ---- Reading PunchPlay's answers leniently ----
+
+    /** The items of a list answer, whether it's a bare array or wrapped in items/data/lists/results. */
+    private fun itemsOf(r: HttpResult): List<JSONObject>? = r.arr()?.objects() ?: r.obj()?.let { o ->
+        (o.optJSONArray("items") ?: o.optJSONArray("data") ?: o.optJSONArray("lists") ?: o.optJSONArray("results"))?.objects()
+    }
+
+    private fun JSONObject.int(vararg keys: String): Int? = keys.firstNotNullOfOrNull { k ->
+        if (has(k) && !isNull(k)) opt(k)?.toString()?.toDoubleOrNull()?.toInt() else null
+    }
+
+    private fun kindOf(o: JSONObject): MediaType {
+        val k = (o.str("type") ?: o.str("kind") ?: o.str("mediaType") ?: o.str("media_type")).orEmpty().lowercase()
+        return if (k == "movie") MediaType.MOVIE else MediaType.TV
+    }
+
+    private fun isEpisode(o: JSONObject) = (o.str("type") ?: o.str("kind") ?: o.str("mediaType") ?: o.str("media_type")).orEmpty().lowercase() == "episode"
+
+    /** The movie's TMDb id, or the show's for an episode. */
+    private fun titleId(o: JSONObject): Int? =
+        if (isEpisode(o) || o.int("showTmdbId") != null) o.int("showTmdbId", "show_tmdb_id") ?: o.int("tmdbId", "tmdb_id")
+        else o.int("tmdbId", "tmdb_id", "sourceId")
+
+    /** TMDb's season/episode numbers (PunchPlay renumbers some anime; sourceSeason/sourceEpisode are TMDb's). */
+    private fun sxe(o: JSONObject): Pair<Int, Int>? {
+        val s = o.int("sourceSeason", "season", "seasonNumber") ?: return null
+        val e = o.int("sourceEpisode", "episode", "episodeNumber") ?: return null
+        return s to e
+    }
+
+    private fun at(o: JSONObject) = timeOf(o, "watchedAt", "updatedAt", "pausedAt", "lastWatchedAt", "createdAt")
+
+    // ---- The library, kept briefly ----
+
+    private class History(val movies: Map<Int, Long>, val episodes: Map<Int, Map<String, Long>>, val entries: List<JSONObject>)
+
+    private val history = Cached<History>(5 * 60_000L)
+    private val inProgress = Cached<List<JSONObject>>(3 * 60_000L)
+    private val planning = Cached<List<RowEntry>>(5 * 60_000L)
+
+    private suspend fun hist(): History? = if (!linked) null else history.get {
+        val movies = HashMap<Int, Long>()
+        val episodes = HashMap<Int, HashMap<String, Long>>()
+        val entries = mutableListOf<JSONObject>()
+        var cursor: String? = null
+        var pages = 0
+        var ok = false
+        do {
+            val r = get("me/history?limit=100" + (cursor?.let { "&cursor=${it.urlEncode()}" } ?: ""))
+            val o = r.obj() ?: break
+            ok = true
+            o.optJSONArray("items")?.objects()?.forEach { e ->
+                entries += e
+                val id = titleId(e) ?: return@forEach
+                if (isEpisode(e)) sxe(e)?.let { (s, n) -> episodes.getOrPut(id) { HashMap() }["$s:$n"] = at(e) }
+                else movies[id] = maxOf(movies[id] ?: 0L, at(e))
+            }
+            cursor = o.str("nextCursor")
+        } while (cursor != null && ++pages < 40)
+        if (ok) History(movies, episodes, entries) else null
+    }
+
+    private suspend fun progressItems(): List<JSONObject> = if (!linked) emptyList() else inProgress.get {
+        itemsOf(get("playback/in-progress"))
+    }.orEmpty()
+
+    private fun changed() { history.drop(); inProgress.drop() }
+
+    override suspend fun watchedMovieIds(): Set<Int>? = hist()?.movies?.keys
+
+    override suspend fun showWatchedEpisodes(tmdbId: Int, imdbId: String?): Set<String>? =
+        hist()?.episodes?.get(tmdbId)?.keys ?: if (linked) emptySet() else null
+
+    /** Percent watched of an in-progress item. */
+    private fun pctOf(o: JSONObject): Float? {
+        o.optDouble("progress", Double.NaN).takeIf { !it.isNaN() }?.let { return (if (it <= 1.0) it * 100 else it).toFloat() }
+        val pos = o.int("progressSeconds", "positionSeconds") ?: return null
+        val dur = o.int("durationSeconds") ?: return null
+        return if (dur > 0) pos * 100f / dur else null
+    }
+
+    override suspend fun playbackProgress(): Map<String, Float>? {
+        if (!linked) return null
+        val out = HashMap<String, Float>()
+        progressItems().forEach { o ->
+            val id = titleId(o) ?: return@forEach
+            val pct = pctOf(o) ?: return@forEach
+            if (kindOf(o) == MediaType.MOVIE && !isEpisode(o)) out["m:$id"] = pct
+            else sxe(o)?.let { (s, e) -> out["e:$id:$s:$e"] = pct }
+        }
+        return out
+    }
+
+    // ---- Rows ----
+
+    override val rowKinds = setOf(
+        RowKind.CONTINUE, RowKind.SHOWS_NEXT, RowKind.MOVIES_IN_PROGRESS, RowKind.MOVIES_RECENT,
+        RowKind.SHOWS_RECENT, RowKind.WATCHLIST_MOVIES, RowKind.WATCHLIST_SHOWS,
+        RowKind.COLLECTION_MOVIES, RowKind.COLLECTION_SHOWS,
+    )
+
+    private suspend fun pausedEntries(): List<RowEntry> = progressItems().mapNotNull { o ->
+        val id = titleId(o) ?: return@mapNotNull null
+        val pct = pctOf(o) ?: return@mapNotNull null
+        if (pct < 2f || pct > 92f) return@mapNotNull null
+        if (!isEpisode(o) && kindOf(o) == MediaType.MOVIE) RowEntry(MediaType.MOVIE, id, progress = pct, at = at(o))
+        else sxe(o)?.let { (s, e) -> RowEntry(MediaType.TV, id, s, e, pct, at(o)) }
+    }
+
+    /** PunchPlay's own Continue Watching: the next episode of each show you're watching. */
+    private suspend fun nextEpisodes(): List<RowEntry> = itemsOf(get("me/continue-watching")).orEmpty().mapNotNull { o ->
+        val show = o.int("showTmdbId", "tmdbId", "tmdb_id") ?: o.optJSONObject("show")?.int("tmdbId", "tmdb_id") ?: return@mapNotNull null
+        val s = o.int("nextSeason") ?: return@mapNotNull null
+        val e = o.int("nextEpisode") ?: return@mapNotNull null
+        RowEntry(MediaType.TV, show, s, e, null, at(o))
+    }
+
+    private suspend fun planningEntries(): List<RowEntry> = if (!linked) emptyList() else planning.get {
+        val out = mutableListOf<RowEntry>()
+        var page = 1
+        while (page <= 10) {
+            val o = get("me/watch-status?status=PLANNING&pageSize=100&page=$page").obj() ?: return@get if (page == 1) null else out
+            o.optJSONArray("items")?.objects()?.forEach { e ->
+                val tid = e.int("tmdbId") ?: return@forEach
+                out += RowEntry(kindOf(e), tid, at = timeOf(e, "updatedAt"))
+            }
+            if (!o.optBoolean("hasMore")) break
+            page++
+        }
+        out
+    }.orEmpty()
+
+    override suspend fun row(kind: RowKind): List<RowEntry>? {
+        if (!linked) return null
+        return when (kind) {
+            RowKind.CONTINUE -> pausedEntries() + nextEpisodes()
+            RowKind.SHOWS_NEXT -> pausedEntries().filter { it.type == MediaType.TV } + nextEpisodes()
+            RowKind.MOVIES_IN_PROGRESS -> pausedEntries().filter { it.type == MediaType.MOVIE }
+            RowKind.MOVIES_RECENT -> hist()?.movies?.map { (id, t) -> RowEntry(MediaType.MOVIE, id, at = t) }?.sortedByDescending { it.at }
+            RowKind.SHOWS_RECENT -> hist()?.episodes?.mapNotNull { (show, eps) ->
+                val (last, t) = eps.maxByOrNull { it.value } ?: return@mapNotNull null
+                val (s, e) = last.split(":").map { it.toInt() }
+                RowEntry(MediaType.TV, show, s, e, null, t)
+            }?.sortedByDescending { it.at }
+            RowKind.WATCHLIST_MOVIES -> planningEntries().filter { it.type == MediaType.MOVIE }
+            RowKind.WATCHLIST_SHOWS -> planningEntries().filter { it.type == MediaType.TV }
+            RowKind.COLLECTION_MOVIES -> collectionEntries().filter { it.type == MediaType.MOVIE }
+            RowKind.COLLECTION_SHOWS -> collectionEntries().filter { it.type == MediaType.TV }
+            else -> null
+        }
+    }
+
+    // ---- Watchlist ("Planning") ----
+
+    override val hasWatchlist = true
+    private fun typePath(type: MediaType) = if (type == MediaType.MOVIE) "movie" else "show"
+
+    override suspend fun inWatchlist(type: MediaType, tmdbId: Int): Boolean? =
+        if (!linked) null else planningEntries().any { it.type == type && it.tmdbId == tmdbId }
+
+    override suspend fun addToWatchlist(type: MediaType, tmdbId: Int): Boolean =
+        send("PATCH", "title/${typePath(type)}/$tmdbId/interact", JSONObject().put("showStatus", "PLANNING")).ok.also { planning.drop() }
+
+    override suspend fun removeFromWatchlist(type: MediaType, tmdbId: Int): Boolean =
+        send("PATCH", "title/${typePath(type)}/$tmdbId/interact", JSONObject().put("showStatus", JSONObject.NULL)).ok.also { planning.drop() }
+
+    // ---- Watched / unwatched / progress ----
+
+    private suspend fun titleInfo(type: MediaType, tmdbId: Int): Pair<String, Int?> {
+        val d = runCatching { tmdb.details(type, tmdbId) }.getOrNull()
+        return (d?.item?.title ?: "") to d?.item?.year?.toIntOrNull()
+    }
+
+    override suspend fun markWatched(type: MediaType, tmdbId: Int, season: Int?, episode: Int?): Boolean {
+        if (!linked) return false
+        val (title, year) = titleInfo(type, tmdbId)
+        val now = java.time.Instant.now().toString()
+        if (type == MediaType.MOVIE) {
+            val body = JSONObject().put("title", title).put("watchedAt", now).apply { year?.let { put("year", it) } }
+            return send("POST", "title/movie/$tmdbId/history", body).ok.also { changed() }
+        }
+        val eps = if (season != null && episode != null) {
+            runCatching { tmdb.season(tmdbId, season) }.getOrDefault(emptyList()).filter { it.number == episode }
+        } else AiredEpisodes.forMark(tmdb, tmdbId, season)
+        if (eps.isEmpty()) return false
+        val ok = eps.groupBy { it.season }.map { (s, list) ->
+            val body = JSONObject().put("title", title).put("watchedAt", now).apply { year?.let { put("year", it) } }
+                .put("episodes", JSONArray().apply {
+                    list.forEach { e -> put(JSONObject().put("episodeNumber", e.number).put("name", e.name).put("airDate", e.airDate).apply { if (e.runtime > 0) put("runtime", e.runtime) }) }
+                })
+            send("POST", "title/show/$tmdbId/season/$s/watch", body).ok
+        }.all { it }
+        changed()
+        return ok
+    }
+
+    override suspend fun markUnwatched(type: MediaType, tmdbId: Int, season: Int?, episode: Int?): Boolean {
+        if (!linked) return false
+        val ok = when {
+            type == MediaType.MOVIE -> send("DELETE", "title/movie/$tmdbId/history", null).ok
+            // One episode: remove its own history entries.
+            season != null && episode != null -> {
+                val entries = hist()?.entries.orEmpty().filter { titleId(it) == tmdbId && isEpisode(it) && sxe(it) == (season to episode) }
+                entries.mapNotNull { it.int("id") }.map { send("DELETE", "watch-history/$it", null).ok }.all { it }
+            }
+            season != null -> send("DELETE", "title/show/$tmdbId/season/$season/watch", null).ok
+            else -> {
+                val seasons = hist()?.episodes?.get(tmdbId)?.keys?.map { it.substringBefore(':').toInt() }?.distinct().orEmpty()
+                seasons.map { send("DELETE", "title/show/$tmdbId/season/$it/watch", null).ok }.all { it }
+            }
+        }
+        changed()
+        return ok
+    }
+
+    override suspend fun clearPlayback(type: MediaType, tmdbId: Int, season: Int?, episode: Int?) {
+        if (!linked) return
+        progressItems().filter { o ->
+            titleId(o) == tmdbId && (type == MediaType.MOVIE || season == null || sxe(o) == (season to episode))
+        }.mapNotNull { it.int("id") }.forEach { send("DELETE", "playback/in-progress/$it", null) }
+        changed()
+    }
+
+    /** When playback stops: PunchPlay keeps the resume point, or logs a watch once it's past the credits. */
+    override suspend fun scrobble(event: WatchEvent): Boolean {
+        if (!linked) return false
+        if (event.progressPct < 2) return true
+        val (title, year) = titleInfo(event.type, event.tmdbId)
+        val watched = event.progressPct >= 90
+        val session = "valflix-${event.type.path}-${event.tmdbId}-${event.season ?: 0}-${event.episode ?: 0}-${System.currentTimeMillis()}"
+        val body = JSONObject()
+            .put("event_id", java.util.UUID.randomUUID().toString())
+            .put("event_created_at", System.currentTimeMillis())
+            .put("media_type", if (event.type == MediaType.MOVIE) "movie" else "episode")
+            .put("title", title)
+            .put("tmdb_id", event.tmdbId)
+            .put("playback_session_id", session)
+            .put("progress", Math.round((event.progressPct / 100.0).coerceIn(0.0, 1.0) * 10000) / 10000.0)
+            .put("watched", watched)
+            .put("watched_threshold", 0.9)
+            .put("client_version", "ValFlix ${com.adamsbuilds.valflix.BuildConfig.VERSION_NAME}")
+            .put("device_id", deviceId)
+        // PunchPlay needs the length (and position) in seconds to keep a resume point.
+        if (event.durationMs > 0) {
+            body.put("duration_seconds", event.durationMs / 1000)
+            body.put("position_seconds", (if (watched) event.durationMs else event.positionMs) / 1000)
+        }
+        year?.let { body.put("year", it) }
+        if (event.type == MediaType.TV) body.put("season", event.season).put("episode", event.episode)
+        val ok = send("POST", "playback/stop", body).ok
+        changed()
+        return ok
+    }
+
+    // ---- Collection ----
+
+    private val collection = Cached<List<RowEntry>>(10 * 60_000L)
+
+    /** Titles in your PunchPlay collection (needs the collection permission: relink PunchPlay once if it's missing). */
+    private suspend fun collectionEntries(): List<RowEntry> = if (!linked) emptyList() else collection.get {
+        val out = mutableListOf<RowEntry>()
+        var cursor: String? = null
+        var pages = 0
+        do {
+            val r = get("me/collection?limit=100" + (cursor?.let { "&cursor=${it.urlEncode()}" } ?: ""))
+            val items = itemsOf(r) ?: return@get if (pages == 0) null else out
+            items.forEach { o ->
+                val tid = o.int("tmdbId", "sourceId", "tmdb_id") ?: o.optJSONObject("title")?.int("tmdbId", "sourceId") ?: return@forEach
+                out += RowEntry(kindOf(o), tid, at = timeOf(o, "collectedAt", "addedAt", "createdAt", "updatedAt"))
+            }
+            cursor = r.obj()?.str("nextCursor")
+        } while (cursor != null && ++pages < 30)
+        out.distinctBy { it.type to it.tmdbId }
+    }.orEmpty()
+
+    // ---- Lists ----
+
+    override val canLike = false
+    override val canCreate = true
+
+    override suspend fun myLists(): List<TraktList> {
+        if (!linked) return emptyList()
+        return itemsOf(get("me/lists?limit=100")).orEmpty().mapNotNull { o ->
+            val lid = o.str("id") ?: return@mapNotNull null
+            val readOnly = o.optBoolean("isDynamic") || o.optBoolean("dynamic") || o.str("externalSource") != null
+            TraktList(
+                o.optString("name").ifBlank { "Untitled list" }, "", "", lid,
+                o.int("itemCount", "itemsCount", "count", "items") ?: 0, 0,
+                if (readOnly) "Read-only list" else "", service = id,
+            )
+        }
+    }
+
+    /** Every item on a list, with PunchPlay's own item id (needed to take one off). */
+    private suspend fun listEntries(listId: String): List<Pair<Ref, String?>> {
+        val out = mutableListOf<Pair<Ref, String?>>()
+        var cursor: String? = null
+        var pages = 0
+        do {
+            val r = get("lists/$listId/items?limit=100" + (cursor?.let { "&cursor=${it.urlEncode()}" } ?: ""))
+            val items = itemsOf(r) ?: break
+            items.forEach { o ->
+                val tid = o.int("tmdbId", "sourceId", "tmdb_id") ?: o.optJSONObject("title")?.int("tmdbId", "sourceId") ?: return@forEach
+                out += (kindOf(o) to tid) to o.str("id")
+            }
+            cursor = r.obj()?.str("nextCursor")
+        } while (cursor != null && ++pages < 40)
+        return out
+    }
+
+    override suspend fun listItems(user: String, listId: String): List<Ref> = listEntries(listId).map { it.first }.distinct()
+
+    override suspend fun addToList(list: TraktList, type: MediaType, tmdbId: Int): ListResult {
+        if (list.description == "Read-only list") return ListResult(false, "That list can't be changed from here")
+        val body = JSONObject().put("kind", typePath(type)).put("sourceId", tmdbId).put("title", titleInfo(type, tmdbId).first)
+        val r = send("POST", "lists/${list.id}/items", body)
+        return if (r.ok) ListResult(true) else ListResult(false, r.obj()?.str("message") ?: "PunchPlay didn't accept that (error ${r.code})")
+    }
+
+    override suspend fun removeFromList(list: TraktList, type: MediaType, tmdbId: Int): ListResult {
+        val itemId = listEntries(list.id).firstOrNull { it.first == (type to tmdbId) }?.second
+            ?: return ListResult(false, "PunchPlay couldn't find that title on ${list.name}")
+        val r = send("DELETE", "lists/${list.id}/items/$itemId", null)
+        return if (r.ok) ListResult(true) else ListResult(false, r.obj()?.str("message") ?: "PunchPlay didn't accept that (error ${r.code})")
+    }
+
+    override suspend fun createList(name: String): Pair<ListResult, TraktList?> {
+        val r = send("POST", "lists", JSONObject().put("name", name.take(100)).put("isPublic", false))
+        if (!r.ok) return ListResult(false, r.obj()?.str("message") ?: "PunchPlay didn't accept that (error ${r.code})") to null
+        val o = r.obj()
+        val lid = o?.str("id") ?: o?.optJSONObject("list")?.str("id")
+        val made = lid?.let { TraktList(name, "", "", it, 0, 0, "", service = id) } ?: myLists().firstOrNull { it.name == name }
+        return ListResult(made != null, if (made == null) "PunchPlay made the list but didn't say which" else null) to made
+    }
+}

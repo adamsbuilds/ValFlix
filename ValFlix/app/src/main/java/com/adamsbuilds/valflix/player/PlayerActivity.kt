@@ -1,0 +1,2624 @@
+package com.adamsbuilds.valflix.player
+
+import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import android.os.Handler
+import android.os.Looper
+import android.view.KeyEvent
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.annotation.OptIn
+import androidx.media3.common.MediaItem
+import androidx.media3.common.C
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Tracks
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.ui.PlayerView
+import com.adamsbuilds.valflix.accounts.WatchEvent
+import com.adamsbuilds.valflix.core.Http
+import com.adamsbuilds.valflix.graph
+import com.adamsbuilds.valflix.tmdb.MediaType
+import com.adamsbuilds.valflix.cast.CastDevice
+import com.adamsbuilds.valflix.cast.CastKind
+import com.adamsbuilds.valflix.cast.CastMedia
+import com.adamsbuilds.valflix.cast.CastMime
+import com.adamsbuilds.valflix.cast.CastFriendly
+import com.adamsbuilds.valflix.cast.CastTarget
+import com.adamsbuilds.valflix.cast.Chromecast
+import com.adamsbuilds.valflix.cast.ChromecastTarget
+import com.adamsbuilds.valflix.cast.DlnaTarget
+import com.adamsbuilds.valflix.cast.RokuTarget
+import com.adamsbuilds.valflix.cast.Ssdp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancel
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.Format
+import androidx.media3.common.TrackSelectionOverride
+import com.adamsbuilds.valflix.tmdb.Details
+import com.adamsbuilds.valflix.core.AppLog
+
+@OptIn(UnstableApi::class)
+private const val SKIP_SHOW_MS = 10_000L
+
+/** How long a picked source gets to start before ValFlix stops waiting for it. */
+private const val SWITCH_WAIT_MS = 45_000L
+
+class PlayerActivity : ComponentActivity() {
+    /** The player in use: the normal one (ExoPlayer) or the backup one ([MpvPlayer]). */
+    private var player: Player? = null
+    private val exoPlayer: ExoPlayer? get() = player as? ExoPlayer
+    private lateinit var playerListener: Player.Listener
+    /** The player in use, inside its own callbacks (where it's always set). */
+    private fun cur(): Player = player!!
+    private lateinit var view: PlayerView
+    private val handler = Handler(Looper.getMainLooper())
+    private var progressKey = ""
+    private var meta = ""
+    private var type = MediaType.MOVIE
+    private var tmdbId = 0
+    private var season: Int? = null
+    private var episode: Int? = null
+    private var reported = false
+    /** Trailers don't save resume points or scrobble. */
+    private var trailer = false
+    private var warnedAudio = false
+    // Skip intro/recap timeout: which segment is showing, for how long, and whether it timed out.
+    private var skipKey: String? = null
+    private var skipShownMs = 0L
+    private var skipTimedOut = false
+    private var videoFailed = false
+    /** Started by autoplay: failures go back quietly so the next source can be tried. */
+    private var autoplay = false
+    private var playUrl = ""
+    /** The link the player was opened with (a failure on it goes back quietly with autoplay). */
+    private var firstUrl = ""
+    /** The link that has actually started playing (reached READY). */
+    private var startedUrl: String? = null
+    /** Set while a picked source is starting: what to go back to if it won't play. */
+    private var switchBack: SwitchBack? = null
+    // Getting going again after the connection drops mid-play: how many tries, when, and whether one is running.
+    private var recoveries = 0
+    private var recoveredAt = 0L
+    private var recovering = false
+    /**
+     * The last point and length known while a file was loaded. Leaving while a new link is still
+     * starting (or never starts) saves and reports this, so the spot isn't lost.
+     */
+    private var lastPos = 0L
+    private var lastDur = 0L
+    /** The debrid service the playing link came from. */
+    private var playingVia: String? = null
+    /** How far the audio fallbacks have gone on this file (see [recoverAudio]). */
+    private var audioStep = 0
+
+    private val osd = OsdState()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    /** The show/movie this was started from (null for trailers). */
+    private var session: Details? = null
+    private var segments = Segments()
+    private var segmentsAsked = false
+    private var prefetched = false
+    /** Watch credits was picked, so the next episode isn't offered again for this play. */
+    private var nextDismissed = false
+    private var hideAt = 0L
+    private var scrubPresses = 0
+    private var lastScrubKey = 0L
+    private var lastTick = 0L
+    private var countdownMs = 0L
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            tick()
+            handler.postDelayed(this, 250)
+        }
+    }
+    private val commitScrub = Runnable { applyScrub() }
+
+    private val saver = object : Runnable {
+        override fun run() {
+            saveProgress()
+            handler.postDelayed(this, 10_000)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        val url = intent.getStringExtra("url") ?: return finish()
+        val title = intent.getStringExtra("title") ?: ""
+        val subtitle = intent.getStringExtra("subtitle") ?: ""
+        type = MediaType.of(intent.getStringExtra("type")) ?: MediaType.MOVIE
+        tmdbId = intent.getIntExtra("tmdb", 0)
+        season = intent.getIntExtra("season", -1).takeIf { it >= 0 }
+        episode = intent.getIntExtra("episode", -1).takeIf { it >= 0 }
+        meta = intent.getStringExtra("meta") ?: ""
+        trailer = intent.getBooleanExtra("trailer", false)
+        autoplay = intent.getBooleanExtra("autoplay", false)
+        playUrl = url
+        firstUrl = url
+        if (!trailer) playingVia = graph.sources.lastVia
+        AppLog.i("player", "start \"$title\" $subtitle on ${runCatching { android.net.Uri.parse(url).host }.getOrNull()}")
+        val audioUrl = intent.getStringExtra("audioUrl")
+        val hls = intent.getBooleanExtra("hls", false)
+        progressKey = graph.prefs.progressKey(tmdbId, season, episode)
+        // Subtitles downloaded for earlier plays.
+        runCatching { java.io.File(cacheDir, "subs").listFiles()?.forEach { it.delete() } }
+
+        val dataSource = dataSourceFor(url)
+        // YouTube trailers download a piece at a time (one long download stalls partway).
+        val youtubeKey = intent.getStringExtra("youtubeKey")
+        fun youtube(what: String): androidx.media3.datasource.DataSource.Factory =
+            ChunkedDataSource.Factory(dataSource, what, youtubeKey?.let { key -> { old: String -> Trailers.freshUrl(key, old) } })
+        val videoSource: androidx.media3.datasource.DataSource.Factory =
+            if (trailer && runCatching { android.net.Uri.parse(url).host.orEmpty() }.getOrDefault("").endsWith("googlevideo.com")) youtube("video") else dataSource
+        // The TV's own decoders (and passthrough to a receiver) come first; ValFlix's FFmpeg decoder
+        // takes audio the TV can't play, and its AV1 decoder video the TV can't (Settings › Audio decoders).
+        AudioSync.offsetMs = graph.prefs.audioOffsetMs
+        AudioDecoders.reset(graph.prefs.audioDecoders)
+        Sound.mode = SoundMode.of(graph.prefs.soundMode)
+        DolbyVision.mode = graph.prefs.dolbyVision
+        runCatching {
+            val d = window.decorView.display ?: windowManager.defaultDisplay
+            AppLog.i("player", "display: now ${d.mode.physicalWidth}x${d.mode.physicalHeight}@${d.mode.refreshRate} · modes " +
+                d.supportedModes.joinToString(", ") { "${it.physicalWidth}x${it.physicalHeight}@${"%.2f".format(java.util.Locale.US, it.refreshRate)}" })
+        }
+        DolbyVision.converted = null
+        val renderers = SyncedRenderersFactory(this, graph.prefs.audioDecoders)
+        val exo = ExoPlayer.Builder(this, renderers)
+            // Compressed or broken subtitle tracks get unpacked or skipped instead of stopping the video.
+            .setMediaSourceFactory(DefaultMediaSourceFactory(videoSource, DolbyVision.Extractors()).setLoadErrorHandlingPolicy(ConnectPolicy()).setSubtitleParserFactory(SafeSubtitleParserFactory()))
+            .setSeekBackIncrementMs(10_000)
+            .setSeekForwardIncrementMs(30_000)
+            .apply {
+                // Settings › Buffer size (Standard leaves the player's own buffer as it was).
+                if (!trailer) PlayerBuffer.loadControl(graph.prefs.bufferSize)?.let { setLoadControl(it) }
+                // Phones and tablets: pause for calls and other apps, and when headphones or Bluetooth
+                // disconnect (instead of carrying on through the speaker). TVs are left as they were.
+                if (isTouchDevice()) {
+                    setAudioAttributes(
+                        androidx.media3.common.AudioAttributes.Builder()
+                            .setUsage(C.USAGE_MEDIA)
+                            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                            .build(),
+                        true,
+                    )
+                    setHandleAudioBecomingNoisy(true)
+                }
+            }
+            .build()
+        // The log says how each play's sound comes out: which audio decoder, or passed straight to the receiver.
+        exo.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+            override fun onAudioDecoderInitialized(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
+                AppLog.i("player", "audio decoded by $decoderName")
+                audioDecoderName = decoderName
+            }
+            override fun onVideoDecoderInitialized(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
+                if (decoderName != videoDecoderName) AppLog.i("player", "video decoded by $decoderName")
+                videoDecoderName = decoderName
+            }
+            override fun onBandwidthEstimate(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, totalLoadTimeMs: Int, totalBytesLoaded: Long, bitrateEstimate: Long) {
+                bandwidthBps = bitrateEstimate
+            }
+            override fun onLoadError(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo, mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData, error: java.io.IOException, wasCanceled: Boolean) {
+                // The player tries again by itself; this says why it had to.
+                val now = System.currentTimeMillis()
+                if (now - lastLoadErrorLog > 10_000) {
+                    lastLoadErrorLog = now
+                    AppLog.w("player", "download problem at ${formatMs(eventTime.currentPlaybackPositionMs)}: ${error.javaClass.simpleName} ${error.message?.take(120).orEmpty()} (trying again)")
+                }
+            }
+            override fun onAudioUnderrun(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, bufferSize: Int, bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) {
+                noteAudioEvent("audio ran dry (buffer ${bufferSizeMs} ms, ${elapsedSinceLastFeedMs} ms since last fed)")
+            }
+            override fun onAudioSinkError(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, audioSinkError: Exception) {
+                noteAudioEvent("audio output error: ${audioSinkError.javaClass.simpleName} ${audioSinkError.message?.take(80).orEmpty()}")
+            }
+            override fun onAudioTrackInitialized(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, audioTrackConfig: androidx.media3.exoplayer.audio.AudioSink.AudioTrackConfig) {
+                val enc = audioTrackConfig.encoding
+                val how = if (enc == C.ENCODING_PCM_16BIT || enc == C.ENCODING_PCM_FLOAT || enc == C.ENCODING_PCM_24BIT || enc == C.ENCODING_PCM_32BIT) "as PCM"
+                else "passed through to the TV/receiver (${audioEncodingName(enc)})"
+                AppLog.i("player", "audio out: ${Integer.bitCount(audioTrackConfig.channelConfig)} ch at ${audioTrackConfig.sampleRate} Hz, $how")
+                // Set up again while it was already playing: say what happened just before (the likely cause).
+                val now = System.currentTimeMillis()
+                // (The player often sets the output up twice as it starts or resumes: only count it once
+                // playback has run a few seconds.)
+                // (Seeking, or a subtitle file being added, also sets it up again: not a real drop.)
+                if (audioInits > 0 && wasReady && now - lastLoadAt > 5_000 && firstReadyAt > 0 && now - firstReadyAt > 5_000 &&
+                    now - lastSeekAt > 4_000) {
+                    val recent = audioEvents.filter { now - it.first < 3_000 }.joinToString("; ") { it.second }
+                    AppLog.w("player", "audio output restarted mid-playback at ${formatMs(eventTime.currentPlaybackPositionMs)}" +
+                        if (recent.isNotEmpty()) " · just before: $recent" else " · nothing reported just before (likely the TV/soundbar renegotiating audio)")
+                }
+                audioInits++
+                audioOut = "${MediaInfo.channels(Integer.bitCount(audioTrackConfig.channelConfig)) ?: "?"} at ${audioTrackConfig.sampleRate} Hz, " +
+                    if (how == "as PCM") "decoded to PCM" else "passed through as ${audioEncodingName(enc)}"
+            }
+        })
+        player = exo
+        runCatching { (getSystemService(AUDIO_SERVICE) as android.media.AudioManager).registerAudioDeviceCallback(audioDevices, handler) }
+
+        view = PlayerView(this).apply {
+            player = exo
+            keepScreenOn = true
+            // ValFlix draws its own controls (PlayerOverlay); the view only shows video + subtitles.
+            useController = false
+            setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+        }
+        styleSubtitles(view)
+        applyAspect()
+        osd.title = title
+        osd.subtitle = subtitle
+        osd.touch = isTouchDevice()
+        // Phones: start noticing Chromecasts now, so they're already listed when Cast is tapped.
+        if (osd.touch && !trailer) Chromecast.startDiscovery(this, active = false)
+        if (osd.touch) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        session = PlaybackSession.details?.takeIf { !trailer && it.item.id == tmdbId && it.item.type == type }
+        // Started by hand (not by the last episode running on): "Are you still watching?" counts afresh.
+        if (!PlaybackSession.autoNext) PlaybackSession.inARow = 0
+        PlaybackSession.autoNext = false
+        // After session: anime audio preferences need to know what's playing.
+        applyLanguagePrefs(exo)
+        if (session != null && type == MediaType.TV) {
+            PlaybackSession.episode?.takeIf { it.season == season && it.number == episode }?.let { osd.epCurrent = it }
+        }
+        refreshButtons()
+        setContent {
+            Box(Modifier.fillMaxSize().background(Color.Black)) {
+                AndroidView({ view }, Modifier.fillMaxSize())
+                PlayerOverlay(osd, actions)
+            }
+        }
+        hideSystemBars()
+        showOsd()
+
+        val item = MediaItem.Builder()
+            .setUri(url)
+            .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setSubtitle(subtitle).build())
+            .setSubtitleConfigurations(if (trailer) emptyList() else streamSubtitles(url))
+            .build()
+        val mediaItem = if (hls) item.buildUpon().setMimeType(MimeTypes.APPLICATION_M3U8).build() else item
+        if (audioUrl != null) {
+            // YouTube serves video and audio separately; play them together.
+            val factory = DefaultMediaSourceFactory(videoSource, DolbyVision.Extractors()).setLoadErrorHandlingPolicy(ConnectPolicy())
+            val audioSource = if (videoSource !== dataSource) youtube("audio") else dataSource
+            exo.setMediaSource(
+                MergingMediaSource(
+                    factory.createMediaSource(mediaItem),
+                    ProgressiveMediaSource.Factory(audioSource).createMediaSource(MediaItem.fromUri(audioUrl)),
+                )
+            )
+        } else {
+            exo.setMediaItem(mediaItem)
+        }
+
+        val startOver = intent.getBooleanExtra("startOver", false)
+        var resumed = false
+        // ValFlix's own saved position only while it's the watch provider (a service's comes in as resumePct).
+        val ownPoint = if (tmdbId < 0) graph.prefs.str("cloudpos.$tmdbId").split("|").let { p -> p.getOrNull(0)?.toLongOrNull()?.let { it to (p.getOrNull(1)?.toLongOrNull() ?: 0L) } }
+        else if (graph.providers.showsLocalProgress) graph.prefs.getProgress(progressKey) else null
+        if (!trailer && !startOver) ownPoint?.let { (pos, dur) ->
+            if (pos > 60_000 && (dur <= 0 || pos.toDouble() / dur < 0.92)) {
+                exo.seekTo(pos)
+                resumed = true
+                Toast.makeText(this, "Resuming from ${formatMs(pos)}", Toast.LENGTH_SHORT).show()
+            }
+        }
+        // A resume point from Trakt/Simkl is a percent, so it's applied once the length is known.
+        var pendingPercent = intent.getFloatExtra("resumePct", -1f).takeIf { !trailer && !startOver && !resumed && it in 2f..92f }
+
+        playerListener = object : Player.Listener {
+            override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) lastSeekAt = System.currentTimeMillis()
+            }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                noteStall(state)
+                if (state == Player.STATE_READY) {
+                    PlaybackEvents.lastStartedUrl = playUrl
+                    startedUrl = playUrl
+                    switchBack?.let { switched(it) }
+                }
+                val pct = pendingPercent
+                if (state == Player.STATE_READY && pct != null && cur().duration > 0) {
+                    pendingPercent = null
+                    val pos = (cur().duration * pct / 100f).toLong()
+                    cur().seekTo(pos)
+                    Toast.makeText(this@PlayerActivity, "Resuming from ${formatMs(pos)}", Toast.LENGTH_SHORT).show()
+                }
+                osd.buffering = state == Player.STATE_BUFFERING || state == Player.STATE_IDLE
+                if (state == Player.STATE_READY && !segmentsAsked && cur().duration > 0) loadSegments(cur().duration)
+                if (state == Player.STATE_ENDED) {
+                    saveProgress()
+                    val next = PlaybackSession.next
+                    // Only a real episode ending (not a broken file that stops early) moves on.
+                    if (osd.stillWatching != null) return
+                    if (next != null && session != null && graph.prefs.nextEpisodeCountdown && !nextDismissed && cur().duration > 5 * 60_000) autoAdvance(next)
+                    else closeByBack()
+                }
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                osd.playing = isPlaying
+                // Paused: keep the controls up.
+                if (!isPlaying && cur().playbackState == Player.STATE_READY && osd.nextCard == null) showOsd()
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                selectAddedSubtitle(tracks)
+                if (osd.tracksOpen) loadTracks()
+                logAudioTracks(tracks)
+                checkLanguages(cur(), tracks)
+                tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }?.let { g ->
+                    (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let {
+                        val fps = g.getTrackFormat(it).frameRate
+                        // Most MKVs don't say their frame rate: then it's measured from the first frames.
+                        if (fps > 0f) matchFrameRate(fps, "from the file") else measureFrameRate()
+                    }
+                }
+                // Video this device can't decode (AV1 on a SHIELD, say) would play as sound over a black
+                // screen: treat it as a failed source, so autoplay moves on to the next one.
+                val video = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+                // 4K AV1 would only reach a decoder running on the CPU (ValFlix's or mpv's), which can't
+                // keep up: skip it. (The backup player itself, when chosen in Settings, is left to try.)
+                val tooHeavy = player !is MpvPlayer && video.isNotEmpty() && video.all { Codecs.av1TooHeavy(it.getTrackFormat(0)) }
+                val unplayable = Codecs.videoUnplayable(video.map { it.getTrackSupport(0) to it.getTrackFormat(0) })
+                if (!trailer && !videoFailed && video.isNotEmpty() && (tooHeavy || unplayable)) {
+                    videoFailed = true
+                    val f = video.first().getTrackFormat(0)
+                    val codec = Codecs.label(f.sampleMimeType, f.codecs)
+                    AppLog.w("player", "can't play $codec video (${f.width}x${f.height}) on this device")
+                    // The TV can't decode it: the backup player (mpv) can, in software.
+                    if (!tooHeavy && switchToMpv("$codec video (${f.width}x${f.height})")) return
+                    if (revertSwitch("$codec video")) return
+                    Toast.makeText(this@PlayerActivity, "This device can't play $codec video. Skipping this source.", Toast.LENGTH_LONG).show()
+                    tryAnotherSource()
+                    return
+                }
+                val audio = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+                if (!warnedAudio && audio.isNotEmpty() && audio.none { it.isSupported }) {
+                    warnedAudio = true
+                    Toast.makeText(
+                        this@PlayerActivity,
+                        "This device can't play this file's audio. Try another source or an external player.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                AppLog.e("player", "${error.errorCodeName} on ${runCatching { java.net.URI(playUrl).host }.getOrNull()}: ${error.message}", error.cause)
+                if (ConnectPolicy.isConnectFailure(error)) checkInternet(runCatching { java.net.URI(playUrl).host }.getOrNull())
+                // Already moving on (an unplayable video was spotted first): nothing more to do here.
+                if (isFinishing) return
+                // The audio decoder or output failed: carry on from the same point with another one.
+                if (recoverAudio(error)) return
+                // The TV's video decoder failed: carry on in the backup player (mpv).
+                if (videoDecoderFailed(error) && switchToMpv("video decoder: ${error.errorCodeName}")) return
+                // A debrid's link refused before anything played: the same source through another debrid.
+                if (!trailer && startedUrl != playUrl && startElsewhere(error)) return
+                // A source picked from Sources that won't start: back to the one that was playing.
+                if (revertSwitch(error.errorCodeName)) return
+                // The connection dropped after it was playing: reconnect, or get a fresh link, and carry on.
+                if (!trailer && startedUrl == playUrl && recover(error)) return
+                PlaybackEvents.lastFailedUrl = playUrl
+                if (autoplay && playUrl == firstUrl && startedUrl != playUrl) {
+                    finish()
+                    return
+                }
+                Toast.makeText(
+                    this@PlayerActivity,
+                    "Playback failed (${error.errorCodeName}). Try another source or an external player.",
+                    Toast.LENGTH_LONG,
+                ).show()
+                finish()
+            }
+        }
+        exo.addListener(playerListener)
+        // Settings › Player: the backup player for everything.
+        // (Debug builds: the playback test can ask for the backup player with an "engine" extra.)
+        val engine = intent.getStringExtra("engine")?.takeIf { com.adamsbuilds.valflix.BuildConfig.DEBUG } ?: graph.prefs.playerEngine
+        if (!trailer && engine == "mpv" && MpvPlayer.available) {
+            switchToMpv("chosen in Settings", announce = false)
+            handler.postDelayed(saver, 10_000)
+            handler.post(ticker)
+            return
+        }
+        exo.playWhenReady = true
+        exo.prepare()
+        handler.postDelayed(saver, 10_000)
+        handler.post(ticker)
+    }
+
+    // ---------------------------------------------------------------- on-screen controls
+
+    private val actions = OsdActions(
+        toggleVisible = { if (osd.visible) hideOsd() else showOsd() },
+        button = { b -> showOsd(); osd.zone = Zone.BUTTONS; osd.button = osd.buttons.indexOf(b).coerceAtLeast(0); press(b) },
+        seekFraction = { f, commit ->
+            val p = player
+            if (p != null && p.duration > 0) {
+                showOsd()
+                val to = (p.duration * f).toLong()
+                if (commit) { osd.scrubTo = null; p.seekTo(to) } else osd.scrubTo = to
+            }
+        },
+        skip = { skipSegment() },
+        nextChoice = { choose -> if (choose == 1) PlaybackSession.next?.let { playEpisode(it) } else dismissNext() },
+        stillChoice = { stillChoice(it) },
+        // A tab (row -1) switches panel; a row picks that option.
+        pickTrack = { col, row -> if (row < 0) switchPanel(col) else { osd.trackColumn = col; osd.trackRow = row; selectTrack() } },
+        pickEpisode = { i -> osd.epIndex = i; osd.epList.getOrNull(i)?.let { playEpisode(it) } },
+        season = { d -> changeSeason(d) },
+        closePanels = { osd.tracksOpen = false; osd.episodesOpen = false; osd.sourcesOpen = false; osd.subsOpen = false; osd.infoOpen = false; closeCastList() },
+        back = { closeByBack() },
+        pickSource = { i -> osd.srcIndex = i; switchSource(i) },
+        pickSub = { i -> osd.subsIndex = i; pickSubtitle(i) },
+        seekTap = { dir, taps -> seekTap(dir, taps) },
+        anotherSource = { tryAnotherSource() },
+        openCast = { openCast() },
+        pickCast = { i -> osd.castDevices.getOrNull(i)?.let { castTo(it) } },
+        castControl = { castControl(it) },
+        castSeek = { f -> if (osd.castDur > 0) castControlSeek((osd.castDur * f).toLong()) },
+        addRoku = { askRokuAddress() },
+    )
+
+    // ---- Casting (phones): DLNA TVs, Rokus and Chromecasts ----
+
+    private var castTarget: CastTarget? = null
+    private var castPoll: kotlinx.coroutines.Job? = null
+    private var castSearch: kotlinx.coroutines.Job? = null
+    /** The device has reported playing at least once (until then its position and "stopped" mean nothing). */
+    private var castSeenPlaying = false
+
+    private fun openCast() {
+        if (osd.casting != null || trailer) return
+        hideOsd()
+        osd.castOpen = true
+        osd.castBusy = null
+        osd.castDevices = emptyList()
+        osd.castSearching = true
+        Chromecast.startDiscovery(this, active = true)
+        castSearch?.cancel()
+        castSearch = scope.launch {
+            // Keeps looking for as long as the list is open: each round asks the network again
+            // (and checks every address for a Roku now and then), and anything found stays listed.
+            val known = LinkedHashMap<String, CastDevice>()
+            val logged = HashSet<String>()
+            fun publish() {
+                osd.castDevices = (known.values + Chromecast.devices(this@PlayerActivity)).distinctBy { it.id }
+                osd.castDevices.filter { logged.add(it.id) }.forEach { AppLog.i("cast", "listed: ${it.name} (${it.kind.label})") }
+            }
+            var round = 0
+            while (osd.castOpen) {
+                val scan = round % 4 == 0
+                val search = async { runCatching { Ssdp.devices(this@PlayerActivity, savedRokus(), scan) }.getOrDefault(emptyList()) }
+                while (!search.isCompleted) { publish(); delay(500) }
+                search.await().forEach { known[it.id] = it }
+                publish()
+                round++
+            }
+        }
+    }
+
+    /** Rokus added by IP address (kept, and checked each time the list opens). */
+    private fun savedRokus(): List<String> = graph.prefs.str("cast.roku_ips").split(',').map { it.trim() }.filter { it.isNotBlank() }
+
+    private fun askRokuAddress() {
+        val input = android.widget.EditText(this).apply {
+            hint = "192.168.1.50"
+            inputType = android.text.InputType.TYPE_CLASS_PHONE
+            setText(savedRokus().lastOrNull().orEmpty())
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Roku's IP address")
+            .setMessage("On the Roku: Settings › Network › About › IP address")
+            .setView(input)
+            .setPositiveButton("Add") { _, _ ->
+                val ip = input.text.toString().trim()
+                if (!Regex("\\d{1,3}(\\.\\d{1,3}){3}").matches(ip)) {
+                    Toast.makeText(this, "That doesn't look like an IP address (like 192.168.1.50).", Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
+                scope.launch {
+                    val roku = Ssdp.rokuAt(ip)
+                    if (roku == null) {
+                        AppLog.w("cast", "no Roku answered at $ip")
+                        Toast.makeText(this@PlayerActivity, "No Roku answered at $ip. Check the address, and that Control by mobile apps is set to Enabled.", Toast.LENGTH_LONG).show()
+                        return@launch
+                    }
+                    graph.prefs.set("cast.roku_ips", (savedRokus() + ip).distinct().joinToString(","))
+                    AppLog.i("cast", "Roku added by hand: ${roku.name} at $ip")
+                    osd.castDevices = (listOf(roku) + osd.castDevices).distinctBy { it.id }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun closeCastList() {
+        if (!osd.castOpen) return
+        osd.castOpen = false
+        castSearch?.cancel()
+        if (osd.casting == null) Chromecast.startDiscovery(this, active = false)
+    }
+
+    private fun castTo(device: CastDevice) {
+        val p = player ?: return
+        if (osd.castBusy != null) return
+        osd.castBusy = "Connecting to ${device.name}…"
+        val target: CastTarget = when (device.kind) {
+            CastKind.DLNA -> DlnaTarget(device)
+            CastKind.ROKU -> RokuTarget(device)
+            CastKind.CHROMECAST -> ChromecastTarget(this, device)
+        }
+        val startMs = p.currentPosition
+        val playing = PlaybackSession.sources.firstOrNull { it.key == PlaybackSession.playingHash }
+        val srcName = playing?.name ?: playUrl
+        val poster = session?.item?.posterPath?.let { com.adamsbuilds.valflix.tmdb.Tmdb.img(it, "w500") }
+        // The audio playing now (exact), else what the name says.
+        val audioMime = runCatching {
+            p.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+                ?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it).sampleMimeType } }
+        }.getOrNull()
+        val audio = audioMime?.let { CastFriendly.audioFromMime(it) } ?: CastFriendly.audioFromName(srcName)
+        val videoMime = runCatching {
+            p.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
+                ?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it).sampleMimeType } }
+        }.getOrNull()
+        scope.launch {
+            var url = playUrl
+            var name = srcName
+            var note: String? = null
+            if (!CastFriendly.friendly(device.kind, srcName, audio, videoMime)) {
+                // Won't play properly on the device (no sound, say): cast a version that will.
+                val why = when {
+                    audio == CastFriendly.Audio.BAD -> "its ${if (audioMime?.contains("true", true) == true || srcName.contains("truehd", true)) "TrueHD" else "DTS"} audio has no sound there"
+                    CastFriendly.container(srcName) == "avi" -> "AVI files don't play there"
+                    device.kind == CastKind.ROKU && CastFriendly.hevc(srcName, videoMime) -> "its HEVC (x265) video often won't play there"
+                    else -> "its Dolby Vision picture shows wrong colours there"
+                }
+                val alt = CastFriendly.pick(device.kind, PlaybackSession.sources, PlaybackSession.playingHash?.substringBefore('@'), playing?.quality.orEmpty())
+                val q = PlaybackSession.query
+                val r = if (alt != null && q != null) { osd.castBusy = "Finding a version that plays on ${device.name}…"; graph.sources.resolve(alt, q) } else null
+                if (alt != null && r != null) {
+                    url = r.first
+                    name = alt.name
+                    note = "Cast a version that plays on ${device.name}: ${alt.name.take(70)}"
+                    AppLog.i("cast", "current file won't suit ${device.name} ($why): casting ${alt.name.take(100)} instead")
+                } else {
+                    note = "This file may not play properly on ${device.name}: $why, and no other source suits it better."
+                    AppLog.w("cast", "current file won't suit ${device.name} ($why), and no friendlier source: casting it anyway")
+                }
+                osd.castBusy = "Connecting to ${device.name}…"
+            }
+            val media = CastMedia(url, osd.title, osd.subtitle, poster, CastMime.of(name))
+            val ok = runCatching { target.start(media, startMs) }.getOrElse { AppLog.e("cast", "couldn't start on ${device.name}", it); false }
+            osd.castBusy = null
+            if (!ok) {
+                Toast.makeText(this@PlayerActivity, target.problem ?: "Couldn't start it on ${device.name}.", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            note?.let { Toast.makeText(this@PlayerActivity, it, Toast.LENGTH_LONG).show() }
+            castStoppedReads = 0
+            // The audio named is what was playing here; a swapped-in version's audio is only known from its name.
+            val castAudio = if (name == srcName) "audio ${audioMime ?: audio.name.lowercase()}, video ${videoMime ?: "?"}"
+                else "swapped in (audio by name: ${CastFriendly.audioFromName(name).name.lowercase()}, ${if (CastFriendly.hevc(name)) "HEVC" else "not HEVC"} by name)"
+            AppLog.i("cast", "casting to ${device.name} (${device.kind.label}, ${media.mime}, $castAudio) from ${formatMs(startMs)}")
+            player?.pause()
+            castTarget = target
+            castSeenPlaying = false
+            closeCastList()
+            osd.casting = device
+            osd.castCanSeek = target.canSeek
+            osd.castPos = if (target.canSeek) startMs else 0L
+            osd.castDur = p.duration.coerceAtLeast(0L)
+            osd.castPlaying = true
+            castPoll?.cancel()
+            castPoll = scope.launch { while (true) { delay(1000); pollCast() } }
+        }
+    }
+
+    private suspend fun pollCast() {
+        val t = castTarget ?: return
+        // No answer (the phone asleep, the device busy) changes nothing.
+        val st = runCatching { t.status() }.getOrNull() ?: return
+        if (st.playing) castSeenPlaying = true
+        if (st.durationMs > 0) osd.castDur = st.durationMs
+        // A 0:00 reading is the device between states, never a real spot: the last one is kept.
+        if (castSeenPlaying && st.positionMs > 0) osd.castPos = st.positionMs
+        osd.castPlaying = st.playing
+        // Over only near the real end, or when the device keeps saying it's stopped (5 s in a row).
+        if (castSeenPlaying && st.finished) castStoppedReads++ else castStoppedReads = 0
+        val nearEnd = osd.castDur > 0 && osd.castPos >= osd.castDur - 90_000
+        if (castStoppedReads >= (if (nearEnd) 1 else 5)) {
+            AppLog.i("cast", "${t.device.name} stopped playing at ${formatMs(osd.castPos)}")
+            endCast(stopDevice = false)
+        }
+    }
+    private var castStoppedReads = 0
+
+    private fun castControl(what: String) {
+        val t = castTarget ?: return
+        when (what) {
+            "toggle" -> {
+                val playing = osd.castPlaying
+                osd.castPlaying = !playing
+                scope.launch {
+                    runCatching { if (playing) t.pause() else t.resume() }
+                    t.problem?.let { Toast.makeText(this@PlayerActivity, it, Toast.LENGTH_LONG).show() }
+                }
+            }
+            "back" -> castControlSeek((osd.castPos - 30_000).coerceAtLeast(0))
+            "fwd" -> castControlSeek(osd.castPos + 30_000)
+            "stop" -> endCast(stopDevice = true)
+        }
+    }
+
+    private fun castControlSeek(ms: Long) {
+        val t = castTarget ?: return
+        if (!t.canSeek) return
+        osd.castPos = ms
+        scope.launch { runCatching { t.seekTo(ms) } }
+    }
+
+    /** Back to playing here, from where the TV got to. */
+    private fun endCast(stopDevice: Boolean) {
+        val t = castTarget ?: return
+        castPoll?.cancel()
+        castTarget = null
+        val pos = osd.castPos
+        osd.casting = null
+        Chromecast.stopDiscovery(this)
+        scope.launch {
+            runCatching { if (stopDevice) t.stop() else t.release() }
+            t.stopNote?.let { Toast.makeText(this@PlayerActivity, it, Toast.LENGTH_LONG).show() }
+        }
+        if (castSeenPlaying && pos > 0) player?.seekTo(pos)
+        showOsd()
+        AppLog.i("cast", "stopped casting to ${t.device.name} at ${formatMs(pos)}")
+    }
+
+    private fun refreshButtons() {
+        val list = mutableListOf(OsdButton.PLAY)
+        if (session != null && type == MediaType.TV) list += OsdButton.EPISODES
+        if (!trailer && PlaybackSession.sources.size > 1 && PlaybackSession.query != null) list += OsdButton.SOURCES
+        list += listOf(OsdButton.AUDIO, OsdButton.SUBS, OsdButton.VIDEO)
+        // Phones and tablets have Info in the top bar instead.
+        if (!osd.touch) list += OsdButton.INFO
+        if (session != null && PlaybackSession.next != null) list += OsdButton.NEXT
+        if (list != osd.buttons) {
+            val current = osd.buttons.getOrNull(osd.button)
+            osd.buttons = list
+            osd.button = current?.let { list.indexOf(it) }?.takeIf { it >= 0 } ?: 0
+        }
+    }
+
+    private fun showOsd(zone: Zone? = null) {
+        if (!osd.visible) {
+            osd.visible = true
+            osd.zone = zone ?: Zone.SEEK
+        } else if (zone != null) osd.zone = zone
+        refreshButtons()
+        hideAt = System.currentTimeMillis() + 5_000
+    }
+
+    private fun hideOsd() {
+        osd.visible = false
+        osd.scrubTo = null
+        handler.removeCallbacks(commitScrub)
+    }
+
+    private fun press(b: OsdButton) {
+        val p = player ?: return
+        when (b) {
+            OsdButton.PLAY -> if (p.isPlaying) p.pause() else { if (p.playbackState == Player.STATE_ENDED) p.seekTo(0); p.play() }
+            OsdButton.EPISODES -> openEpisodes()
+            OsdButton.SOURCES -> openSources()
+            OsdButton.AUDIO -> openTracks(0)
+            OsdButton.SUBS -> openTracks(1)
+            OsdButton.VIDEO -> openTracks(2)
+            OsdButton.NEXT -> PlaybackSession.next?.let { playEpisode(it) }
+            OsdButton.INFO -> { osd.info = buildInfo(); osd.infoRow = 0; osd.infoOpen = true }
+        }
+    }
+
+    /** Runs four times a second: time/bar, Skip intro, the next-episode card, prefetching, auto-hide. */
+    private fun tick() {
+        val p = player ?: return
+        val now = System.currentTimeMillis()
+        val elapsed = if (lastTick == 0L) 0L else now - lastTick
+        lastTick = now
+        osd.position = p.currentPosition
+        osd.duration = p.duration.coerceAtLeast(0)
+        if (p.duration > 0 && wasReady) { lastPos = p.currentPosition; lastDur = p.duration }
+        osd.buffered = p.bufferedPosition
+        osd.playing = p.isPlaying
+        // A minute of smooth playback after reconnecting: the next drop gets its two tries again.
+        if (recoveries > 0 && p.isPlaying && now - recoveredAt > 60_000) recoveries = 0
+        if (osd.visible && p.isPlaying && osd.scrubTo == null && now > hideAt && !osd.tracksOpen && !osd.episodesOpen && !osd.sourcesOpen && !osd.subsOpen && !osd.infoOpen) hideOsd()
+        if (osd.infoOpen && now - infoAt >= 1000) { infoAt = now; osd.info = buildInfo() }
+        stillStalled(p, now)
+        // A picked source that hasn't even got as far as its length in 45 s isn't going to start.
+        if (switchBack != null && p is ExoPlayer && now - switchAt > SWITCH_WAIT_MS && p.duration == C.TIME_UNSET && p.playerError == null) {
+            if (revertSwitch("nothing came in for ${SWITCH_WAIT_MS / 1000} s")) return
+        }
+        if (trailer) return
+
+        val pos = p.currentPosition
+        val dur = p.duration
+        // Skip intro / recap. Like the next-episode card it times out: after 10 seconds on screen
+        // (controls hidden, playing) it goes away; bringing up the controls shows it again.
+        val segment = if (!graph.prefs.skipIntroButton) null else
+            segments.recap?.takeIf { pos >= it.start && pos < it.end - 1_500 }?.let { "Skip Recap" to it.start }
+                ?: segments.intro?.takeIf { pos >= it.start && pos < it.end - 1_500 }?.let { "Skip Intro" to it.start }
+        val segmentKey = segment?.let { "${it.first}@${it.second}" }
+        if (segmentKey != skipKey) { skipKey = segmentKey; skipShownMs = 0L; skipTimedOut = false }
+        if (segment != null && !osd.visible && p.isPlaying && !skipTimedOut) {
+            skipShownMs += elapsed.coerceIn(0L, 1_000L)
+            if (skipShownMs >= SKIP_SHOW_MS) skipTimedOut = true
+        }
+        osd.skipProgress = (skipShownMs.toFloat() / SKIP_SHOW_MS).coerceIn(0f, 1f)
+        osd.skipLabel = segment?.first?.takeIf { osd.visible || !skipTimedOut }
+        if (osd.skipLabel == null && osd.zone == Zone.SKIP) osd.zone = Zone.SEEK
+
+        val next = PlaybackSession.next
+        if (session == null || next == null || dur <= 0 || !graph.prefs.nextEpisodeCountdown) return
+        refreshButtons()
+        // Only once the episode is really ending: a proper length (over 5 minutes), past the halfway
+        // point, and at the credits (from the segment databases) or the last 40 seconds.
+        if (dur <= 5 * 60_000 || pos < dur / 2) return
+        val trigger = creditsAt(dur)
+        if (!prefetched && pos >= maxOf(dur / 2, minOf(trigger - 3 * 60_000, dur - 4 * 60_000))) {
+            prefetched = true
+            PlaybackSession.prefetchNext(graph)
+        }
+        if (osd.nextCard == null) {
+            if (!nextDismissed && pos >= trigger && pos < dur - 1_000 && osd.scrubTo == null) {
+                val secs = ((dur - pos) / 1000).coerceIn(3, 10).toInt()
+                osd.nextTotal = secs
+                osd.nextCountdown = secs
+                countdownMs = secs * 1000L
+                osd.nextFocus = 1
+                osd.nextCard = next
+                hideOsd()
+            }
+        } else {
+            // Moved back before the credits: put the card away (it comes back when they start again).
+            if (pos < trigger - 2_000) { osd.nextCard = null; return }
+            if (p.isPlaying) {
+                countdownMs -= elapsed
+                osd.nextCountdown = ((countdownMs + 999) / 1000).toInt().coerceAtLeast(0)
+                if (countdownMs <= 0) autoAdvance(next)
+            }
+        }
+    }
+
+    /**
+     * The next episode starting on its own. After [Prefs.stillWatchingAfter] in a row with no button
+     * pressed, it waits for "Are you still watching?" instead.
+     */
+    private fun autoAdvance(next: com.adamsbuilds.valflix.tmdb.Episode) {
+        if (osd.stillWatching != null) return
+        val limit = graph.prefs.stillWatchingAfter
+        if (limit > 0 && PlaybackSession.inARow + 1 >= limit) {
+            AppLog.i("player", "asking \"Are you still watching?\" after ${PlaybackSession.inARow + 1} episodes in a row")
+            osd.nextCard = null
+            player?.pause()
+            hideOsd()
+            osd.stillFocus = 0
+            osd.stillWatching = next
+            return
+        }
+        PlaybackSession.inARow += 1
+        PlaybackSession.autoNext = true
+        playEpisode(next)
+    }
+
+    private fun stillChoice(choice: Int) {
+        val next = osd.stillWatching ?: return
+        osd.stillWatching = null
+        PlaybackSession.inARow = 0
+        if (choice == 0) playEpisode(next) else closeByBack()
+    }
+
+    /** Any button or touch: someone's there, so the "still watching" count starts again. */
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        if (osd.stillWatching == null) PlaybackSession.inARow = 0
+    }
+
+    private fun dismissNext() {
+        nextDismissed = true
+        osd.nextCard = null
+    }
+
+    private fun skipSegment() {
+        val p = player ?: return
+        val pos = p.currentPosition
+        val target = listOfNotNull(segments.recap, segments.intro).firstOrNull { pos >= it.start && pos < it.end }?.end ?: return
+        p.seekTo(target)
+        osd.skipLabel = null
+    }
+
+    private fun loadSegments(durationMs: Long) {
+        segmentsAsked = true
+        // A file from your debrid cloud that isn't matched to a title has nothing to look up.
+        if (trailer || tmdbId < 0) return
+        val d = session
+        val imdb = d?.imdbId
+        val anime = d?.takeIf { it.isAnime }?.let { (it.altTitles.firstOrNull() ?: it.item.title) }
+        scope.launch {
+            segments = runCatching {
+                SegmentDb.fetch(tmdbId, imdb, type == MediaType.MOVIE, season, episode, durationMs, anime)
+            }.getOrDefault(Segments())
+            AppLog.i("player", "length ${formatMs(durationMs)}" + (segments.creditsStart?.let { ", credits at ${formatMs(it)}" } ?: ""))
+        }
+    }
+
+    // Left/Right on the bar: each press moves further the more of them come in a row; the
+    // video jumps there once they stop (or OK is pressed).
+    private fun scrub(dir: Int, repeat: Int) {
+        val p = player ?: return
+        val dur = p.duration
+        if (dur <= 0) return
+        val now = System.currentTimeMillis()
+        scrubPresses = if (now - lastScrubKey < 700) scrubPresses + 1 else 0
+        lastScrubKey = now
+        val n = maxOf(scrubPresses, repeat)
+        val step = when {
+            n < 4 -> 10_000L
+            n < 10 -> 20_000L
+            n < 20 -> 45_000L
+            else -> 90_000L
+        }
+        val from = osd.scrubTo ?: p.currentPosition
+        osd.scrubTo = (from + dir * step).coerceIn(0, dur - 1_000)
+        handler.removeCallbacks(commitScrub)
+        handler.postDelayed(commitScrub, 900)
+    }
+
+    private fun applyScrub() {
+        handler.removeCallbacks(commitScrub)
+        val to = osd.scrubTo ?: return
+        osd.scrubTo = null
+        player?.seekTo(to)
+        hideAt = System.currentTimeMillis() + 4_000
+    }
+
+    // ---------------------------------------------------------------- frame rate
+
+    private var frameRateDone = false
+    /** The frame rate measured from the video itself, when the file didn't say (0 = not measured). */
+    private var measuredFps = 0f
+    private var fpsListener: androidx.media3.exoplayer.video.VideoFrameMetadataListener? = null
+
+    /**
+     * Times the first frames as they're shown and works out the frame rate from the gaps between
+     * them, snapped to the usual rates (23.976, 24, 25, 29.97…). Then matches the screen to it.
+     */
+    private fun measureFrameRate() {
+        val exo = exoPlayer ?: return
+        if (fpsListener != null || measuredFps > 0f || trailer) return
+        val stamps = ArrayList<Long>()
+        val listener = androidx.media3.exoplayer.video.VideoFrameMetadataListener { presentationTimeUs, _, _, _ ->
+            val ready = synchronized(stamps) {
+                if (stamps.size >= 48) return@VideoFrameMetadataListener
+                stamps += presentationTimeUs
+                stamps.size == 48
+            }
+            if (ready) handler.post { finishFrameRate(synchronized(stamps) { stamps.toList() }) }
+        }
+        fpsListener = listener
+        exo.setVideoFrameMetadataListener(listener)
+    }
+
+    private fun finishFrameRate(stamps: List<Long>) {
+        fpsListener?.let { exoPlayer?.clearVideoFrameMetadataListener(it) }
+        fpsListener = null
+        // The first few frames after a start or seek can come unevenly: skip them, then take the middle gap.
+        val gaps = stamps.drop(8).sorted().zipWithNext { a, b -> b - a }.filter { it > 0 }.sorted()
+        val gap = gaps.getOrNull(gaps.size / 2) ?: return
+        val raw = 1_000_000f / gap
+        val standard = listOf(23.976f, 24f, 25f, 29.97f, 30f, 47.952f, 48f, 50f, 59.94f, 60f)
+        val fps = standard.minByOrNull { kotlin.math.abs(it - raw) }?.takeIf { kotlin.math.abs(it - raw) / it < 0.015f } ?: raw
+        measuredFps = fps
+        AppLog.i("player", "video frame rate measured: ${"%.3f".format(java.util.Locale.US, fps)} fps (the file doesn't say; raw ${"%.3f".format(java.util.Locale.US, raw)})")
+        matchFrameRate(fps, "measured")
+    }
+
+    /**
+     * Settings › Playback › Match frame rate: switches the TV to a refresh rate the video divides
+     * into evenly (23.976 → 23.976/47.95 Hz, 25 → 50 Hz, ...) so motion doesn't judder. The TV
+     * goes back to its usual mode when the player closes.
+     */
+    private fun matchFrameRate(fps: Float, how: String) {
+        if (frameRateDone || fps <= 0f || trailer || !graph.prefs.matchFrameRate) return
+        frameRateDone = true
+        AppLog.i("player", "video ${"%.3f".format(java.util.Locale.US, fps)} fps ($how)")
+        runCatching {
+            @Suppress("DEPRECATION")
+            val display = if (Build.VERSION.SDK_INT >= 30) display ?: return else windowManager.defaultDisplay
+            val current = display.mode
+            fun error(rate: Float): Float {
+                val m = Math.round(rate / fps).coerceAtLeast(1)
+                return kotlin.math.abs(rate - fps * m) / m
+            }
+            val best = display.supportedModes
+                .filter { it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight }
+                .filter { it.refreshRate >= fps - 0.5f && error(it.refreshRate) < 0.02f }
+                .sortedWith(compareBy({ error(it.refreshRate) }, { it.refreshRate }))
+                .firstOrNull() ?: return
+            if (best.modeId == current.modeId) return
+            AppLog.i("player", "switching display ${current.refreshRate} Hz → ${best.refreshRate} Hz")
+            window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
+            // The picture goes blank for a moment while the TV switches: hold playback until it's back.
+            val p = player ?: return
+            if (p.playWhenReady) {
+                p.pause()
+                handler.postDelayed({ player?.play() }, 2_500)
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- speed & audio sync
+
+    private val speeds = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+
+    private fun loadPlayback() {
+        val p = player ?: return
+        val speed = p.playbackParameters.speed
+        val off = AudioSync.offsetMs
+        val sync = if (off == 0) "In sync" else "Sound ${if (off > 0) "later" else "earlier"} by ${kotlin.math.abs(off)} ms"
+        // Audio panel, under the tracks.
+        osd.audioExtra = SoundMode.entries.mapIndexed { i, m ->
+            TrackOption(m.label, m.detail, -30 - i, 0, Sound.mode == m, section = if (i == 0) "Sound" else null)
+        } + listOf(
+            TrackOption("Sound earlier", "−50 ms  ·  $sync", -20, 0, false, section = "Audio sync"),
+            TrackOption("Sound later", "+50 ms  ·  $sync", -21, 0, false),
+            TrackOption("Reset audio sync", "Saved for every video", -22, 0, false),
+        )
+        // Video panel.
+        osd.playback = aspects.mapIndexed { i, (key, label, detail) ->
+            TrackOption(label, detail, -40 - i, 0, graph.prefs.aspectMode == key, section = if (i == 0) "Picture" else null)
+        } + speeds.mapIndexed { i, sp ->
+            TrackOption(if (sp == 1f) "Normal speed" else "${sp.toString().removeSuffix(".0")}×", "", -10 - i, 0, kotlin.math.abs(speed - sp) < 0.01f, section = if (i == 0) "Speed" else null)
+        }
+    }
+
+    private fun applyPlayback(opt: TrackOption) {
+        val p = player ?: return
+        when (val g = opt.groupIndex) {
+            in -15..-10 -> p.setPlaybackSpeed(speeds[-10 - g])
+            in -32..-30 -> setSound(SoundMode.entries[-30 - g])
+            in -43..-40 -> { graph.prefs.aspectMode = aspects[-40 - g].first; AppLog.i("player", "picture: ${aspects[-40 - g].second}"); applyAspect() }
+            -20, -21, -22 -> {
+                AudioSync.offsetMs = when (g) {
+                    -20 -> (AudioSync.offsetMs - 50).coerceAtLeast(-2000)
+                    -21 -> (AudioSync.offsetMs + 50).coerceAtMost(2000)
+                    else -> 0
+                }
+                graph.prefs.audioOffsetMs = AudioSync.offsetMs
+                (player as? MpvPlayer)?.syncAudio()
+            }
+        }
+        loadPlayback()
+    }
+
+    private val aspects = listOf(
+        Triple("fit", "Fit", "Whole picture, black bars if needed"),
+        Triple("fill", "Fill", "Fills the screen, trims the edges"),
+        Triple("stretch", "Stretch", "Fills the screen, out of shape"),
+        Triple("zoom", "Zoom", "A third bigger, for boxed-in video"),
+    )
+
+    /** Player › Picture (remembered on this device): how the video sits on the screen. */
+    private fun applyAspect() {
+        val mode = graph.prefs.aspectMode
+        view.resizeMode = when (mode) {
+            "fill" -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            "stretch" -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FILL
+            else -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+        val scale = if (mode == "zoom") 1.333f else 1f
+        view.findViewById<android.view.View>(androidx.media3.ui.R.id.exo_content_frame)?.let { it.scaleX = scale; it.scaleY = scale }
+        (player as? MpvPlayer)?.setStretch(mode == "stretch")
+    }
+
+    /**
+     * Player › Sound. Remembered on this device. The audio output is set up again so the change
+     * takes effect (and so Dolby/DTS goes back to passthrough with Original).
+     */
+    private fun setSound(mode: SoundMode) {
+        if (mode == Sound.mode) return
+        Sound.mode = mode
+        graph.prefs.soundMode = mode.key
+        AppLog.i("player", "sound: ${mode.label}")
+        (player as? MpvPlayer)?.let { it.applySound(); return }
+        val p = player ?: return
+        // Turning audio off and back on makes the player pick its decoder and output afresh.
+        val params = p.trackSelectionParameters
+        p.trackSelectionParameters = params.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build()
+        handler.postDelayed({
+            val q = player ?: return@postDelayed
+            q.trackSelectionParameters = q.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false).build()
+        }, 300)
+    }
+
+    // ---------------------------------------------------------------- audio & subtitles
+
+    private fun langName(code: String?): String {
+        if (code.isNullOrBlank() || code == "und") return ""
+        return runCatching { java.util.Locale.forLanguageTag(code).getDisplayLanguage(java.util.Locale.ENGLISH) }.getOrNull()?.takeIf { it.isNotBlank() } ?: code
+    }
+
+    private fun loadTracks() {
+        val p = player ?: return
+        val audio = mutableListOf<TrackOption>()
+        val subs = mutableListOf<TrackOption>()
+        val textDisabled = p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+        var anyText = false
+        p.currentTracks.groups.forEachIndexed { gi, g ->
+            for (ti in 0 until g.length) {
+                if (!g.isTrackSupported(ti)) continue
+                val f = g.getTrackFormat(ti)
+                val lang = langName(f.language)
+                when (g.type) {
+                    C.TRACK_TYPE_AUDIO -> {
+                        val codec = when (f.sampleMimeType) {
+                            MimeTypes.AUDIO_AC3 -> "Dolby Digital"
+                            MimeTypes.AUDIO_E_AC3, MimeTypes.AUDIO_E_AC3_JOC -> "Dolby Digital+"
+                            MimeTypes.AUDIO_TRUEHD -> "TrueHD"
+                            MimeTypes.AUDIO_DTS, MimeTypes.AUDIO_DTS_HD, MimeTypes.AUDIO_DTS_EXPRESS -> "DTS"
+                            MimeTypes.AUDIO_AAC -> "AAC"
+                            MimeTypes.AUDIO_OPUS -> "Opus"
+                            MimeTypes.AUDIO_FLAC -> "FLAC"
+                            else -> ""
+                        }
+                        val ch = when (f.channelCount) { 1 -> "Mono"; 2 -> "Stereo"; 6 -> "5.1"; 8 -> "7.1"; Format.NO_VALUE -> ""; else -> "${f.channelCount}ch" }
+                        // The track's name in plain English ("Castellano" -> Spain, "Audiodescripción" -> Audio description).
+                        val kind = TrackNames.describe(f.label, roleFlags = f.roleFlags)
+                        audio += TrackOption(
+                            lang.ifBlank { f.label ?: "Track ${audio.size + 1}" },
+                            ((if (lang.isNotBlank()) kind.notes else emptyList()) + listOfNotNull(codec.ifBlank { null }, ch.ifBlank { null })).joinToString("  ·  "),
+                            gi, ti, g.isTrackSelected(ti),
+                        )
+                    }
+                    C.TRACK_TYPE_TEXT -> {
+                        // Forced by the file's flag or by its name in any of the common languages ("Inglés Forzados").
+                        val kind = TrackNames.describe(f.label, f.selectionFlags and C.SELECTION_FLAG_FORCED != 0, f.roleFlags)
+                        val sel = !textDisabled && g.isTrackSelected(ti)
+                        if (sel) anyText = true
+                        subs += TrackOption(
+                            lang.ifBlank { f.label ?: "Subtitles ${subs.size + 1}" } + if (kind.forced) " (Forced)" else "",
+                            (if (lang.isNotBlank()) kind.notes else emptyList()).joinToString("  ·  "),
+                            gi, ti, sel,
+                        )
+                    }
+                }
+            }
+        }
+        osd.audio = audio.mapIndexed { i, o -> if (i == 0) o.copy(section = "Track") else o }
+        // Last row: look the subtitles up online (not for trailers).
+        val search = if (!trailer && tmdbId > 0) listOf(TrackOption("Search subtitles…", "OpenSubtitles", -2, -1, false)) else emptyList()
+        osd.subs = listOf(TrackOption("Off", "", -1, -1, !anyText)) + subs + search
+        loadPlayback()
+    }
+
+    private val clearSeekBubble = Runnable { osd.seekBubble = null }
+
+    /** Phones: double-tap skipping. Jumps straight away and counts up in the bubble ("+30s"). */
+    private fun seekTap(dir: Int, taps: Int) {
+        val p = player ?: return
+        val prev = osd.seekBubble?.takeIf { it.first == dir }?.second ?: 0
+        val step = 30 * taps
+        val dur = p.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
+        p.seekTo((p.currentPosition + dir * step * 1000L).coerceIn(0L, dur))
+        osd.seekBubble = dir to (prev + step)
+        handler.removeCallbacks(clearSeekBubble)
+        handler.postDelayed(clearSeekBubble, 900)
+    }
+
+    /** The list shown in panel [c]: 0 Audio (tracks, then Sound and Audio sync), 1 Subtitles, 2 Video. */
+    private fun panelList(c: Int): List<TrackOption> = when (c) { 0 -> osd.audio + osd.audioExtra; 1 -> osd.subs; else -> osd.playback }
+
+    private fun openTracks(c: Int) {
+        loadTracks()
+        osd.trackColumn = c
+        osd.trackRow = panelList(c).indexOfFirst { it.selected }.coerceAtLeast(0)
+        osd.tracksOpen = true
+    }
+
+    private fun switchPanel(c: Int) {
+        if (c == osd.trackColumn) return
+        osd.trackColumn = c
+        osd.trackRow = panelList(c).indexOfFirst { it.selected }.coerceAtLeast(0)
+    }
+
+    private fun selectTrack() {
+        val p = player ?: return
+        val col = osd.trackColumn
+        if (col == 2) { osd.playback.getOrNull(osd.trackRow)?.let { applyPlayback(it) }; return }
+        if (col == 0 && osd.trackRow >= osd.audio.size) { osd.audioExtra.getOrNull(osd.trackRow - osd.audio.size)?.let { applyPlayback(it) }; return }
+        val opt = (if (col == 0) osd.audio else osd.subs).getOrNull(osd.trackRow) ?: return
+        if (col == 1 && opt.groupIndex == -2) { openSubSearch(); return }
+        val b = p.trackSelectionParameters.buildUpon()
+        if (col == 1 && opt.groupIndex < 0) {
+            b.clearOverridesOfType(C.TRACK_TYPE_TEXT).setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+        } else {
+            val group = p.currentTracks.groups.getOrNull(opt.groupIndex) ?: return
+            val trackType = if (col == 0) C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_TEXT
+            b.setTrackTypeDisabled(trackType, false)
+                .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, opt.trackIndex))
+        }
+        p.trackSelectionParameters = b.build()
+        // The selection flags update once the player has applied it.
+        handler.postDelayed({ loadTracks() }, 300)
+    }
+
+    private fun tracksKey(code: Int): Boolean {
+        val list = panelList(osd.trackColumn)
+        when (code) {
+            KeyEvent.KEYCODE_DPAD_UP -> osd.trackRow = (osd.trackRow - 1).coerceAtLeast(0)
+            KeyEvent.KEYCODE_DPAD_DOWN -> osd.trackRow = (osd.trackRow + 1).coerceAtMost((list.size - 1).coerceAtLeast(0))
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                switchPanel((osd.trackColumn + if (code == KeyEvent.KEYCODE_DPAD_LEFT) -1 else 1).coerceIn(0, 2))
+            }
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> selectTrack()
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
+                osd.tracksOpen = false
+                showOsd(Zone.BUTTONS)
+                // Back on the button of the panel that was open.
+                val b = listOf(OsdButton.AUDIO, OsdButton.SUBS, OsdButton.VIDEO)[osd.trackColumn.coerceIn(0, 2)]
+                osd.buttons.indexOf(b).takeIf { it >= 0 }?.let { osd.button = it }
+            }
+            else -> return false
+        }
+        return true
+    }
+
+    /** How a link is fetched: ValFlix's connection, plus the Easynews sign-in for Easynews files. */
+    private fun dataSourceFor(url: String): OkHttpDataSource.Factory = OkHttpDataSource.Factory(Http.client)
+        .setUserAgent(intent.getStringExtra("userAgent") ?: Http.USER_AGENT)
+        .apply {
+            // Easynews files that didn't redirect elsewhere still need the account's sign-in.
+            val host = runCatching { android.net.Uri.parse(url).host.orEmpty() }.getOrDefault("")
+            if (host.endsWith("easynews.com") && graph.easynews.configured) {
+                setDefaultRequestProperties(mapOf("Authorization" to graph.easynews.authHeader()))
+            }
+        }
+
+    /** Back out of the player (not a failure): with Autoplay the sources list is skipped on the way out. */
+    private fun closeByBack() {
+        PlaybackSession.closedByBack = true
+        finish()
+    }
+
+    // ---------------------------------------------------------------- sources
+
+    private fun sourceDetail(src: com.adamsbuilds.valflix.scrape.Source): String {
+        val names = PlaybackSession.debridNames
+        val via = when {
+            src.directUrl != null -> src.provider
+            src.cachedOn.isNotEmpty() -> src.cachedOn.joinToString(" / ") { names[it] ?: it.uppercase() }
+            else -> src.provider
+        }
+        val size = if (src.sizeGb > 0) "%.1f GB".format(src.sizeGb) else null
+        return listOfNotNull(src.quality, size, src.tags.take(4).joinToString(" ").ifBlank { null }, via).joinToString("  ·  ")
+    }
+
+    private fun openSources() {
+        val list = PlaybackSession.sources
+        if (list.isEmpty()) return
+        val playing = PlaybackSession.playingHash
+        osd.srcList = list.map { com.adamsbuilds.valflix.player.SourceOption(it.name, sourceDetail(it), it.key == playing) }
+        osd.srcIndex = list.indexOfFirst { it.key == playing }.coerceAtLeast(0)
+        osd.srcBusy = -1
+        osd.sourcesOpen = true
+    }
+
+    private fun sourcesKey(code: Int): Boolean {
+        when (code) {
+            KeyEvent.KEYCODE_DPAD_UP -> osd.srcIndex = (osd.srcIndex - 1).coerceAtLeast(0)
+            KeyEvent.KEYCODE_DPAD_DOWN -> osd.srcIndex = (osd.srcIndex + 1).coerceAtMost((osd.srcList.size - 1).coerceAtLeast(0))
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> switchSource(osd.srcIndex)
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> { osd.sourcesOpen = false; showOsd(Zone.BUTTONS) }
+            else -> return false
+        }
+        return true
+    }
+
+    /** The source playing before a switch, kept until the new one starts. */
+    private class SwitchBack(
+        val url: String,
+        val hash: String?,
+        val pos: Long,
+        val cleanup: List<Pair<String, suspend () -> Unit>>,
+        val to: com.adamsbuilds.valflix.scrape.Source,
+        val via: String?,
+        /** The old one had stopped too, so it isn't gone back to. */
+        val dead: Boolean,
+    )
+
+    /** When the picked source was swapped in. */
+    private var switchAt = 0L
+
+    /** Gets the chosen source's link and swaps it in, carrying on from the same point. */
+    private fun switchSource(i: Int) {
+        val src = PlaybackSession.sources.getOrNull(i) ?: return
+        val q = PlaybackSession.query ?: return
+        if (src.key == PlaybackSession.playingHash) { osd.sourcesOpen = false; return }
+        if (osd.srcBusy >= 0 || switchBack != null || recovering) return
+        osd.srcBusy = i
+        // Offcloud items made for the source playing now stay until the new one has started.
+        val before = com.adamsbuilds.valflix.debrid.PlaybackCleanup.take()
+        scope.launch {
+            val r = graph.sources.resolve(src, q)
+            osd.srcBusy = -1
+            val exo = player
+            if (exo == null || r == null) {
+                com.adamsbuilds.valflix.debrid.PlaybackCleanup.restore(before)
+                if (exo != null) Toast.makeText(this@PlayerActivity, "That source wouldn't play. Pick another.", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            val pos = exo.currentPosition
+            saveProgress()
+            AppLog.i("player", "switching source to ${src.name.take(80)} at ${formatMs(pos)}")
+            // The one playing now had stopped (failed, or stuck with nothing coming in): if the new
+            // one won't play either, there's nothing to go back to.
+            val oldDead = exo.playerError != null || startedUrl != playUrl ||
+                (exo.playbackState == Player.STATE_BUFFERING && stallSince > 0L && System.currentTimeMillis() - stallSince > 10_000)
+            switchBack = SwitchBack(playUrl, PlaybackSession.playingHash, pos, before, src, playingVia, oldDead)
+            switchAt = System.currentTimeMillis()
+            playingVia = r.second
+            PlaybackSession.playingHash = src.key
+            osd.sourcesOpen = false
+            loadUrl(exo, r.first, pos, fresh = true)
+        }
+    }
+
+    /**
+     * For the log only: when a video server can't be reached, whether other sites can, which tells
+     * a server (or the route to it) that's down apart from the TV having no internet.
+     */
+    private fun checkInternet(host: String?) {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            val t0 = System.currentTimeMillis()
+            val ok = runCatching {
+                val req = okhttp3.Request.Builder().url("https://www.google.com/generate_204").head().build()
+                Http.client.newCall(req).execute().use { it.code in 200..399 }
+            }.getOrDefault(false)
+            val ms = System.currentTimeMillis() - t0
+            if (ok) AppLog.w("player", "$host can't be reached, but other sites answer ($ms ms): the server, or the route to it from this device, is down")
+            else AppLog.w("player", "$host can't be reached, and other sites don't answer either: this device looks offline")
+        }
+    }
+
+    /** The picked source started: forget the old one (and remove what was made just for it). */
+    private fun switched(b: SwitchBack) {
+        switchBack = null
+        com.adamsbuilds.valflix.debrid.PlaybackCleanup.run(b.cleanup)
+        PlaybackSession.rememberKey?.let { graph.prefs.set(it, b.to.key + "\n" + b.to.name) }
+        Toast.makeText(this, "Switched source", Toast.LENGTH_SHORT).show()
+    }
+
+    /** The picked source wouldn't play: go back to the one that was playing, at the same point. */
+    private fun revertSwitch(why: String): Boolean {
+        val b = switchBack ?: return false
+        val exo = player ?: return false
+        switchBack = null
+        // It's dropped from the Sources list, and anything made just for it is removed.
+        PlaybackSession.sources = PlaybackSession.sources.filter { it.key != b.to.key }
+        com.adamsbuilds.valflix.debrid.PlaybackCleanup.run(com.adamsbuilds.valflix.debrid.PlaybackCleanup.take())
+        com.adamsbuilds.valflix.debrid.PlaybackCleanup.restore(b.cleanup)
+        playingVia = b.via
+        if (b.dead) {
+            // The old one had stopped as well: stay put, at the same point, and offer the list again
+            // (the old one included, in case its server is back).
+            AppLog.w("player", "switched source didn't play ($why); the previous one had stopped too, so Sources is shown again")
+            PlaybackSession.playingHash = null
+            if (exo is ExoPlayer) { exo.stop(); exo.seekTo(b.pos) }
+            osd.sourcesOpen = true
+            showOsd()
+            Toast.makeText(this, "That source wouldn't play either. Pick another.", Toast.LENGTH_LONG).show()
+            return true
+        }
+        PlaybackSession.playingHash = b.hash
+        AppLog.w("player", "switched source didn't play ($why), going back to the previous one")
+        loadUrl(exo, b.url, b.pos, fresh = true)
+        Toast.makeText(this, "That source wouldn't play, so you're back on the one you were watching.", Toast.LENGTH_LONG).show()
+        return true
+    }
+
+    /** Set once the current source has been retried through another debrid after failing to start. */
+    private var startRetried = false
+
+    /**
+     * A debrid's link that's refused before anything plays (HTTP 416, 404, 403, or its server can't
+     * be reached) when the torrent is cached on another linked debrid too: tries it once through
+     * that one, from the start. A row pinned to one debrid (a debrid filter) isn't moved.
+     */
+    private fun startElsewhere(error: PlaybackException): Boolean {
+        if (startRetried) return false
+        val code = error.errorCode
+        val dead = code == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+            code == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ||
+            code == PlaybackException.ERROR_CODE_IO_NO_PERMISSION || ConnectPolicy.isConnectFailure(error)
+        if (!dead) return false
+        val src = PlaybackSession.sources.firstOrNull { it.key == PlaybackSession.playingHash } ?: return false
+        if (src.isDirect || src.pinned != null || src.cachedOn.size < 2) return false
+        val q = PlaybackSession.query ?: return false
+        val failedVia = playingVia ?: return false
+        startRetried = true
+        AppLog.w("player", "$failedVia's link failed before playing (${error.errorCodeName}): trying the same source through another debrid")
+        Toast.makeText(this, "$failedVia couldn't play it. Trying another debrid…", Toast.LENGTH_SHORT).show()
+        osd.buffering = true
+        scope.launch {
+            val r = graph.sources.resolve(src, q, avoid = failedVia)
+            val p = player
+            if (r == null || r.second == failedVia || p == null) {
+                PlaybackEvents.lastFailedUrl = playUrl
+                Toast.makeText(this@PlayerActivity, "Playback failed (${error.errorCodeName}). Try another source or an external player.", Toast.LENGTH_LONG).show()
+                finish()
+                return@launch
+            }
+            playingVia = r.second
+            loadUrl(p, r.first, 0L, fresh = false)
+        }
+        return true
+    }
+
+    /**
+     * After the connection drops mid-play: first just reconnect, then get a fresh link for the same
+     * source. Two tries; after a minute of smooth playback it gets two tries again. When the server
+     * couldn't be connected to at all, reconnecting to it is skipped, and the fresh link comes from
+     * another linked service the file is cached on, if there is one.
+     */
+    private fun recover(error: PlaybackException): Boolean {
+        if (recovering) return true
+        val code = error.errorCode
+        if (code !in 2000..2999) return false // network/file errors only, not decoding ones
+        val exo = player ?: return false
+        val pos = exo.currentPosition
+        // An expired or refused link won't come back by reconnecting: go straight to a fresh one.
+        val unreachable = ConnectPolicy.isConnectFailure(error)
+        val deadLink = code == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+            code == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ||
+            code == PlaybackException.ERROR_CODE_IO_NO_PERMISSION || unreachable
+        val attempt = if (deadLink) maxOf(recoveries, 1) else recoveries
+        if (attempt >= 2) return false
+        recoveries = attempt + 1
+        recoveredAt = System.currentTimeMillis()
+        if (attempt == 0) {
+            AppLog.w("player", "reconnecting at ${formatMs(pos)} after ${error.errorCodeName}")
+            Toast.makeText(this, "Connection dropped. Reconnecting…", Toast.LENGTH_SHORT).show()
+            exo.prepare()
+            exo.playWhenReady = true
+            return true
+        }
+        val src = PlaybackSession.sources.firstOrNull { it.key == PlaybackSession.playingHash } ?: return false
+        val q = PlaybackSession.query ?: return false
+        AppLog.w("player", "getting a fresh link at ${formatMs(pos)} after ${error.errorCodeName}")
+        Toast.makeText(this, "Getting a fresh link…", Toast.LENGTH_SHORT).show()
+        recovering = true
+        osd.buffering = true
+        val avoid = playingVia.takeIf { unreachable }
+        scope.launch {
+            val r = graph.sources.resolve(src, q, avoid = avoid)
+            recovering = false
+            if (r != null) playingVia = r.second
+            val p = player ?: return@launch
+            if (r == null) {
+                PlaybackEvents.lastFailedUrl = playUrl
+                Toast.makeText(this@PlayerActivity, "Playback failed (${error.errorCodeName}). Try another source or an external player.", Toast.LENGTH_LONG).show()
+                finish()
+                return@launch
+            }
+            loadUrl(p, r.first, pos, fresh = false)
+        }
+        return true
+    }
+
+    /**
+     * Audio that fails mid-play gets two more tries on the same file, from the same point: first
+     * ValFlix's FFmpeg decoder in place of the TV's for that format, then plain PCM with no
+     * passthrough. Only after that does the source count as failed.
+     */
+    private fun recoverAudio(error: PlaybackException): Boolean {
+        if (trailer) return false
+        if (player is MpvPlayer) return false
+        val mime = AudioDecoders.failedAudio(error, exoPlayer?.audioFormat?.sampleMimeType) ?: return false
+        val exo = player ?: return false
+        val pos = exo.currentPosition
+        val name = mime.substringAfter('/').ifBlank { "audio" }
+        when {
+            audioStep == 0 && mime.isNotBlank() && mime !in AudioDecoders.avoidDevice &&
+                graph.prefs.audioDecoders != "device_only" && AudioDecoders.ffmpegDecodes(mime) -> {
+                AudioDecoders.avoidDevice += mime
+                AppLog.w("player", "audio ($name) failed on the TV's decoder (${error.errorCodeName}): using ValFlix's decoder at ${formatMs(pos)}")
+            }
+            !AudioDecoders.pcmOnly -> {
+                AudioDecoders.pcmOnly = true
+                if (mime.isNotBlank() && graph.prefs.audioDecoders != "device_only" && AudioDecoders.ffmpegDecodes(mime)) AudioDecoders.avoidDevice += mime
+                AppLog.w("player", "audio ($name) failed again (${error.errorCodeName}): passthrough off, plain PCM at ${formatMs(pos)}")
+            }
+            else -> return false
+        }
+        audioStep++
+        Toast.makeText(this, "Audio problem. Trying another audio decoder…", Toast.LENGTH_SHORT).show()
+        exo.prepare()
+        exo.playWhenReady = true
+        return true
+    }
+
+    /** The TV's video decoder couldn't start or keep decoding this file. */
+    private fun videoDecoderFailed(error: PlaybackException): Boolean {
+        val ex = error as? androidx.media3.exoplayer.ExoPlaybackException ?: return false
+        val f = ex.rendererFormat ?: return false
+        val mime = f.sampleMimeType ?: return false
+        // 4K AV1 is skipped, not handed over: mpv would decode it on the CPU too, far too slowly.
+        if (Codecs.av1TooHeavy(f)) return false
+        return MimeTypes.isVideo(mime) && error.errorCode in 4001..4005
+    }
+
+    /** Set once the backup player has taken over, so it's only tried once per play. */
+    private var usedMpv = false
+
+    /**
+     * Hands the current link to the backup player (mpv) from the same point: for video the TV can't
+     * decode. False when it isn't available, is switched off, or already took over.
+     */
+    private fun switchToMpv(why: String, announce: Boolean = true): Boolean {
+        if (trailer || usedMpv || player is MpvPlayer || !MpvPlayer.available) return false
+        if (graph.prefs.playerEngine == "exo_only") return false
+        val old = exoPlayer ?: return false
+        val pos = old.currentPosition.coerceAtLeast(0)
+        val item = old.currentMediaItem ?: MediaItem.fromUri(playUrl)
+        val headers = buildMap {
+            val host = runCatching { android.net.Uri.parse(playUrl).host.orEmpty() }.getOrDefault("")
+            if (host.endsWith("easynews.com") && graph.easynews.configured) put("Authorization", graph.easynews.authHeader())
+        }
+        val mpv = runCatching { MpvPlayer(this, intent.getStringExtra("userAgent") ?: Http.USER_AGENT, headers) }
+            .onFailure { AppLog.e("player", "backup player didn't start: ${it.message}") }
+            .getOrNull() ?: return false
+        usedMpv = true
+        AppLog.i("player", "switching to the backup player (mpv) at ${formatMs(pos)}: $why")
+        old.removeListener(playerListener)
+        old.release()
+        player = mpv
+        mpv.addListener(playerListener)
+        // Same audio/subtitle preferences as before.
+        mpv.trackSelectionParameters = old.trackSelectionParameters
+        view.player = mpv
+        mpv.setStretch(graph.prefs.aspectMode == "stretch")
+        // mpv draws straight onto the surface: no black cover over it while it starts.
+        view.setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+        videoFailed = false
+        languageChecked = false
+        warnedAudio = false
+        loadedSub = null
+        pendingSubLabel = null
+        mpv.playWhenReady = true
+        mpv.load(playUrl, pos, item)
+        if (announce) Toast.makeText(this, "This TV can't play this video itself. Using the backup player.", Toast.LENGTH_LONG).show()
+        return true
+    }
+
+    /** Plays [url] from [pos]. [fresh]: another file, so its audio/subtitles are picked again. */
+    private fun loadUrl(exo: Player, url: String, pos: Long, fresh: Boolean) {
+        // Another file gets its own try through another debrid.
+        if (fresh) startRetried = false
+        audioInits = 0
+        firstReadyAt = 0L
+        lastLoadAt = System.currentTimeMillis()
+        if (fresh && playUrl.isNotEmpty() && playUrl != url) logFrames("leaving that source")
+        if (fresh && playUrl != url) {
+            fpsListener?.let { exo.let { e -> (e as? ExoPlayer)?.clearVideoFrameMetadataListener(it) } }
+            fpsListener = null
+            measuredFps = 0f
+            // A different source can have a different frame rate (50 fps WEB vs 23.976 Blu-ray):
+            // with Match frame rate on, the screen is matched again to the new one.
+            if (playUrl.isNotEmpty()) frameRateDone = false
+        }
+        playUrl = url
+        // Downloaded subtitles belonged to the last file.
+        wasReady = false
+        DolbyVision.converted = null
+        loadedSub = null
+        pendingSubLabel = null
+        if (fresh) {
+            AudioDecoders.reset(graph.prefs.audioDecoders)
+            audioStep = 0
+            languageChecked = false
+            videoFailed = false
+            warnedAudio = false
+        }
+        val item = MediaItem.Builder()
+            .setUri(url)
+            .setMediaMetadata(MediaMetadata.Builder().setTitle(osd.title).setSubtitle(osd.subtitle).build())
+            .setSubtitleConfigurations(streamSubtitles(url))
+            .build()
+        if (exo is MpvPlayer) {
+            exo.load(url, pos.coerceAtLeast(0), item)
+            exo.playWhenReady = true
+            return
+        }
+        (exo as ExoPlayer).setMediaSource(
+            DefaultMediaSourceFactory(dataSourceFor(url), DolbyVision.Extractors()).setLoadErrorHandlingPolicy(ConnectPolicy()).setSubtitleParserFactory(SafeSubtitleParserFactory()).createMediaSource(item),
+            pos.coerceAtLeast(0),
+        )
+        exo.prepare()
+        exo.playWhenReady = true
+    }
+
+    /**
+     * Subtitle files an add-on sent along with its link (Plexio passes Plex's external subtitles).
+     * Only ones whose format can be told from the name or link are added.
+     */
+    private fun streamSubtitles(url: String): List<MediaItem.SubtitleConfiguration> {
+        val src = PlaybackSession.sources.firstOrNull { it.directUrl == url } ?: return emptyList()
+        return src.subtitles.mapNotNull { st ->
+            val hint = (st.label + " " + android.net.Uri.parse(st.url).path.orEmpty()).lowercase()
+            val mime = when {
+                "srt" in hint || "subrip" in hint -> MimeTypes.APPLICATION_SUBRIP
+                "vtt" in hint -> MimeTypes.TEXT_VTT
+                "ass" in hint.split(Regex("[^a-z]")) || "ssa" in hint -> MimeTypes.TEXT_SSA
+                else -> return@mapNotNull null
+            }
+            val word = st.label.substringBefore('(').trim().substringBefore(' ')
+            val lang = java.util.Locale.getAvailableLocales().firstOrNull { it.getDisplayLanguage(java.util.Locale.ENGLISH).equals(word, true) }?.language
+                ?: word.takeIf { it.length in 2..3 }?.lowercase()
+            MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(st.url))
+                .setMimeType(mime).setLabel(st.label).setLanguage(lang).build()
+        }.also { if (it.isNotEmpty()) AppLog.i("player", "${it.size} subtitle file(s) from the add-on") }
+    }
+
+    // ---------------------------------------------------------------- episodes
+
+    private fun openEpisodes() {
+        val d = session ?: return
+        val seasons = d.seasons.map { it.number }.filter { it >= 1 }.sorted()
+        osd.epSeasons = seasons
+        loadSeason(season ?: seasons.firstOrNull() ?: 1, focusCurrent = true)
+        osd.episodesOpen = true
+    }
+
+    private fun loadSeason(s: Int, focusCurrent: Boolean) {
+        osd.epSeason = s
+        osd.epList = emptyList()
+        scope.launch {
+            val list = PlaybackSession.episodes(graph, s)
+            if (osd.epSeason != s) return@launch
+            osd.epList = list
+            osd.epIndex = if (focusCurrent) list.indexOfFirst { it.number == episode && it.season == season }.coerceAtLeast(0) else 0
+        }
+    }
+
+    private fun changeSeason(d: Int) {
+        val i = osd.epSeasons.indexOf(osd.epSeason)
+        val target = osd.epSeasons.getOrNull(i + d) ?: return
+        loadSeason(target, focusCurrent = target == season)
+    }
+
+    private fun episodesKey(code: Int): Boolean {
+        when (code) {
+            KeyEvent.KEYCODE_DPAD_UP -> osd.epIndex = (osd.epIndex - 1).coerceAtLeast(0)
+            KeyEvent.KEYCODE_DPAD_DOWN -> osd.epIndex = (osd.epIndex + 1).coerceAtMost((osd.epList.size - 1).coerceAtLeast(0))
+            KeyEvent.KEYCODE_DPAD_LEFT -> changeSeason(-1)
+            KeyEvent.KEYCODE_DPAD_RIGHT -> changeSeason(1)
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER ->
+                osd.epList.getOrNull(osd.epIndex)?.let { playEpisode(it) }
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> { osd.episodesOpen = false; showOsd(Zone.BUTTONS) }
+            else -> return false
+        }
+        return true
+    }
+
+    /** Hands the episode back to the sources screen, which finds a source and starts it. */
+    private fun playEpisode(ep: com.adamsbuilds.valflix.tmdb.Episode) {
+        if (isFinishing) return
+        if (ep.season == season && ep.number == episode) {
+            osd.episodesOpen = false
+            return
+        }
+        PlaybackSession.pending = ep
+        saveProgress()
+        finish()
+    }
+
+    /**
+     * Clean, modern subtitles: white text with a soft shadow and no black box behind it, sized a
+     * little larger and lifted off the bottom edge. Ignores the file's own colours/boxes so every
+     * source looks the same (and the device's caption style doesn't add a background).
+     */
+    private fun styleSubtitles(view: PlayerView) {
+        view.subtitleView?.apply {
+            setApplyEmbeddedStyles(false)
+            setApplyEmbeddedFontSizes(false)
+            setStyle(
+                androidx.media3.ui.CaptionStyleCompat(
+                    android.graphics.Color.WHITE,
+                    android.graphics.Color.TRANSPARENT,
+                    android.graphics.Color.TRANSPARENT,
+                    androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                    0xE6000000.toInt(),
+                    android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL),
+                )
+            )
+            setFractionalTextSize(androidx.media3.ui.SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * 1.08f)
+            setBottomPaddingFraction(0.09f)
+        }
+    }
+
+    /** Touch controls or remote controls, after Settings › Visual Style (Auto decides from the device). */
+    private fun isTouchDevice(): Boolean = when (graph.prefs.visualStyle) {
+        "tv" -> false
+        "touch" -> true
+        else -> !com.adamsbuilds.valflix.ui.isTelevision(this) && packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+    }
+
+    /** True full screen: no status or navigation bar over the video (swipe from an edge to peek). */
+    private fun hideSystemBars() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= 28) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            hide(WindowInsetsCompat.Type.systemBars())
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars()
+    }
+
+    private fun formatMs(ms: Long): String {
+        val s = ms / 1000
+        return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, (s % 3600) / 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
+    }
+
+    /** Anime playing, with a dub or sub preference set ("" otherwise). */
+    private val animePreference: String
+        get() = if (session?.isAnime == true) graph.prefs.animeAudio else ""
+
+    /** Audio languages to look for, most wanted first (empty = the file's default track). */
+    private fun audioLanguages(): List<String> {
+        val prefs = graph.prefs
+        val mine = listOf(prefs.audioLanguage, prefs.audioLanguage2).filter { it.isNotBlank() }.distinct()
+        return when (animePreference) {
+            // Dub: your language (English if you haven't picked one).
+            "dub" -> mine.ifEmpty { listOf("en") }
+            // Sub: the original Japanese/Chinese/Korean track.
+            "sub" -> listOfNotNull(session?.originalLanguage?.takeIf { it.isNotBlank() } ?: "ja")
+            else -> mine
+        }
+    }
+
+    /** The language full subtitles should be in when the audio isn't yours. */
+    private fun foreignSubsLanguage(): String? {
+        val prefs = graph.prefs
+        prefs.foreignSubs.takeIf { it.isNotBlank() }?.let { return it }
+        // Prefer sub on anime means subtitles, even without the foreign-audio setting.
+        if (animePreference == "sub") return prefs.audioLanguage.ifBlank { "en" }
+        return null
+    }
+
+    /** Default audio/subtitle choices from Settings › Sources & Playback. */
+    private fun applyLanguagePrefs(exo: Player) {
+        val prefs = graph.prefs
+        val b = exo.trackSelectionParameters.buildUpon()
+        audioLanguages().takeIf { it.isNotEmpty() }?.let { b.setPreferredAudioLanguages(*it.toTypedArray()) }
+        when (val sub = prefs.subtitleMode) {
+            // No language and both flags ignored = nothing picked automatically; the subtitle button still works.
+            "off" -> b.setPreferredTextLanguage(null)
+                .setIgnoredTextSelectionFlags(C.SELECTION_FLAG_DEFAULT or C.SELECTION_FLAG_FORCED)
+            "forced" -> b.setPreferredTextLanguage(null)
+                .setIgnoredTextSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+            else -> b.setPreferredTextLanguage(sub)
+                .setIgnoredTextSelectionFlags(0)
+                .setSelectUndeterminedTextLanguage(false)
+        }
+        exo.trackSelectionParameters = b.build()
+    }
+
+    /** Same language, whatever the spelling ("en", "eng", "en-US"). */
+    private fun sameLanguage(a: String?, b: String?): Boolean {
+        if (a.isNullOrBlank() || b.isNullOrBlank()) return false
+        fun norm(x: String) = runCatching { java.util.Locale.forLanguageTag(x.replace('_', '-')).isO3Language }.getOrNull()?.ifBlank { null }
+            ?: x.lowercase().take(3)
+        return norm(a) == norm(b)
+    }
+
+    private var languageChecked = false
+
+    /** What a file's audio tracks are (logged once a play): codec, channels, language, and which one plays. */
+    private var audioLogged: String? = null
+
+    private fun logAudioTracks(tracks: Tracks) {
+        val groups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+        if (groups.isEmpty()) return
+        val lines = groups.flatMapIndexed { gi, g ->
+            (0 until g.length).map { i ->
+                val f = g.getTrackFormat(i)
+                val codec = when (f.sampleMimeType) {
+                    androidx.media3.common.MimeTypes.AUDIO_E_AC3_JOC -> "DD+ Atmos (E-AC3 JOC)"
+                    androidx.media3.common.MimeTypes.AUDIO_E_AC3 -> "DD+ (E-AC3)"
+                    androidx.media3.common.MimeTypes.AUDIO_AC3 -> "Dolby Digital (AC3)"
+                    androidx.media3.common.MimeTypes.AUDIO_AC4 -> "Dolby AC-4"
+                    androidx.media3.common.MimeTypes.AUDIO_TRUEHD -> "TrueHD"
+                    androidx.media3.common.MimeTypes.AUDIO_DTS, androidx.media3.common.MimeTypes.AUDIO_DTS_HD, androidx.media3.common.MimeTypes.AUDIO_DTS_EXPRESS -> "DTS (${f.sampleMimeType?.substringAfter('/')})"
+                    androidx.media3.common.MimeTypes.AUDIO_AAC -> "AAC"
+                    else -> f.sampleMimeType?.substringAfter('/') ?: "?"
+                }
+                val bits = listOfNotNull(
+                    "#${gi + 1}",
+                    f.language ?: "und",
+                    f.label?.takeIf { it.isNotBlank() }?.let { "\"$it\"" },
+                    codec,
+                    if (f.channelCount > 0) "${f.channelCount}ch" else null,
+                    if (f.bitrate > 0) "${f.bitrate / 1000}kbps" else null,
+                    if ((f.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0) "default" else null,
+                    if (!g.isTrackSupported(i)) "can't play" else null,
+                    if (g.isTrackSelected(i)) "<- playing" else null,
+                )
+                bits.joinToString(" ")
+            }
+        }
+        val summary = lines.joinToString(" | ")
+        if (summary == audioLogged) return
+        audioLogged = summary
+        AppLog.i("player", "audio tracks: $summary")
+    }
+
+    private fun audioEncodingName(enc: Int): String = when (enc) {
+        C.ENCODING_AC3 -> "Dolby Digital"
+        C.ENCODING_E_AC3 -> "DD+"
+        C.ENCODING_E_AC3_JOC -> "DD+ Atmos"
+        C.ENCODING_AC4 -> "AC-4"
+        C.ENCODING_DOLBY_TRUEHD -> "TrueHD"
+        C.ENCODING_DTS -> "DTS"
+        C.ENCODING_DTS_HD -> "DTS-HD"
+        else -> "encoding $enc"
+    }
+
+    /**
+     * Once the file's tracks are known: full subtitles when the audio isn't your language (if that's
+     * switched on), and a heads-up when you prefer dubs and this anime file has no dub.
+     */
+    private fun checkLanguages(exo: Player, tracks: Tracks) {
+        if (languageChecked || trailer) return
+        val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+        if (audioGroups.isEmpty()) return
+        languageChecked = true
+        preferFirstAudioTrack(exo, audioGroups)
+        pickSubtitles(exo, tracks)
+        autoFetchSubtitles(tracks)
+        val prefs = graph.prefs
+        val mine = prefs.audioLanguage.ifBlank { "en" }
+
+        if (animePreference == "dub") {
+            val wanted = audioLanguages()
+            val hasDub = audioGroups.any { g -> (0 until g.length).any { i -> wanted.any { sameLanguage(g.getTrackFormat(i).language, it) } } }
+            if (!hasDub) {
+                val name = java.util.Locale.forLanguageTag(wanted.first()).getDisplayLanguage(java.util.Locale.ENGLISH).ifBlank { "English" }
+                osd.notice = "No $name audio in this file"
+                scope.launch {
+                    kotlinx.coroutines.delay(12_000)
+                    osd.notice = null
+                }
+            }
+        }
+
+        val subsLang = foreignSubsLanguage() ?: return
+        val playing = audioGroups.firstOrNull { it.isSelected }?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it).language } }
+        // Unknown audio language: leave subtitles as they are.
+        if (playing.isNullOrBlank() || playing == "und") return
+        if (sameLanguage(playing, mine) || sameLanguage(playing, prefs.audioLanguage2)) return
+        // The best full subtitle track in that language: not forced-only or commentary; plain before SDH.
+        val full = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.flatMap { g -> (0 until g.length).map { g to it } }
+            .filter { (g, i) -> g.isTrackSupported(i) && sameLanguage(g.getTrackFormat(i).language, subsLang) && !trackKind(g, i).special }
+        val (bestGroup, index) = full.firstOrNull { (g, i) -> !trackKind(g, i).sdh } ?: full.firstOrNull() ?: return
+        val group = bestGroup.mediaTrackGroup
+        AppLog.i("player", "audio is $playing: turning on $subsLang subtitles")
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .setOverrideForType(androidx.media3.common.TrackSelectionOverride(group, index))
+            .build()
+    }
+
+    private fun trackKind(g: Tracks.Group, i: Int): TrackKind = g.getTrackFormat(i).let {
+        TrackNames.describe(it.label, it.selectionFlags and C.SELECTION_FLAG_FORCED != 0, it.roleFlags)
+    }
+
+    /**
+     * The file's flags alone don't say which subtitle track is which when a release only names them
+     * ("Inglés Forzados", "Inglés Completos"). Forced only: the forced track in the audio's language
+     * comes on. A subtitle language: its full track (not forced or commentary; plain before SDH).
+     */
+    private fun pickSubtitles(exo: Player, tracks: Tracks) {
+        val mode = graph.prefs.subtitleMode
+        if (mode.isBlank() || mode == "off") return
+        val text = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.flatMap { g -> (0 until g.length).map { g to it } }
+            .filter { (g, i) -> g.isTrackSupported(i) }
+        if (text.isEmpty()) return
+        val textOff = exo.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+        val selected = if (textOff) null else text.firstOrNull { (g, i) -> g.isTrackSelected(i) }
+        val want = if (mode == "forced") {
+            val audioLang = tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+                ?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it).language } }
+            if (audioLang.isNullOrBlank() || audioLang == "und") return
+            if (selected != null && trackKind(selected.first, selected.second).let { it.forced && !it.commentary }) return
+            text.firstOrNull { (g, i) ->
+                val k = trackKind(g, i)
+                k.forced && !k.commentary && sameLanguage(g.getTrackFormat(i).language, audioLang)
+            } ?: return
+        } else {
+            val full = text.filter { (g, i) -> sameLanguage(g.getTrackFormat(i).language, mode) && !trackKind(g, i).special }
+            if (full.isEmpty()) return
+            val best = full.firstOrNull { (g, i) -> !trackKind(g, i).sdh } ?: full.first()
+            if (selected != null && sameLanguage(selected.first.getTrackFormat(selected.second).language, mode) &&
+                !trackKind(selected.first, selected.second).special && (trackKind(selected.first, selected.second).sdh == trackKind(best.first, best.second).sdh)
+            ) return
+            best
+        }
+        if (selected != null && selected.first === want.first && selected.second == want.second) return
+        val f = want.first.getTrackFormat(want.second)
+        AppLog.i("player", "subtitles: picking \"${f.label ?: f.language}\" (${if (mode == "forced") "forced" else "full $mode"})")
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .setOverrideForType(TrackSelectionOverride(want.first.mediaTrackGroup, want.second))
+            .build()
+    }
+
+    /**
+     * Among tracks in the language that was picked (your audio language settings decide that) with
+     * the same number of channels, play the one the file marks as default, else the first in the
+     * file, like Kodi, rather than the highest bitrate. Extra high-bitrate tracks some releases add
+     * can be ones a soundbar can't decode, which plays as silence.
+     */
+    private fun preferFirstAudioTrack(exo: Player, audioGroups: List<Tracks.Group>) {
+        val playingGroup = audioGroups.firstOrNull { it.isSelected } ?: return
+        val pi = (0 until playingGroup.length).firstOrNull { playingGroup.isTrackSelected(it) } ?: return
+        val playing = playingGroup.getTrackFormat(pi)
+        fun sameLang(a: String?, b: String?) =
+            if (a.isNullOrBlank() || a == "und" || b.isNullOrBlank() || b == "und") (a.isNullOrBlank() || a == "und") && (b.isNullOrBlank() || b == "und")
+            else sameLanguage(a, b)
+        val all = audioGroups.flatMap { g -> (0 until g.length).map { g to it } }.filter { (g, i) -> g.isTrackSupported(i) }
+        // Commentary or audio description picked for the main audio: the movie's own track in that language instead.
+        if (trackKind(playingGroup, pi).special) {
+            val main = all.filter { (g, i) -> !trackKind(g, i).special && sameLang(g.getTrackFormat(i).language, playing.language) }
+            val (g, i) = main.firstOrNull { (g, i) -> (g.getTrackFormat(i).selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0 } ?: main.firstOrNull() ?: return
+            AppLog.i("player", "audio: the picked track is commentary or audio description (\"${playing.label}\"): playing the main ${playing.language ?: "und"} track")
+            exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i))
+                .build()
+            return
+        }
+        val candidates = all.filter { (g, i) ->
+            val f = g.getTrackFormat(i)
+            f.channelCount == playing.channelCount && sameLang(f.language, playing.language) && !trackKind(g, i).special
+        }
+        if (candidates.size < 2) return
+        val (g, i) = candidates.firstOrNull { (g, i) -> (g.getTrackFormat(i).selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0 }
+            ?: candidates.first()
+        if (g === playingGroup && i == pi) return
+        val f = g.getTrackFormat(i)
+        AppLog.i("player", "audio: picking the file's ${if ((f.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0) "default" else "first"} ${f.language ?: "und"} ${f.channelCount}ch track over the ${playing.bitrate / 1000}kbps one")
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+            .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i))
+            .build()
+    }
+
+    // ---------------------------------------------------------------- Info panel + stall log
+
+    private var videoDecoderName: String? = null
+    private var audioDecoderName: String? = null
+    private var audioOut: String? = null
+    private var bandwidthBps = 0L
+    private var infoAt = 0L
+    private var lastLoadErrorLog = 0L
+    /** When playback started waiting for data (after it had been playing), and whether a skip caused it. */
+    private var stallSince = 0L
+    private var stallFromSkip = false
+    /** Audio output set-ups for this source, and what happened to the audio lately (for the log). */
+    private var audioInits = 0
+    private var lastLoadAt = 0L
+    /** When this source first started playing (audio set-ups before then are part of starting). */
+    private var firstReadyAt = 0L
+    private val audioEvents = ArrayDeque<Pair<Long, String>>()
+
+    private fun noteAudioEvent(what: String) {
+        val now = System.currentTimeMillis()
+        synchronized(audioEvents) {
+            audioEvents.addLast(now to what)
+            while (audioEvents.size > 10) audioEvents.removeFirst()
+        }
+        val p = player
+        AppLog.i("player", "audio: $what" + (p?.let { " at ${formatMs(it.currentPosition)}" } ?: ""))
+    }
+
+    /** HDMI/soundbar outputs coming and going: what usually makes the audio output start over. */
+    private val audioDevices = object : android.media.AudioDeviceCallback() {
+        private var started = false
+        override fun onAudioDevicesAdded(added: Array<out android.media.AudioDeviceInfo>) {
+            // The first call just lists what's already connected.
+            if (!started) { started = true; return }
+            added.filter { it.isSink }.forEach { noteAudioEvent("output connected: ${deviceName(it)}") }
+        }
+        override fun onAudioDevicesRemoved(removed: Array<out android.media.AudioDeviceInfo>) {
+            removed.filter { it.isSink }.forEach { noteAudioEvent("output disconnected: ${deviceName(it)}") }
+        }
+    }
+
+    private fun deviceName(d: android.media.AudioDeviceInfo): String = when (d.type) {
+        android.media.AudioDeviceInfo.TYPE_HDMI -> "HDMI"
+        android.media.AudioDeviceInfo.TYPE_HDMI_ARC -> "HDMI ARC"
+        android.media.AudioDeviceInfo.TYPE_HDMI_EARC -> "HDMI eARC"
+        android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "Bluetooth"
+        android.media.AudioDeviceInfo.TYPE_USB_DEVICE, android.media.AudioDeviceInfo.TYPE_USB_HEADSET -> "USB"
+        else -> "type ${d.type}"
+    } + (d.productName?.toString()?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: "")
+    private var stallBufferedMs = 0L
+    private var stallLogged = false
+    private var wasReady = false
+
+    private fun noteStall(state: Int) {
+        val p = player ?: return
+        val now = System.currentTimeMillis()
+        when (state) {
+            Player.STATE_BUFFERING -> if (wasReady && stallSince == 0L) {
+                stallSince = now
+                stallFromSkip = now - lastSeekAt < 1500
+                stallLogged = false
+                stallBufferedMs = p.totalBufferedDuration
+            }
+            Player.STATE_READY -> {
+                // Every spinner during playback is logged, short ones too, with how much was buffered
+                // when it started: plenty buffered means the internet wasn't what it waited on.
+                if (stallSince > 0L && !stallFromSkip && now - stallSince >= 200) {
+                    val ahead = stallBufferedMs / 1000.0
+                    val cause = if (stallBufferedMs >= 2000) "data was there: a decoder or the audio output held it up" else "waiting on data"
+                    AppLog.w("player", "spinner %.1f s at %s · %.1f s buffered ahead (%s)".format(java.util.Locale.US, (now - stallSince) / 1000.0, formatMs(p.currentPosition), ahead, cause))
+                }
+                stallSince = 0L
+                if (!wasReady) firstReadyAt = now
+                wasReady = true
+            }
+            else -> stallSince = 0L
+        }
+    }
+
+    /** Dropped video frames on the source that's been playing, with the video's and the screen's rates. */
+    private fun logFrames(why: String) {
+        runCatching {
+            val exo = exoPlayer ?: return
+            val c = exo.videoDecoderCounters ?: return
+            c.ensureUpdated()
+            val total = c.renderedOutputBufferCount + c.droppedBufferCount
+            if (total <= 0) return
+            val fps = (exo.videoFormat?.frameRate?.takeIf { it > 0 } ?: measuredFps.takeIf { it > 0 })?.let { "%.3f fps".format(java.util.Locale.US, it) } ?: "fps unknown"
+            @Suppress("DEPRECATION")
+            val hz = "%.2f Hz".format(java.util.Locale.US, windowManager.defaultDisplay.refreshRate)
+            AppLog.i("player", "frames ($why): ${c.droppedBufferCount} dropped of $total, worst run ${c.maxConsecutiveDroppedBufferCount} · video $fps on a $hz screen")
+        }
+    }
+
+    /** A wait that doesn't end gets logged while it's happening (it might never recover on its own). */
+    private fun stillStalled(p: Player, now: Long) {
+        if (stallSince == 0L || stallLogged || stallFromSkip || now - stallSince < 10_000 || !p.playWhenReady) return
+        stallLogged = true
+        AppLog.w("player", "still waiting for data after 10 s at ${formatMs(p.currentPosition)} (${p.totalBufferedDuration / 1000} s buffered, ${MediaInfo.kbps(bandwidthBps.toInt()) ?: "speed unknown"})")
+    }
+
+    private var lastSeekAt = 0L
+
+    private fun infoKey(code: Int): Boolean {
+        val rows = osd.info.sumOf { it.rows.size + 1 }
+        when (code) {
+            KeyEvent.KEYCODE_DPAD_UP -> osd.infoRow = (osd.infoRow - 4).coerceAtLeast(0)
+            KeyEvent.KEYCODE_DPAD_DOWN -> osd.infoRow = (osd.infoRow + 4).coerceAtMost((rows - 1).coerceAtLeast(0))
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> osd.infoOpen = false
+            else -> return false
+        }
+        return true
+    }
+
+    /** Everything about what's playing, for video and audio heads. */
+    private fun buildInfo(): List<InfoSection> {
+        val p = player ?: return emptyList()
+        val exo = exoPlayer
+        fun selected(type: Int): androidx.media3.common.Format? = p.currentTracks.groups
+            .firstOrNull { it.type == type && it.isSelected }
+            ?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it) } }
+        val v = exo?.videoFormat ?: selected(C.TRACK_TYPE_VIDEO)
+        val a = exo?.audioFormat ?: selected(C.TRACK_TYPE_AUDIO)
+        val t = selected(C.TRACK_TYPE_TEXT)
+        val dur = p.duration.takeIf { it > 0 } ?: 0L
+        val src = if (trailer) null else PlaybackSession.sources.firstOrNull { it.key == PlaybackSession.playingHash }
+        val host = runCatching { android.net.Uri.parse(playUrl).host }.getOrNull()
+        val out = mutableListOf<InfoSection>()
+
+        val file = mutableListOf<Pair<String, String>>()
+        if (trailer) file += "Source" to "YouTube trailer"
+        src?.let { s ->
+            file += "Release" to s.name
+            if (s.sizeGb > 0) file += "Size" to "%.2f GB".format(java.util.Locale.US, s.sizeGb)
+            if (s.quality.isNotBlank()) file += "Quality" to (listOf(s.quality) + s.tags).joinToString(" ")
+            file += "Found by" to s.provider
+            if (s.cachedOn.isNotEmpty()) file += "Through" to s.cachedOn.joinToString(" / ") { PlaybackSession.debridNames[it] ?: it.uppercase() }
+        }
+        (v ?: a)?.containerMimeType?.let { c ->
+            file += "Container" to when (c) {
+                MimeTypes.VIDEO_MATROSKA, MimeTypes.AUDIO_MATROSKA -> "Matroska (MKV)"
+                MimeTypes.VIDEO_MP4, MimeTypes.AUDIO_MP4 -> "MP4"
+                MimeTypes.VIDEO_WEBM, MimeTypes.AUDIO_WEBM -> "WebM"
+                MimeTypes.VIDEO_MP2T -> "MPEG-TS"
+                MimeTypes.APPLICATION_M3U8 -> "HLS"
+                else -> c.substringAfter('/')
+            }
+        }
+        host?.let { file += "Server" to it }
+        if (dur > 0) file += "Length" to formatMs(dur)
+        if (src != null && src.sizeGb > 0 && dur > 0) {
+            MediaInfo.kbps((src.sizeGb * 1e9 * 8 / (dur / 1000.0)).toInt())?.let { file += "Overall bitrate" to it }
+        }
+        out += InfoSection("File", file)
+
+        v?.let { f ->
+            val vs = p.videoSize
+            val w = if (vs.width > 0) vs.width else f.width
+            val h = if (vs.height > 0) vs.height else f.height
+            out += InfoSection("Video", listOfNotNull(
+                "Codec" to MediaInfo.videoCodec(f),
+                if (w > 0 && h > 0) "Resolution" to "$w × $h" + (if (f.pixelWidthHeightRatio > 0f && f.pixelWidthHeightRatio != 1f) " (pixel ratio %.2f)".format(java.util.Locale.US, f.pixelWidthHeightRatio) else "") else null,
+                MediaInfo.fps(f.frameRate)?.let { "Frame rate" to it },
+                "Dynamic range" to MediaInfo.dynamicRange(f) + (DolbyVision.converted?.let { " (from Dolby Vision $it)" } ?: ""),
+                MediaInfo.colour(f)?.let { "Colour" to it },
+                MediaInfo.bitDepth(f)?.let { "Bit depth" to "$it-bit" },
+                MediaInfo.kbps(f.bitrate)?.let { "Bitrate" to it },
+                MediaInfo.decoder(videoDecoderName)?.let { "Decoder" to it },
+                exo?.videoDecoderCounters?.let { c -> "Dropped frames" to "${c.droppedBufferCount} of ${c.renderedOutputBufferCount + c.droppedBufferCount}" },
+            ))
+        }
+
+        runCatching {
+            val d = window.decorView.display
+            val m = d?.mode
+            @Suppress("DEPRECATION")
+            val types: IntArray = d?.hdrCapabilities?.supportedHdrTypes ?: IntArray(0)
+            val hdr = types.toList().mapNotNull {
+                when (it) {
+                    android.view.Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION -> "Dolby Vision"
+                    android.view.Display.HdrCapabilities.HDR_TYPE_HDR10 -> "HDR10"
+                    android.view.Display.HdrCapabilities.HDR_TYPE_HLG -> "HLG"
+                    4 -> "HDR10+"
+                    else -> null
+                }
+            }.orEmpty()
+            fun hz(r: Float) = "%.3f".format(java.util.Locale.US, r).trimEnd('0').trimEnd('.')
+            // Built-in TVs draw their menus at 1080p and send video to the panel at its full
+            // resolution: show the panel's (largest listed) mode as the output, the menus' below.
+            val out4 = d?.supportedModes?.maxByOrNull { it.physicalWidth.toLong() * it.physicalHeight }
+            val bigger = m != null && out4 != null && out4.physicalWidth.toLong() * out4.physicalHeight > m.physicalWidth.toLong() * m.physicalHeight
+            out += InfoSection("Display", listOfNotNull(
+                m?.let { "Output" to "${if (bigger) "${out4!!.physicalWidth} × ${out4.physicalHeight}" else "${it.physicalWidth} × ${it.physicalHeight}"} at ${hz(it.refreshRate)} Hz" },
+                if (bigger) "Menus drawn at" to "${m!!.physicalWidth} × ${m.physicalHeight}" else null,
+                "HDR it can show" to hdr.joinToString(", ").ifBlank { "none" },
+                "Match frame rate" to if (graph.prefs.matchFrameRate) "On" else "Off",
+            ))
+        }
+
+        a?.let { f ->
+            out += InfoSection("Audio", listOfNotNull(
+                "Codec" to MediaInfo.audioCodec(f),
+                MediaInfo.channels(f.channelCount)?.let { "Channels" to it },
+                f.sampleRate.takeIf { it > 0 }?.let { "Sample rate" to "$it Hz" },
+                MediaInfo.kbps(f.bitrate)?.let { "Bitrate" to it },
+                "Language" to (langName(f.language).ifBlank { f.language ?: "unknown" } + (f.label?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "")),
+                MediaInfo.decoder(audioDecoderName)?.let { "Decoder" to it },
+                audioOut?.let { "Output" to it },
+                "Sound" to (Sound.mode.label + if (Sound.changesSound) " (decoded in ValFlix)" else ""),
+                graph.prefs.audioOffsetMs.takeIf { it != 0 }?.let { "Audio sync" to "$it ms" },
+            ))
+        }
+
+        out += InfoSection("Subtitles", if (t == null) listOf("Showing" to "Off") else listOfNotNull(
+            "Showing" to (langName(t.language).ifBlank { t.language ?: "unknown" } + (t.label?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "")),
+            "Format" to when (t.codecs ?: t.sampleMimeType) {
+                MimeTypes.APPLICATION_SUBRIP -> "SRT"
+                MimeTypes.TEXT_SSA -> "ASS / SSA"
+                MimeTypes.APPLICATION_PGS -> "PGS (picture)"
+                MimeTypes.APPLICATION_VOBSUB -> "VobSub (picture)"
+                MimeTypes.TEXT_VTT -> "WebVTT"
+                MimeTypes.APPLICATION_TTML -> "TTML"
+                MimeTypes.APPLICATION_DVBSUBS -> "DVB (picture)"
+                else -> (t.codecs ?: t.sampleMimeType)?.substringAfter('/') ?: "?"
+            },
+        ))
+
+        out += InfoSection("Playback", listOfNotNull(
+            "Player" to if (player is MpvPlayer) "Backup player (mpv)" else "Main player",
+            "Picture" to (aspects.firstOrNull { it.first == graph.prefs.aspectMode }?.second ?: "Fit"),
+            "Position" to "${formatMs(p.currentPosition)} of ${formatMs(dur)}",
+            "Buffered ahead" to "${p.totalBufferedDuration / 1000} s",
+            MediaInfo.kbps(bandwidthBps.toInt().coerceAtLeast(0))?.let { "Download speed" to it },
+            if (p.playbackParameters.speed != 1f) "Speed" to "${p.playbackParameters.speed}×" else null,
+        ))
+        (player as? MpvPlayer)?.stats()?.takeIf { it.isNotEmpty() }?.let { out += InfoSection("Backup player", it) }
+        return out
+    }
+
+    // ---------------------------------------------------------------- subtitle search (OpenSubtitles)
+
+    private var subResults: List<com.adamsbuilds.valflix.subs.SubResult> = emptyList()
+    /** The link [subResults] were found for (another source means another search). */
+    private var subResultsFor: String? = null
+    private var subHash: Pair<String, String?>? = null
+    private var subLoading = false
+    /** The OpenSubtitles file showing now. */
+    private var loadedSub: Long? = null
+    /** A subtitle just added that should come on once the player lists it (its label). */
+    private var pendingSubLabel: String? = null
+
+    /** OpenSubtitles' codes for a setting's language (Portuguese and Chinese come in two kinds there). */
+    private fun osLanguages(code: String): List<String> = when (val c = code.lowercase().substringBefore('-').substringBefore('_')) {
+        "pt" -> listOf("pt-pt", "pt-br")
+        "zh" -> listOf("zh-cn", "zh-tw")
+        else -> listOf(c)
+    }
+
+    /** Languages to search, most wanted first: your subtitle language, foreign-audio subtitles, then audio languages. */
+    private fun subLanguages(): List<String> {
+        val p = graph.prefs
+        return listOfNotNull(
+            p.subtitleMode.takeIf { it != "off" && it != "forced" },
+            p.foreignSubs, p.audioLanguage, p.audioLanguage2,
+        ).filter { it.isNotBlank() }.flatMap { osLanguages(it) }.distinct().ifEmpty { listOf("en") }
+    }
+
+    /** OpenSubtitles' fingerprint of the file playing (worked out once per link). */
+    private suspend fun fileHash(): String? {
+        val url = playUrl
+        subHash?.takeIf { it.first == url }?.let { return it.second }
+        val host = runCatching { android.net.Uri.parse(url).host.orEmpty() }.getOrDefault("")
+        val headers = if (host.endsWith("easynews.com") && graph.easynews.configured) mapOf("Authorization" to graph.easynews.authHeader()) else emptyMap()
+        val h = com.adamsbuilds.valflix.subs.OpenSubtitles.hashOf(url, intent.getStringExtra("userAgent") ?: Http.USER_AGENT, headers)
+        subHash = url to h
+        return h
+    }
+
+    private suspend fun findSubtitles(languages: List<String>): List<com.adamsbuilds.valflix.subs.SubResult>? {
+        val tv = type == MediaType.TV
+        val release = PlaybackSession.sources.firstOrNull { it.key == PlaybackSession.playingHash }?.name
+        val hash = fileHash()
+        val fps = videoFps()
+        val found = graph.subtitles.search(tmdbId, if (tv) season else null, if (tv) episode else null, languages, hash, release, fps)
+        AppLog.i("subs", "OpenSubtitles: ${found?.size ?: "no answer"} for ${languages.joinToString(",")}" +
+            (if (hash != null) " · file matched: ${found?.count { it.hashMatch } ?: 0}" else "") +
+            (if (fps != null) " · video ${"%.3f".format(java.util.Locale.US, fps)} fps, ${found?.count { it.fpsMismatch(fps) } ?: 0} timed for another" else ""))
+        return found
+    }
+
+    /** The playing video's frame rate, when the file says. */
+    private fun videoFps(): Float? {
+        val p = player ?: return null
+        for (g in p.currentTracks.groups) {
+            if (g.type != C.TRACK_TYPE_VIDEO || !g.isSelected) continue
+            for (i in 0 until g.length) if (g.isTrackSelected(i)) return g.getTrackFormat(i).frameRate.takeIf { it > 0f }
+        }
+        return null
+    }
+
+    private fun subOption(r: com.adamsbuilds.valflix.subs.SubResult, fps: Float?) = SourceOption(
+        listOfNotNull(langName(r.language).ifBlank { r.language }, if (r.hashMatch) "Made for this file" else null).joinToString("  ·  "),
+        listOfNotNull(
+            r.release.ifBlank { null },
+            if (r.fpsMismatch(fps)) "Timed for ${"%.3f".format(java.util.Locale.US, r.fps).trimEnd('0').trimEnd('.')} fps, may drift" else null,
+            if (r.trusted) "Trusted" else null,
+            if (r.forced) "Forced only" else null,
+            if (r.hearingImpaired) "SDH" else null,
+            if (r.aiTranslated || r.machineTranslated) "Machine translated" else null,
+            "${r.downloads} downloads",
+        ).joinToString("  ·  "),
+        r.fileId == loadedSub,
+    )
+
+    private fun showSubResults() {
+        val fps = videoFps()
+        osd.subsList = subResults.take(80).map { subOption(it, fps) }
+        osd.subsStatus = if (subResults.isEmpty()) "No subtitles found in your languages." else null
+    }
+
+    private fun openSubSearch() {
+        osd.tracksOpen = false
+        osd.subsOpen = true
+        osd.subsBusy = -1
+        osd.subsIndex = 0
+        if (subResultsFor == playUrl && subResults.isNotEmpty()) {
+            showSubResults()
+            osd.subsIndex = subResults.indexOfFirst { it.fileId == loadedSub }.coerceAtLeast(0)
+            return
+        }
+        osd.subsList = emptyList()
+        osd.subsStatus = "Searching…"
+        scope.launch {
+            val found = findSubtitles(subLanguages())
+            if (found == null) { osd.subsStatus = "Couldn't reach OpenSubtitles. Try again in a moment."; return@launch }
+            subResults = found
+            subResultsFor = playUrl
+            showSubResults()
+        }
+    }
+
+    private fun subsKey(code: Int): Boolean {
+        when (code) {
+            KeyEvent.KEYCODE_DPAD_UP -> osd.subsIndex = (osd.subsIndex - 1).coerceAtLeast(0)
+            KeyEvent.KEYCODE_DPAD_DOWN -> osd.subsIndex = (osd.subsIndex + 1).coerceAtMost((osd.subsList.size - 1).coerceAtLeast(0))
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> pickSubtitle(osd.subsIndex)
+            // Back to Audio & Subtitles.
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> { osd.subsOpen = false; osd.tracksOpen = true; loadTracks() }
+            else -> return false
+        }
+        return true
+    }
+
+    private fun pickSubtitle(i: Int) {
+        val r = subResults.getOrNull(i) ?: return
+        if (subLoading) return
+        if (r.fileId == loadedSub) { osd.subsOpen = false; showOsd(); return }
+        subLoading = true
+        osd.subsBusy = i
+        scope.launch {
+            val d = graph.subtitles.download(r, java.io.File(cacheDir, "subs"))
+            subLoading = false
+            osd.subsBusy = -1
+            val file = d.file
+            if (file == null) { osd.subsStatus = d.error ?: "Couldn't download the subtitles"; return@launch }
+            addSubtitle(file, r)
+            osd.subsOpen = false
+            showOsd()
+            Toast.makeText(this@PlayerActivity, "Subtitles on${d.remaining?.let { " · $it downloads left today" } ?: ""}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** Puts a downloaded subtitle file into the player and turns it on, carrying on from the same spot. */
+    private fun addSubtitle(file: java.io.File, r: com.adamsbuilds.valflix.subs.SubResult) {
+        val label = "OpenSubtitles · ${r.release.take(60).ifBlank { r.language }}"
+        loadedSub = r.fileId
+        (player as? MpvPlayer)?.let { it.addSubtitle(file.absolutePath, label, r.language); return }
+        val exo = exoPlayer ?: return
+        val item = exo.currentMediaItem ?: return
+        val config = MediaItem.SubtitleConfiguration.Builder(android.net.Uri.fromFile(file))
+            .setMimeType(MimeTypes.APPLICATION_SUBRIP)
+            .setLanguage(r.language)
+            .setLabel(label)
+            .setId("os-${r.fileId}")
+            .build()
+        val configs = item.localConfiguration?.subtitleConfigurations.orEmpty().filter { it.id != config.id } + config
+        pendingSubLabel = label
+        val pos = exo.currentPosition
+        val play = exo.playWhenReady
+        lastSeekAt = System.currentTimeMillis()
+        AppLog.i("subs", "loading ${r.language} subtitles at ${formatMs(pos)}")
+        // The file's own link as before, plus the downloaded file on this device.
+        val factory = DefaultMediaSourceFactory(androidx.media3.datasource.DefaultDataSource.Factory(this, dataSourceFor(playUrl)), DolbyVision.Extractors()).setLoadErrorHandlingPolicy(ConnectPolicy())
+            .setSubtitleParserFactory(SafeSubtitleParserFactory())
+        exo.setMediaSource(factory.createMediaSource(item.buildUpon().setSubtitleConfigurations(configs).build()), pos)
+        exo.prepare()
+        exo.playWhenReady = play
+    }
+
+    /** Turns on a subtitle file just added, once the player lists it. */
+    private fun selectAddedSubtitle(tracks: Tracks) {
+        val label = pendingSubLabel ?: return
+        val p = player ?: return
+        for (g in tracks.groups) {
+            if (g.type != C.TRACK_TYPE_TEXT) continue
+            for (i in 0 until g.length) {
+                if (g.getTrackFormat(i).label != label) continue
+                pendingSubLabel = null
+                p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i))
+                    .build()
+                return
+            }
+        }
+    }
+
+    /**
+     * Settings › Auto-fetch subtitles: when you'd have subtitles on (a subtitle language, or the
+     * foreign-audio ones) and the file has none in that language, the best OpenSubtitles match
+     * comes on by itself.
+     */
+    private fun autoFetchSubtitles(tracks: Tracks) {
+        val prefs = graph.prefs
+        if (!prefs.subsAuto || trailer || tmdbId <= 0) return
+        val mode = prefs.subtitleMode
+        val audio = tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+            ?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it).language } }
+        val mine = prefs.audioLanguage.ifBlank { "en" }
+        val wanted = when {
+            mode.isNotBlank() && mode != "off" && mode != "forced" -> mode
+            !audio.isNullOrBlank() && audio != "und" && !sameLanguage(audio, mine) && !sameLanguage(audio, prefs.audioLanguage2) -> foreignSubsLanguage()
+            else -> null
+        } ?: return
+        val has = tracks.groups.any { g ->
+            g.type == C.TRACK_TYPE_TEXT && (0 until g.length).any { i ->
+                val f = g.getTrackFormat(i)
+                sameLanguage(f.language, wanted) && !trackKind(g, i).special
+            }
+        }
+        if (has) return
+        AppLog.i("subs", "no $wanted subtitles in the file: fetching from OpenSubtitles")
+        scope.launch {
+            val found = findSubtitles(osLanguages(wanted)) ?: return@launch
+            val best = found.firstOrNull { !it.forced } ?: return@launch
+            if (subResultsFor != playUrl) { subResults = found; subResultsFor = playUrl }
+            val d = graph.subtitles.download(best, java.io.File(cacheDir, "subs"))
+            val file = d.file ?: run { d.error?.let { AppLog.w("subs", "auto-fetch: $it") }; return@launch }
+            addSubtitle(file, best)
+        }
+    }
+
+    /** Back to the sources (the next one plays by itself when autoplay picked this one). */
+    private fun tryAnotherSource() {
+        osd.notice = null
+        PlaybackEvents.lastFailedUrl = playUrl
+        PlaybackEvents.lastStartedUrl = null
+        finish()
+    }
+
+    /** Where the credits start: from the segment databases when they make sense, else the last 40 seconds. */
+    private fun creditsAt(dur: Long): Long =
+        segments.creditsStart?.takeIf { it >= dur / 2 && it < dur } ?: (dur - 40_000)
+
+    /**
+     * Reached the credits (or 90%) of a proper-length video: it counts as watched everywhere, in
+     * ValFlix's own progress, Trakt/Simkl and the TV's Watch Next row.
+     */
+    private fun isFinished(pos: Long, dur: Long): Boolean =
+        dur > 5 * 60_000 && (pos >= creditsAt(dur) || pos >= dur * 0.9)
+
+    private fun saveProgress() {
+        if (trailer) return
+        val (pos, dur) = spot() ?: return
+        // An unmatched cloud file keeps its own resume point, apart from your titles' progress.
+        if (tmdbId < 0) { graph.prefs.set("cloudpos.$tmdbId", if (isFinished(pos, dur)) "" else "$pos|$dur"); return }
+        // Finished: saved as the end, so Next Episode moves on to the next one.
+        graph.prefs.saveProgress(progressKey, if (isFinished(pos, dur)) dur else pos, dur, meta)
+    }
+
+    /**
+     * Where playback is and how long the file is. While the file is loaded that's the player's own
+     * point; while a link is still starting or has failed, the last point known before that.
+     */
+    private fun spot(): Pair<Long, Long>? {
+        // Casting: where the TV has got to.
+        if (castTarget != null && castSeenPlaying && osd.castDur > 0) return osd.castPos to osd.castDur
+        val p = player ?: return null
+        if (p.duration > 0 && wasReady) return p.currentPosition to p.duration
+        return if (lastDur > 0) lastPos to lastDur else null
+    }
+
+    private fun reportWatch() {
+        // Unmatched cloud files (negative ids) aren't a title any service knows.
+        if (reported || trailer || tmdbId < 0) return
+        val (pos, dur) = spot() ?: return
+        reported = true
+        // Stopped at the credits: sent as fully watched, so the watch provider marks it watched too.
+        val pct = if (isFinished(pos, dur)) 100.0 else pos * 100.0 / dur
+        val event = WatchEvent(type, tmdbId, season, episode, pct, if (pct >= 100.0) dur else pos, dur)
+        val providers = graph.providers
+        val watch = graph.watch
+        val tmdb = graph.tmdb
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            // The watch provider, plus every other linked service when "Keep other accounts in sync" is on.
+            providers.scrobble(event)
+            // Drop the provider's watched state so check marks include what was just finished…
+            watch.invalidate(if (type == MediaType.TV) tmdbId else null)
+            // …and with a service as the provider (its check marks and progress are what's shown), read it again
+            // now, so the page you go back to is up to date.
+            if (!providers.showsLocalProgress) {
+                runCatching { watch.refresh(force = true) }
+                if (type == MediaType.TV) runCatching { watch.loadShow(tmdbId, tmdb.details(MediaType.TV, tmdbId)?.imdbId, force = true) }
+            }
+            com.adamsbuilds.valflix.ui.Rows.invalidatePersonal()
+        }
+    }
+
+    private fun isOk(code: Int) = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER
+
+    private val handledKeys = setOf(
+        KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_BACK,
+        KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE,
+        KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_MEDIA_NEXT,
+        KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD, KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD, KeyEvent.KEYCODE_MENU,
+    )
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val code = event.keyCode
+        if (code !in handledKeys) return super.dispatchKeyEvent(event)
+        if (event.action == KeyEvent.ACTION_DOWN) { onUserInteraction(); onKey(code, event.repeatCount) }
+        return true
+    }
+
+    private fun onKey(code: Int, repeat: Int) {
+        val p = player ?: return
+        // Casting (phones): Back leaves the player (the TV carries on), or closes the device list.
+        if (osd.casting != null || osd.castOpen) {
+            val back = code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE
+            if (back && repeat == 0) { if (osd.casting != null) closeByBack() else closeCastList() }
+            return
+        }
+        // "Are you still watching?": Left/Right pick, OK chooses, Back leaves.
+        if (osd.stillWatching != null) {
+            val back = code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE
+            when {
+                repeat > 0 -> {}
+                code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_UP -> osd.stillFocus = 0
+                code == KeyEvent.KEYCODE_DPAD_RIGHT || code == KeyEvent.KEYCODE_DPAD_DOWN -> osd.stillFocus = 1
+                isOk(code) -> stillChoice(osd.stillFocus)
+                code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || code == KeyEvent.KEYCODE_MEDIA_PLAY -> stillChoice(0)
+                back -> stillChoice(1)
+            }
+            return
+        }
+        if (osd.infoOpen) { infoKey(code); return }
+        if (osd.subsOpen) { subsKey(code); return }
+        if (osd.tracksOpen) { tracksKey(code); return }
+        if (osd.sourcesOpen) { sourcesKey(code); return }
+        if (osd.episodesOpen) { episodesKey(code); return }
+
+        // Media keys work the same everywhere.
+        when (code) {
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> { press(OsdButton.PLAY); showOsd(); return }
+            KeyEvent.KEYCODE_MEDIA_PLAY -> { p.play(); return }
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> { p.pause(); showOsd(); return }
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD -> { showOsd(Zone.SEEK); scrub(1, repeat); return }
+            KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD -> { showOsd(Zone.SEEK); scrub(-1, repeat); return }
+            KeyEvent.KEYCODE_MEDIA_NEXT -> { if (session != null) PlaybackSession.next?.let { playEpisode(it) }; return }
+            KeyEvent.KEYCODE_MENU -> { if (repeat == 0) press(OsdButton.AUDIO); return }
+            KeyEvent.KEYCODE_INFO -> { if (repeat == 0) { if (osd.infoOpen) osd.infoOpen = false else press(OsdButton.INFO) }; return }
+        }
+
+        val back = code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE
+        if (back && repeat > 0) return
+
+        // Next episode card (controls hidden): Left/Right pick, OK chooses, Back = keep watching.
+        if (osd.nextCard != null && !osd.visible) {
+            when {
+                code == KeyEvent.KEYCODE_DPAD_LEFT -> osd.nextFocus = 0
+                code == KeyEvent.KEYCODE_DPAD_RIGHT -> osd.nextFocus = 1
+                isOk(code) -> if (repeat == 0) actions.nextChoice(osd.nextFocus)
+                back -> dismissNext()
+                else -> { dismissNext(); showOsd() }
+            }
+            return
+        }
+
+        // "No English audio" heads-up (controls hidden): OK tries another source, Back just hides it.
+        if (osd.notice != null && !osd.visible && (isOk(code) || back)) {
+            if (repeat == 0) { if (isOk(code)) tryAnotherSource() else osd.notice = null }
+            return
+        }
+
+        if (!osd.visible) {
+            when {
+                back -> closeByBack()
+                // OK just brings the controls up (seek bar focused); a second OK there pauses.
+                isOk(code) -> if (repeat == 0) {
+                    if (osd.skipLabel != null) skipSegment() else showOsd(Zone.SEEK)
+                }
+                code == KeyEvent.KEYCODE_DPAD_LEFT -> { showOsd(Zone.SEEK); scrub(-1, repeat) }
+                code == KeyEvent.KEYCODE_DPAD_RIGHT -> { showOsd(Zone.SEEK); scrub(1, repeat) }
+                code == KeyEvent.KEYCODE_DPAD_UP -> showOsd(if (osd.skipLabel != null) Zone.SKIP else Zone.SEEK)
+                code == KeyEvent.KEYCODE_DPAD_DOWN -> showOsd(Zone.BUTTONS)
+            }
+            return
+        }
+
+        hideAt = System.currentTimeMillis() + 5_000
+        if (back) {
+            if (osd.scrubTo != null) { handler.removeCallbacks(commitScrub); osd.scrubTo = null } else hideOsd()
+            return
+        }
+        when (osd.zone) {
+            Zone.SKIP -> when {
+                isOk(code) -> if (repeat == 0) skipSegment()
+                code == KeyEvent.KEYCODE_DPAD_DOWN -> osd.zone = Zone.SEEK
+            }
+            Zone.SEEK -> when {
+                code == KeyEvent.KEYCODE_DPAD_LEFT -> scrub(-1, repeat)
+                code == KeyEvent.KEYCODE_DPAD_RIGHT -> scrub(1, repeat)
+                code == KeyEvent.KEYCODE_DPAD_DOWN -> { applyScrub(); osd.zone = Zone.BUTTONS }
+                code == KeyEvent.KEYCODE_DPAD_UP -> if (osd.skipLabel != null) osd.zone = Zone.SKIP
+                isOk(code) -> if (repeat == 0) { if (osd.scrubTo != null) applyScrub() else press(OsdButton.PLAY) }
+            }
+            Zone.BUTTONS -> when {
+                code == KeyEvent.KEYCODE_DPAD_LEFT -> osd.button = (osd.button - 1).coerceAtLeast(0)
+                code == KeyEvent.KEYCODE_DPAD_RIGHT -> osd.button = (osd.button + 1).coerceAtMost(osd.buttons.size - 1)
+                code == KeyEvent.KEYCODE_DPAD_UP -> osd.zone = Zone.SEEK
+                isOk(code) -> if (repeat == 0) osd.buttons.getOrNull(osd.button)?.let { press(it) }
+            }
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        saveProgress()
+        player?.pause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Back from the lock screen while casting: where has the TV got to?
+        if (castTarget != null) scope.launch { pollCast() }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (isFinishing) reportWatch()
+    }
+
+    override fun onDestroy() {
+        runCatching { Chromecast.stopDiscovery(this) }
+        handler.removeCallbacks(saver)
+        handler.removeCallbacks(ticker)
+        handler.removeCallbacks(commitScrub)
+        scope.cancel()
+        saveProgress()
+        reportWatch()
+        if (!trailer) runCatching {
+            // TV home screen row: what's in progress, and the next episode after one was finished.
+            val p = player
+            if (p != null && session != null && type == MediaType.TV && p.duration > 0 &&
+                (isFinished(p.currentPosition, p.duration) || p.currentPosition >= p.duration * 0.9)) {
+                PlaybackSession.next?.let { n -> com.adamsbuilds.valflix.tv.WatchNext.setNextUp(graph.prefs, tmdbId, n.season, n.number, n.name, n.stillPath, meta) }
+            }
+            com.adamsbuilds.valflix.tv.WatchNext.sync(this, graph.prefs)
+        }
+        logFrames("end of playback")
+        runCatching { (getSystemService(AUDIO_SERVICE) as android.media.AudioManager).unregisterAudioDeviceCallback(audioDevices) }
+        player?.release()
+        player = null
+        super.onDestroy()
+        // Offcloud items added only to make this link are removed now that playback is over
+        // (including the old source's, if a switch was still starting).
+        switchBack?.let { com.adamsbuilds.valflix.debrid.PlaybackCleanup.restore(it.cleanup) }
+        switchBack = null
+        if (!trailer) com.adamsbuilds.valflix.debrid.PlaybackCleanup.runAll()
+    }
+}

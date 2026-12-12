@@ -1,0 +1,994 @@
+package com.adamsbuilds.valflix.ui
+
+import androidx.compose.foundation.focusGroup
+
+import androidx.compose.ui.focus.focusProperties
+
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.adamsbuilds.valflix.AppGraph
+import com.adamsbuilds.valflix.BuildConfig
+import com.adamsbuilds.valflix.accounts.DeviceLinkable
+import com.adamsbuilds.valflix.accounts.KeyLinkable
+import com.adamsbuilds.valflix.accounts.Linkable
+import com.adamsbuilds.valflix.graph
+import com.adamsbuilds.valflix.scrape.Release
+import com.adamsbuilds.valflix.scrape.SortPriority
+
+private val SECTIONS = listOf("Accounts", "Debrid", "Add-ons", "Sources & Playback", "Appearance", "API Keys", "Transfer", "About")
+
+/** One open dialog at a time, described as data so the list can stay simple. */
+private sealed interface SettingsDialog {
+    data class Link(val target: Linkable) : SettingsDialog
+    /** Link with an API key even though code sign-in is offered (the manual fallback). */
+    data class LinkKey(val target: KeyLinkable) : SettingsDialog
+    data object SendSettings : SettingsDialog
+    data object ReceiveSettings : SettingsDialog
+    data class Unlink(val target: Linkable) : SettingsDialog
+    data class Input(val title: String, val help: String, val initial: String, val submit: suspend (String) -> String?) : SettingsDialog
+    data class Confirm(val title: String, val message: String, val confirm: String, val action: () -> Unit) : SettingsDialog
+    data object Update : SettingsDialog
+    data object Changelog : SettingsDialog
+    data object Licence : SettingsDialog
+    data class RowsEditor(val section: Section) : SettingsDialog
+    data object Priority : SettingsDialog
+    /** An order to set (audio, video codec, HDR priority): [all] ids with names, saved as you go; empty = off. */
+    data class Order(val title: String, val help: String, val all: List<Pair<String, String>>, val current: List<String>, val save: (List<String>) -> Unit) : SettingsDialog
+    data object Hidden : SettingsDialog
+    data class Choice(val title: String, val options: List<Pair<String, String>>, val current: String, val pick: (String) -> Unit) : SettingsDialog
+}
+
+/** Lets one text-entry step open the next (username, then password…) once it's accepted. */
+private object DialogChain {
+    var next: SettingsDialog? = null
+}
+
+/**
+ * After an account was linked: the only linked one becomes the watch provider by itself; with another
+ * already linked, the question whether to switch (null = nothing to ask).
+ */
+private fun afterLinked(graph: AppGraph, t: Linkable): SettingsDialog? {
+    val providers = graph.providers
+    if (providers.services.none { it.id == t.id }) return null
+    if (!providers.afterLink(t.id)) { Rows.invalidatePersonal(); return null }
+    val now = providers.current.name
+    return SettingsDialog.Confirm(
+        "Make ${t.name} your watch provider?",
+        "Your watch provider decides what ValFlix shows: watched marks, resume points, Next Episode and your personal rows. " +
+            "It's $now now. Only the watch provider gets what you watch from ValFlix; to keep your accounts in step, " +
+            "turn on syncing between them on the services' own websites. You can change this any time under Settings › Accounts › Watch provider.",
+        "Use ${t.name}",
+    ) { providers.select(t.id); UiCache.clear(); Rows.invalidatePersonal() }
+}
+
+@Composable
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+fun SettingsTab() {
+    val graph = LocalContext.current.graph
+    val l = LocalLayout.current
+    var section by rememberSaveable { mutableIntStateOf(0) }
+    var dialog by remember { mutableStateOf<SettingsDialog?>(null) }
+    val version by graph.prefs.version.collectAsState()
+
+    Box(Modifier.fillMaxSize().background(VF.Bg)) {
+        Column(Modifier.fillMaxSize().padding(top = l.barBottom + 8.dp)) {
+            if (l.isPhone) {
+                LazyRow(contentPadding = PaddingValues(horizontal = l.edge), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    itemsIndexed(SECTIONS) { i, name -> SectionChip(name, i == section) { section = i } }
+                }
+                Spacer(Modifier.height(12.dp))
+                SettingsList(graph, section, version) { dialog = it }
+            } else {
+                // Coming down from the top menu lands on the categories (on the current one), not the list.
+                val catFocus = remember { List(SECTIONS.size) { androidx.compose.ui.focus.FocusRequester() } }
+                Row(
+                    Modifier.fillMaxSize().padding(horizontal = l.edge)
+                        .focusProperties { enter = { catFocus.getOrNull(section) ?: androidx.compose.ui.focus.FocusRequester.Default } }
+                        .focusGroup()
+                ) {
+                    Column(Modifier.width(l.screenW * 0.24f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Settings", color = VF.Text, fontSize = l.pageTitle, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 10.dp, start = 6.dp))
+                        SECTIONS.forEachIndexed { i, name ->
+                            Focusable(
+                                onClick = { section = i }, onFocus = { section = i },
+                                shape = RoundedCornerShape(14.dp), scale = 1.03f, ring = false,
+                                focusRequester = catFocus[i],
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { focused ->
+                                Text(
+                                    name,
+                                    color = if (focused) Color.Black else if (i == section) Color.White else VF.TextDim,
+                                    fontSize = l.body, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                                    modifier = Modifier.fillMaxWidth()
+                                        .background(if (focused) Color.White else if (i == section) VF.Glass else Color.Transparent)
+                                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.width(28.dp))
+                    Box(Modifier.weight(1f)) { SettingsList(graph, section, version) { dialog = it } }
+                }
+            }
+        }
+    }
+
+    when (val d = dialog) {
+        null -> Unit
+        is SettingsDialog.Link -> {
+            val t = d.target
+            if (t is DeviceLinkable && t.codeLinking) {
+                LinkDialog(
+                    serviceName = t.name,
+                    start = { t.startDeviceLink() },
+                    missingSetupHint = when (t.id) {
+                        "simkl" -> if (graph.prefs.simklClientId.isBlank()) "Add your Simkl Client ID under Settings › API Keys first." else null
+                        else -> null
+                    },
+                    onLinked = { UiCache.clear(); afterLinked(graph, t)?.let { DialogChain.next = it } },
+                    onDismiss = { dialog = DialogChain.next; DialogChain.next = null },
+                )
+            } else if (t is KeyLinkable) {
+                InputDialog(
+                    title = "Link ${t.name}",
+                    help = "Paste your ${t.name} API key. You'll find it at ${t.keyUrl.removePrefix("https://")}",
+                    onDismiss = { dialog = DialogChain.next; DialogChain.next = null },
+                    onSubmit = { key ->
+                        if (key.isBlank()) "Enter a key first." else t.linkWithKey(key).also {
+                            if (it == null) { UiCache.clear(); afterLinked(graph, t)?.let { ask -> DialogChain.next = ask } }
+                        }
+                    },
+                )
+            }
+        }
+        is SettingsDialog.LinkKey -> {
+            val t = d.target
+            InputDialog(
+                title = "Link ${t.name} with an API key",
+                help = "Paste your ${t.name} API key. You'll find it at ${t.keyUrl.removePrefix("https://")}",
+                onDismiss = { dialog = DialogChain.next; DialogChain.next = null },
+                onSubmit = { key ->
+                    if (key.isBlank()) "Enter a key first." else t.linkWithKey(key).also {
+                        if (it == null) { UiCache.clear(); afterLinked(graph, t)?.let { ask -> DialogChain.next = ask } }
+                    }
+                },
+            )
+        }
+        is SettingsDialog.Unlink -> ConfirmDialog(
+            "Unlink ${d.target.name}?", "ValFlix will forget this account on this device.", "Unlink",
+            onConfirm = {
+                d.target.unlink()
+                // If it was the watch provider, another linked account (or ValFlix itself) takes over.
+                graph.providers.afterUnlink(d.target.id)
+                UiCache.clear(); Rows.invalidatePersonal()
+            }, onDismiss = { dialog = null },
+        )
+        is SettingsDialog.Input -> InputDialog(d.title, d.help, d.initial, onDismiss = { dialog = DialogChain.next; DialogChain.next = null }, onSubmit = d.submit)
+        is SettingsDialog.Confirm -> ConfirmDialog(d.title, d.message, d.confirm, onConfirm = d.action, onDismiss = { dialog = DialogChain.next; DialogChain.next = null })
+        is SettingsDialog.Update -> UpdateDialog(onDismiss = { dialog = null })
+        is SettingsDialog.SendSettings -> SendSettingsDialog(onDismiss = { dialog = null })
+        is SettingsDialog.ReceiveSettings -> ReceiveSettingsDialog(onDismiss = { dialog = null })
+        is SettingsDialog.Changelog -> ChangelogDialog(onDismiss = { dialog = null })
+        is SettingsDialog.Licence -> LicenceDialog(onDismiss = { dialog = null })
+        is SettingsDialog.RowsEditor -> RowsDialog(d.section, onDismiss = { dialog = null })
+        is SettingsDialog.Priority -> PriorityDialog(onDismiss = { dialog = null })
+        is SettingsDialog.Order -> OrderDialog(d.title, d.help, d.all, d.current, d.save, onDismiss = { dialog = null })
+        is SettingsDialog.Hidden -> HiddenTitlesDialog(onDismiss = { dialog = null })
+        is SettingsDialog.Choice -> ChoiceDialog(d.title, d.options, d.current, onPick = d.pick, onDismiss = { dialog = DialogChain.next; DialogChain.next = null })
+    }
+}
+
+@Composable
+private fun SectionChip(name: String, selected: Boolean, onClick: () -> Unit) {
+    val l = LocalLayout.current
+    Focusable(onClick = onClick, shape = RoundedCornerShape(50), scale = 1.04f, ring = false) { focused ->
+        Text(
+            name, color = if (focused) Color.Black else Color.White, fontSize = l.meta, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.background(if (focused) Color.White else if (selected) VF.GlassStrong else VF.Glass).padding(horizontal = 14.dp, vertical = 8.dp),
+        )
+    }
+}
+
+@Composable
+private fun SettingRow(title: String, value: String = "", detail: String? = null, onClick: () -> Unit) {
+    val l = LocalLayout.current
+    Focusable(onClick = onClick, shape = RoundedCornerShape(12.dp), scale = 1.02f, ring = false, modifier = Modifier.fillMaxWidth()) { focused ->
+        Row(
+            Modifier.fillMaxWidth().background(if (focused) Color.White else VF.Glass).padding(horizontal = 18.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, color = if (focused) Color.Black else VF.Text, fontSize = l.body, fontWeight = FontWeight.Medium, maxLines = 1)
+                if (detail != null) Text(detail, color = if (focused) Color.Black.copy(alpha = 0.6f) else VF.TextFaint, fontSize = l.small, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            Spacer(Modifier.width(16.dp))
+            Text(value, color = if (focused) Color.Black.copy(alpha = 0.7f) else VF.TextDim, fontSize = l.meta, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(0.8f, fill = false))
+        }
+    }
+}
+
+private fun LazyListScope.header(text: String) {
+    item(key = "h:$text") {
+        Text(text.uppercase(), color = VF.TextFaint, fontSize = LocalLayout.current.small, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 8.dp, top = 12.dp, bottom = 2.dp))
+    }
+}
+
+private fun mask(s: String) = if (s.isBlank()) "Not set" else if (s.length <= 8) "••••" else s.take(4) + "••••" + s.takeLast(4)
+
+@Composable
+private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (SettingsDialog) -> Unit) {
+    val l = LocalLayout.current
+    val context = LocalContext.current
+    val prefs = graph.prefs
+    val statuses = remember { mutableStateMapOf<String, String>() }
+    val scope = rememberCoroutineScope()
+
+    // Fetch account status lines (username, plan, expiry) for linked services.
+    LaunchedEffect(section, version) {
+        val targets: List<Linkable> = when (section) {
+            0 -> graph.metaAccounts
+            1 -> graph.debrids
+            else -> emptyList()
+        }
+        targets.forEach { t ->
+            val st = if (!t.linked) "Not linked" else (runCatching { t.status() }.getOrNull() ?: "Linked")
+            statuses[t.id] = if (t.needsRelink) "Sign-in expired" else st
+        }
+    }
+
+    fun accountRow(scope: LazyListScope, t: Linkable) {
+        scope.item(key = "acct:${t.id}") {
+            SettingRow(
+                t.name,
+                value = statuses[t.id] ?: if (t.linked) "Linked" else "Not linked",
+                detail = if (t.needsRelink) "${t.name} no longer accepts this device's sign-in. Select to unlink, then link it again" else if (t.linked) "Select to unlink" else if (t is DeviceLinkable && t.codeLinking) "Select to link: scan the QR code or enter the code shown" else "Select to enter your API key",
+            ) { open(if (t.linked) SettingsDialog.Unlink(t) else SettingsDialog.Link(t)) }
+        }
+        // Code sign-in first; typing an API key stays available as the fallback.
+        if (!t.linked && t is DeviceLinkable && t.codeLinking && t is KeyLinkable) scope.item(key = "acct:${t.id}:key") {
+            SettingRow("${t.name} API key", "Not linked", detail = "Or link with your own API key instead (from ${t.keyUrl.removePrefix("https://")})") {
+                open(SettingsDialog.LinkKey(t))
+            }
+        }
+    }
+
+    SmoothVertical { LazyColumn(
+        contentPadding = PaddingValues(start = if (l.isPhone) l.edge else 6.dp, end = l.edge, bottom = l.safeV + 20.dp, top = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        when (section) {
+            0 -> {
+                val providers = graph.providers
+                header("Watch provider")
+                item(key = "acct:provider") {
+                    SettingRow(
+                        "Watch provider", providers.current.name,
+                        detail = "Gets what you watch, and decides watched marks, resume points, Next Episode and your rows",
+                    ) {
+                        open(SettingsDialog.Choice(
+                            "Watch provider",
+                            providers.choices().map { it.id to it.name },
+                            providers.current.id,
+                        ) { picked -> providers.select(picked); UiCache.clear(); Rows.invalidatePersonal() })
+                    }
+                }
+                header("Watch history & lists")
+                graph.metaAccounts.forEach { accountRow(this, it) }
+                item(key = "acct:note") {
+                    Text(
+                        "Link Trakt, Simkl, MDBList or PunchPlay to bring in Continue Watching, Next Episode, Recently Watched and your watchlists. " +
+                            "What you watch goes to your watch provider only; to keep several accounts in step, use the services' own syncing on their websites. " +
+                            "With nothing linked, ValFlix keeps track on this device. Lists from Trakt, MDBList and PunchPlay show up under Add to list…, " +
+                            "in Library and in Search. Pick which rows each screen shows under Appearance › Rows.\n\n" +
+                            "ValFlix uses Trakt but is not endorsed or certified by Trakt.",
+                        color = VF.TextFaint, fontSize = l.small, modifier = Modifier.padding(8.dp),
+                    )
+                }
+            }
+            1 -> {
+                header("Debrid services")
+                graph.debrids.forEach { accountRow(this, it) }
+                item(key = "debrid:note") {
+                    Text(
+                        "Sources are checked against every linked service and marked RD+, PM+, AD+, TB+ or OC+ when they're cached and will play instantly.",
+                        color = VF.TextFaint, fontSize = l.small, modifier = Modifier.padding(8.dp),
+                    )
+                }
+            }
+            2 -> {
+                val s = graph.scrapers
+                header("Add-ons")
+                item(key = "addon:note") {
+                    Text(
+                        "ValFlix doesn't come with any sources. Add the ones you use: a Stremio-compatible add-on link, your own torrent indexer, Easynews or Usenet.",
+                        color = VF.TextFaint, fontSize = l.small, modifier = Modifier.padding(8.dp),
+                    )
+                }
+                s.customAddons().forEach { url ->
+                    item(key = "addon:$url") {
+                        val named by androidx.compose.runtime.produceState<String?>(null, url) { value = s.addonName(url) }
+                        val title = named ?: url.removePrefix("https://").removePrefix("http://").substringBefore("/")
+                        SettingRow(title, "Edit", detail = url.take(70)) {
+                            val edit = SettingsDialog.Input("Edit add-on", "Change the add-on's link (ending in manifest.json; stremio:// links work too).", "$url/manifest.json") { changed ->
+                                if (!changed.startsWith("http") && !changed.startsWith("stremio://")) "That doesn't look like an add-on link."
+                                else {
+                                    val base = com.adamsbuilds.valflix.scrape.Scrapers.normalizeBase(changed)
+                                    // Same place in the list; the old name is looked up again from the new link.
+                                    s.setCustomAddons(s.customAddons().map { if (it == url) base else it })
+                                    s.addonName(base)
+                                    null
+                                }
+                            }
+                            open(SettingsDialog.Choice(title, listOf("edit" to "Edit link", "remove" to "Remove"), "") { pick ->
+                                when (pick) {
+                                    "edit" -> DialogChain.next = edit
+                                    "remove" -> DialogChain.next = SettingsDialog.Confirm("Remove add-on?", url, "Remove") { s.setCustomAddons(s.customAddons() - url) }
+                                }
+                            })
+                        }
+                    }
+                }
+                item(key = "addon:add") {
+                    SettingRow("Add an add-on", "", detail = "Paste a Stremio-compatible add-on link. Direct links from add-ons play without a debrid") {
+                        open(SettingsDialog.Input("Add an add-on", "Paste the add-on's manifest link (ending in manifest.json; stremio:// links work too).", "") { url ->
+                            if (!url.startsWith("http") && !url.startsWith("stremio://")) "That doesn't look like an add-on link."
+                            else { s.setCustomAddons(s.customAddons() + url); s.addonName(com.adamsbuilds.valflix.scrape.Scrapers.normalizeBase(url)); null }
+                        })
+                    }
+                }
+                header("Torrent indexers")
+                val tz = s.torrents
+                item(key = "tzn:on") {
+                    SettingRow(
+                        "Search torrent indexers", if (tz.enabled) "On" else "Off",
+                        detail = "Your own Jackett or Prowlarr (Torznab); torrents play through your debrid",
+                    ) { tz.enabled = !tz.enabled }
+                }
+                if (tz.enabled) tz.indexers().forEach { ix ->
+                    item(key = "tzn:${ix.slot}") {
+                        SettingRow(
+                            if (ix.configured) ix.name else "Torrent indexer ${ix.slot}",
+                            when { !ix.configured -> "Add"; ix.on -> "On"; else -> "Off" },
+                            detail = if (ix.configured) ix.url.removePrefix("https://").removePrefix("http://").take(70) else "Jackett or Prowlarr: its Torznab feed address",
+                        ) {
+                            val add = SettingsDialog.Input(
+                                "Torrent indexer ${ix.slot} address",
+                                "The Torznab feed address from Jackett or Prowlarr, e.g. http://192.168.1.10:9117/api/v2.0/indexers/all/results/torznab",
+                                ix.url,
+                            ) { url ->
+                                if (!url.trim().startsWith("http")) "Enter the address, starting with http:// or https://" else {
+                                    DialogChain.next = SettingsDialog.Input("Torrent indexer ${ix.slot} API key", "Shown in Jackett or Prowlarr's settings (leave empty if it has none).", ix.key) { key ->
+                                        tz.test(url, key) ?: run {
+                                            val guess = when {
+                                                url.contains("/indexers/") -> "Jackett"
+                                                url.contains(":9696") -> "Prowlarr"
+                                                else -> "Torrent indexer ${ix.slot}"
+                                            }
+                                            tz.save(ix.slot, ix.name.takeIf { ix.configured } ?: guess, url, key)
+                                            null
+                                        }
+                                    }
+                                    null
+                                }
+                            }
+                            if (!ix.configured) open(add)
+                            else open(SettingsDialog.Choice(ix.name, listOf("toggle" to if (ix.on) "Turn off" else "Turn on", "edit" to "Change address or key", "remove" to "Remove"), "") { pick ->
+                                when (pick) {
+                                    "toggle" -> tz.setOn(ix.slot, !ix.on)
+                                    "edit" -> DialogChain.next = add
+                                    "remove" -> tz.remove(ix.slot)
+                                }
+                            })
+                        }
+                    }
+                }
+                header("Easynews")
+                val en = s.easynews
+                item(key = "en:account") {
+                    SettingRow(
+                        "Easynews account", if (en.configured) en.user else "Not set",
+                        detail = "Plays straight from Easynews, no debrid needed",
+                    ) {
+                        if (!en.configured) {
+                            open(SettingsDialog.Input("Easynews username", "Your Easynews username.", "") { user ->
+                                if (user.isBlank()) "Enter your username." else {
+                                    DialogChain.next = SettingsDialog.Input("Easynews password", "The password for $user.", "") { pass ->
+                                        en.test(user, pass) ?: run { en.signIn(user, pass); null }
+                                    }
+                                    null
+                                }
+                            })
+                        } else open(SettingsDialog.Confirm("Sign out of Easynews?", "ValFlix will forget ${en.user}'s sign-in.", "Sign out") { en.signOut() })
+                    }
+                }
+                if (en.configured) item(key = "en:on") {
+                    SettingRow("Search Easynews", if (en.enabled) "On" else "Off") { en.enabled = !en.enabled }
+                }
+                header("Usenet")
+                val un = s.usenet
+                item(key = "nzb:on") {
+                    SettingRow(
+                        "Search Usenet", if (un.enabled) "On" else "Off",
+                        detail = "Through your Newznab indexers; plays through TorBox (TorBox Pro)",
+                    ) { un.enabled = !un.enabled }
+                }
+                if (un.enabled) un.indexers().forEach { ix ->
+                    item(key = "nzb:${ix.slot}") {
+                        SettingRow(
+                            if (ix.configured) ix.name else "Indexer ${ix.slot}",
+                            when { !ix.configured -> "Add"; ix.on -> "On"; else -> "Off" },
+                            detail = if (ix.configured) ix.url.removePrefix("https://") else "Any Newznab indexer (or NZBHydra2, Prowlarr)",
+                        ) {
+                            val add = SettingsDialog.Input("Indexer ${ix.slot} address", "The indexer's address, e.g. https://indexer.example.com", ix.url) { url ->
+                                if (!url.startsWith("http")) "Enter the address, starting with https://" else {
+                                    DialogChain.next = SettingsDialog.Input("Indexer ${ix.slot} API key", "Find it in your account on the indexer's site.", ix.key) { key ->
+                                        un.test(url, key) ?: run {
+                                            val guess = runCatching { java.net.URI(url).host.removePrefix("api.").removePrefix("www.").substringBefore('.') }
+                                                .getOrNull()?.replaceFirstChar { it.uppercase() } ?: "Indexer ${ix.slot}"
+                                            un.save(ix.slot, ix.name.takeIf { ix.configured } ?: guess, url, key)
+                                            null
+                                        }
+                                    }
+                                    null
+                                }
+                            }
+                            if (!ix.configured) open(add)
+                            else open(SettingsDialog.Choice(ix.name, listOf("toggle" to if (ix.on) "Turn off" else "Turn on", "edit" to "Change address or key", "remove" to "Remove"), "") { pick ->
+                                when (pick) {
+                                    "toggle" -> un.setOn(ix.slot, !ix.on)
+                                    "edit" -> DialogChain.next = add
+                                    "remove" -> un.remove(ix.slot)
+                                }
+                            })
+                        }
+                    }
+                }
+                item(key = "sc:timeout") {
+                    val opts = listOf(10, 15, 20, 30, 45)
+                    SettingRow("Search timeout", "${prefs.scrapeTimeout} seconds") {
+                        prefs.scrapeTimeout = opts[(opts.indexOf(prefs.scrapeTimeout) + 1).mod(opts.size)]
+                    }
+                }
+            }
+            3 -> {
+                header("Playback")
+                item(key = "p:player") {
+                    val names = listOf("ValFlix Player", "Another app", "Ask every time")
+                    SettingRow("Player", names[prefs.playerMode.coerceIn(0, 2)], detail = "Another app hands links to VLC, MX Player, Just Player, Kodi…") {
+                        prefs.playerMode = (prefs.playerMode + 1) % 3
+                    }
+                }
+                item(key = "p:auto") {
+                    SettingRow("Autoplay", if (prefs.autoplay) "On" else "Off", detail = "Plays the best source; if one fails it quietly moves on to the next") { prefs.autoplay = !prefs.autoplay }
+                }
+                // Autoplay's own limits: it plays within these, while the list (and Choose source) can still show more.
+                if (prefs.autoplay) {
+                    item(key = "p:auto_q") {
+                        val opts = listOf("" to "Any quality", "4K" to "4K", "1080p" to "1080p", "720p" to "720p", "SD" to "SD")
+                        val cur = prefs.autoplayMaxQuality
+                        SettingRow("   Autoplay: highest quality", opts.firstOrNull { it.first == cur }?.second ?: "Any quality", detail = "Autoplay picks nothing above this; you can still choose a higher one from the list") {
+                            open(SettingsDialog.Choice("Autoplay: highest quality", opts, cur) { prefs.autoplayMaxQuality = it })
+                        }
+                    }
+                    item(key = "p:auto_movie") {
+                        val opts = listOf("" to "No limit") + listOf("2", "4", "6", "8", "10", "15", "20", "30", "40", "60").map { it to "$it GB" }
+                        val cur = prefs.str("autoplay.size_movie")
+                        SettingRow("   Autoplay: max size for movies", opts.firstOrNull { it.first == cur }?.second ?: "No limit", detail = "Bigger movies aren't autoplayed, but still show in the list") {
+                            open(SettingsDialog.Choice("Autoplay: max size for movies", opts, cur) { prefs.set("autoplay.size_movie", it) })
+                        }
+                    }
+                    item(key = "p:auto_ep") {
+                        val opts = listOf("" to "No limit") + listOf("0.5", "1", "1.5", "2", "3", "4", "5", "8", "10").map { it to "$it GB" }
+                        val cur = prefs.str("autoplay.size_episode")
+                        SettingRow("   Autoplay: max size for episodes", opts.firstOrNull { it.first == cur }?.second ?: "No limit", detail = "Bigger episodes aren't autoplayed, but still show in the list") {
+                            open(SettingsDialog.Choice("Autoplay: max size for episodes", opts, cur) { prefs.set("autoplay.size_episode", it) })
+                        }
+                    }
+                }
+                item(key = "p:skip") {
+                    SettingRow("Skip intro button", if (prefs.skipIntroButton) "On" else "Off", detail = "Offers Skip Intro / Skip Recap when the intro databases know where they are") { prefs.skipIntroButton = !prefs.skipIntroButton }
+                }
+                item(key = "p:next") {
+                    SettingRow("Next episode", if (prefs.nextEpisodeCountdown) "On" else "Off", detail = "Counts down to the next episode when the credits start (or near the end) and gets its sources ready early") { prefs.nextEpisodeCountdown = !prefs.nextEpisodeCountdown }
+                }
+                if (prefs.nextEpisodeCountdown) item(key = "p:still") {
+                    val n = prefs.stillWatchingAfter
+                    SettingRow(
+                        "Are you still watching?", if (n <= 0) "Never ask" else "After $n episodes",
+                        detail = "Asks before playing on after this many episodes in a row with no button pressed",
+                    ) {
+                        // Cycles 2, 3, 4, 5, Never.
+                        prefs.stillWatchingAfter = when (n) { 2 -> 3; 3 -> 4; 4 -> 5; 5 -> 0; else -> 2 }
+                    }
+                }
+                item(key = "p:fps") {
+                    SettingRow("Match frame rate", if (prefs.matchFrameRate) "On" else "Off", detail = "Switches the TV to the video's frame rate (24p, 25p, …) for smoother motion; the screen may go black for a moment") { prefs.matchFrameRate = !prefs.matchFrameRate }
+                }
+                item(key = "p:dv") {
+                    SettingRow(
+                        "Dolby Vision", if (prefs.dolbyVision == "hdr10") "Play as HDR10" else "Automatic",
+                        detail = "Automatic: Dolby Vision this TV can't do (profile 7 remuxes on many TVs) plays its HDR10 picture so colours stay right. Play as HDR10: always, for TVs that show Dolby Vision wrong (not possible for profile 5)",
+                    ) { prefs.dolbyVision = if (prefs.dolbyVision == "hdr10") "auto" else "hdr10" }
+                }
+                item(key = "p:remember") {
+                    SettingRow("Remember source", if (prefs.rememberSource) "On" else "Off", detail = "Plays the same source you picked last time for that movie or episode, when it's found again") { prefs.rememberSource = !prefs.rememberSource }
+                }
+                item(key = "p:sync") {
+                    val off = prefs.audioOffsetMs
+                    SettingRow("Audio sync", if (off == 0) "In sync" else "${if (off > 0) "+" else ""}$off ms", detail = "Change it while playing under Audio & Subtitles › Speed & Sync. Press to reset") { prefs.audioOffsetMs = 0 }
+                }
+                item(key = "p:engine") {
+                    val opts = listOf("backup" to "Normal, with backup", "exo_only" to "Normal only", "mpv" to "Backup (mpv) always")
+                    val cur = prefs.playerEngine
+                    SettingRow("Player engine", opts.firstOrNull { it.first == cur }?.second ?: opts[0].second, detail = "The backup player (mpv) takes over when the TV can't decode a video (10-bit H.264 anime, VC-1, ...), decoding it in software. Needs Android 8 or later") {
+                        open(SettingsDialog.Choice("Player engine", opts, cur) { prefs.set("play.engine", it) })
+                    }
+                }
+                item(key = "p:audiodec") {
+                    val opts = listOf("device" to "Prefer the TV's", "app" to "Prefer ValFlix's (FFmpeg)", "device_only" to "TV's only")
+                    val cur = prefs.audioDecoders
+                    SettingRow("Audio decoders", opts.firstOrNull { it.first == cur }?.second ?: opts[0].second, detail = "Which decoders play the sound. The TV's keep Dolby/DTS passthrough to a receiver; ValFlix's play formats the TV can't. If the sound fails, ValFlix tries the other one by itself") {
+                        open(SettingsDialog.Choice("Audio decoders", opts, cur) { prefs.set("play.audio_decoders", it) })
+                    }
+                }
+                item(key = "p:buffer") {
+                    val opts = listOf("standard" to "Standard", "large" to "Large", "xl" to "Extra large")
+                    val cur = prefs.bufferSize
+                    SettingRow("Buffer size", opts.firstOrNull { it.first == cur }?.second ?: "Standard", detail = "How far ahead the player loads. Larger rides out Wi-Fi dips on big 4K files but uses more memory (kept within what this device allows)") {
+                        open(SettingsDialog.Choice("Buffer size", opts, cur) { prefs.set("play.buffer", it) })
+                    }
+                }
+                header("Audio & subtitles")
+                item(key = "p:audio") {
+                    val opts = listOf("" to "File's default track") + LANGUAGES
+                    val cur = prefs.audioLanguage
+                    SettingRow("Audio language", opts.firstOrNull { it.first == cur }?.second ?: cur, detail = "Picked automatically when a file has more than one") {
+                        open(SettingsDialog.Choice("Audio language", opts, cur) { prefs.set("play.audio_lang", it) })
+                    }
+                }
+                item(key = "p:audio2") {
+                    val opts = listOf("" to "File's default track") + LANGUAGES
+                    val cur = prefs.audioLanguage2
+                    SettingRow("Second audio language", opts.firstOrNull { it.first == cur }?.second ?: cur, detail = "Used when a file doesn't have your first choice") {
+                        open(SettingsDialog.Choice("Second audio language", opts, cur) { prefs.set("play.audio_lang2", it) })
+                    }
+                }
+                item(key = "p:subs") {
+                    val opts = listOf("off" to "Off", "forced" to "Forced only (foreign-language parts)") + LANGUAGES
+                    val cur = prefs.subtitleMode
+                    SettingRow("Subtitles", opts.firstOrNull { it.first == cur }?.second ?: cur, detail = "You can still switch them on or off from the player") {
+                        open(SettingsDialog.Choice("Subtitles", opts, cur) { prefs.set("play.sub_mode", it) })
+                    }
+                }
+                item(key = "p:foreign_subs") {
+                    val opts = listOf("" to "Off") + LANGUAGES
+                    val cur = prefs.foreignSubs
+                    SettingRow("Subtitles for foreign audio", opts.firstOrNull { it.first == cur }?.second ?: cur, detail = "When the audio playing isn't your language, full subtitles in this language come on. Otherwise the Subtitles setting above applies") {
+                        open(SettingsDialog.Choice("Subtitles for foreign audio", opts, cur) { prefs.set("play.foreign_subs", it) })
+                    }
+                }
+                item(key = "p:subs_auto") {
+                    SettingRow(
+                        "Auto-fetch subtitles", if (prefs.subsAuto) "On" else "Off",
+                        detail = "When the subtitles you want (either setting above) aren't in the file, the best match downloads from OpenSubtitles. You can always search under Audio & Subtitles while playing",
+                    ) { prefs.subsAuto = !prefs.subsAuto }
+                }
+                item(key = "p:opensubs") {
+                    val os = graph.subtitles
+                    SettingRow(
+                        "OpenSubtitles account", if (os.signedIn) os.username else "Not signed in",
+                        detail = "Optional. Subtitle search works without it; signing in raises your daily download limit",
+                    ) {
+                        if (!os.signedIn) {
+                            open(SettingsDialog.Input("OpenSubtitles username", "Your OpenSubtitles.com username.", "") { user ->
+                                if (user.isBlank()) "Enter your username." else {
+                                    DialogChain.next = SettingsDialog.Input("OpenSubtitles password", "The password for $user.", "") { pass ->
+                                        if (pass.isBlank()) "Enter your password." else os.signIn(user.trim(), pass)
+                                    }
+                                    null
+                                }
+                            })
+                        } else open(SettingsDialog.Confirm("Sign out of OpenSubtitles?", "ValFlix will forget ${os.username}'s sign-in.", "Sign out") { os.signOut() })
+                    }
+                }
+                item(key = "p:anime_audio") {
+                    val opts = listOf("" to "No preference", "dub" to "Prefer dub", "sub" to "Prefer sub")
+                    val cur = prefs.animeAudio
+                    SettingRow("Anime audio", opts.firstOrNull { it.first == cur }?.second ?: "No preference", detail = "Dub: your audio language, with DUB / DUAL sources first. Sub: original audio with subtitles. Nothing is hidden") {
+                        open(SettingsDialog.Choice("Anime audio", opts, cur) { prefs.set("play.anime_audio", it) })
+                    }
+                }
+                item(key = "p:trailer_q") {
+                    val opts = listOf("auto" to "Auto", "1080" to "1080p", "720" to "720p", "480" to "480p", "360" to "360p")
+                    val cur = prefs.trailerQuality
+                    SettingRow("Trailer quality", opts.firstOrNull { it.first == cur }?.second ?: "Auto", detail = "The highest quality trailers play at. Auto goes by your connection speed") {
+                        open(SettingsDialog.Choice("Trailer quality", opts, cur) { prefs.set("play.trailer_q", it) })
+                    }
+                }
+                header("Size limits")
+                item(key = "p:size_movie") {
+                    val opts = listOf("" to "No limit") + listOf("2", "4", "6", "8", "10", "15", "20", "30", "40", "60", "80").map { it to "$it GB" }
+                    val cur = prefs.str("size.movie_max")
+                    SettingRow("Max size for movies", opts.firstOrNull { it.first == cur }?.second ?: "No limit", detail = "Bigger sources are hidden") {
+                        open(SettingsDialog.Choice("Max size for movies", opts, cur) { prefs.set("size.movie_max", it) })
+                    }
+                }
+                item(key = "p:size_ep") {
+                    val opts = listOf("" to "No limit") + listOf("0.5", "1", "1.5", "2", "3", "4", "5", "8", "10", "15").map { it to "$it GB" }
+                    val cur = prefs.str("size.episode_max")
+                    SettingRow("Max size for episodes", opts.firstOrNull { it.first == cur }?.second ?: "No limit", detail = "Bigger sources are hidden") {
+                        open(SettingsDialog.Choice("Max size for episodes", opts, cur) { prefs.set("size.episode_max", it) })
+                    }
+                }
+                header("Sources")
+                item(key = "p:cloud") {
+                    SettingRow(
+                        "Scrape debrid cloud", if (prefs.cloudScrape) "On" else "Off",
+                        detail = "Looks in your own debrid accounts first: a match goes to the top (Autoplay plays it at once), each gets a row in Library, and what's in them gets a cloud on its card",
+                    ) {
+                        prefs.cloudScrape = !prefs.cloudScrape
+                        UiCache.clear()
+                        if (prefs.cloudScrape) graph.sources.cloud.refreshMarks(graph.tmdb)
+                    }
+                }
+                if (prefs.cloudScrape) {
+                    graph.debrids.filter { it.linked && it.hasCloud }.forEach { d ->
+                        item(key = "p:cloud:${d.id}") {
+                            SettingRow("   ${d.name} cloud", if (prefs.cloudOn(d.id)) "On" else "Off", detail = "Search it, and show its row in Library") {
+                                prefs.setCloudOn(d.id, !prefs.cloudOn(d.id))
+                                UiCache.clear()
+                            }
+                        }
+                    }
+                    item(key = "p:cloud_packs") {
+                        SettingRow(
+                            "   Add packs to cloud", if (prefs.cloudAddPacks) "On" else "Off",
+                            detail = "A season or show pack you play is kept in that debrid's cloud, so the next episodes come from there",
+                        ) { prefs.cloudAddPacks = !prefs.cloudAddPacks }
+                    }
+                }
+                item(key = "p:best") {
+                    val opts = listOf(0, 3, 5, 10)
+                    val cur = prefs.perQuality
+                    SettingRow(
+                        "Best of each quality", if (cur == 0) "Off" else "Best $cur",
+                        detail = "Shows only the best few of each quality (4K, 1080p…); the rest go under \"Hidden by settings\"",
+                    ) { prefs.perQuality = opts[(opts.indexOf(cur) + 1).mod(opts.size)] }
+                }
+                item(key = "p:prio_audio") {
+                    val order = prefs.audioPriority
+                    SettingRow(
+                        "Audio priority", if (order.isEmpty()) "Off" else SortPriority.names(order, SortPriority.AUDIO).take(3).joinToString(" › "),
+                        detail = "Within a quality, sources with the audio you put first come first",
+                    ) {
+                        open(SettingsDialog.Order("Audio priority", "Top first: within each quality, sources with this audio come first. Reset turns it off.", SortPriority.AUDIO, prefs.audioPriority) { prefs.audioPriority = it })
+                    }
+                }
+                item(key = "p:prio_codec") {
+                    val order = prefs.codecPriority
+                    SettingRow(
+                        "Video codec priority", if (order.isEmpty()) "Off" else SortPriority.names(order, SortPriority.CODEC).joinToString(" › "),
+                        detail = "After audio: sources in the video codec you put first come first",
+                    ) {
+                        open(SettingsDialog.Order("Video codec priority", "Top first: after audio, sources in this codec come first. Put AV1 last if your device struggles with it. Reset turns it off.", SortPriority.CODEC, prefs.codecPriority) { prefs.codecPriority = it })
+                    }
+                }
+                item(key = "p:prio_hdr") {
+                    val order = prefs.hdrPriority
+                    SettingRow(
+                        "HDR priority", if (order.isEmpty()) "Off" else SortPriority.names(order, SortPriority.HDR).joinToString(" › "),
+                        detail = "After audio and codec: Dolby Vision, HDR10+, HDR10 or SDR first",
+                    ) {
+                        open(SettingsDialog.Order("HDR priority", "Top first: after audio and codec, sources with this picture come first. Reset turns it off.", SortPriority.HDR, prefs.hdrPriority) { prefs.hdrPriority = it })
+                    }
+                }
+                item(key = "p:uncached") {
+                    SettingRow("Hide uncached sources", if (prefs.hideUncached) "On" else "Off", detail = "On: only sources your linked debrids can play right away") { prefs.hideUncached = !prefs.hideUncached }
+                }
+                item(key = "p:group") {
+                    SettingRow(
+                        "Group sources", if (prefs.groupSources) "On" else "Off",
+                        detail = if (prefs.groupSources) "One row per release, listing every debrid that has it"
+                        else "One row per debrid, so you choose which one plays it",
+                    ) { prefs.groupSources = !prefs.groupSources }
+                }
+                item(key = "p:3d") {
+                    SettingRow("Show 3D releases", if (prefs.show3d) "On" else "Off", detail = "Off: 3D (SBS, Top-and-Bottom) files go under \"Hidden by settings\"") { prefs.show3d = !prefs.show3d }
+                }
+                item(key = "p:trailers") {
+                    SettingRow("Show trailers", if (prefs.showTrailers) "On" else "Off", detail = "Off: trailers, teasers, featurettes and samples go under \"Hidden by settings\"") { prefs.showTrailers = !prefs.showTrailers }
+                }
+                item(key = "p:sort") {
+                    val names = listOf("Quality, then size", "Size", "Seeders")
+                    SettingRow("Sort by", names[prefs.sortMode.coerceIn(0, 2)]) { prefs.sortMode = (prefs.sortMode + 1) % 3 }
+                }
+                item(key = "p:priority") {
+                    val order = prefs.servicePriority
+                    val names = graph.sources.services().map { it.second }
+                    SettingRow(
+                        "Service priority",
+                        if (order.isEmpty()) "Not set" else names.take(3).joinToString(" › ") + if (names.size > 3) " …" else "",
+                        detail = "Order your debrids, Easynews and Usenet. Ranks sources of the same quality, and picks which debrid plays a source cached on several",
+                    ) { open(SettingsDialog.Priority) }
+                }
+                header("Show these qualities")
+                Release.QUALITY_ORDER.forEach { q ->
+                    item(key = "q:$q") {
+                        SettingRow(q, if (prefs.qualityEnabled(q)) "Shown" else "Hidden") { prefs.setQualityEnabled(q, !prefs.qualityEnabled(q)) }
+                    }
+                }
+            }
+            4 -> {
+                header("Layout")
+                item(key = "ui:style") {
+                    val style = prefs.visualStyle
+                    val name = VISUAL_STYLES.firstOrNull { it.first == style }?.second ?: "Auto"
+                    SettingRow(
+                        "Visual Style", name,
+                        detail = "Auto picks from the device. Android TV is the remote layout; Touch Device is the phone and tablet layout. For boxes that run plain Android",
+                    ) {
+                        open(SettingsDialog.Choice("Visual Style", VISUAL_STYLES, style) {
+                            if (it != prefs.visualStyle) {
+                                prefs.visualStyle = it
+                                com.adamsbuilds.valflix.core.AppLog.i("ui", "visual style: $it")
+                            }
+                        })
+                    }
+                }
+                header("Rows on each screen")
+                item(key = "anime_tab") {
+                    SettingRow(
+                        "Anime tab", if (prefs.animeTab) "Shown" else "Hidden",
+                        detail = "Anime gets its own tab after TV Shows and is kept out of Movies and TV Shows. Hidden, anime goes back to Movies and TV Shows",
+                    ) {
+                        prefs.animeTab = !prefs.animeTab
+                        UiCache.clear()
+                    }
+                }
+                Section.entries.forEach { sec ->
+                    item(key = "rows:${sec.key}") {
+                        val shown = remember(sec, version) { Rows.layout(graph, sec).count { it.second } }
+                        SettingRow("${sec.label} rows", "$shown shown", detail = "Choose which rows ${sec.label} shows and their order") {
+                            open(SettingsDialog.RowsEditor(sec))
+                        }
+                    }
+                }
+                item(key = "rows:restore") {
+                    SettingRow("Restore all rows", "", detail = "Every screen's rows back to ValFlix's defaults: which are shown and their order") {
+                        open(SettingsDialog.Confirm(
+                            "Restore all rows?",
+                            "Home, Movies, TV Shows, Anime and Library go back to ValFlix's default rows and order. Your favorites, lists and watch history aren't touched.",
+                            "Restore",
+                        ) { Rows.resetAll(prefs) })
+                    }
+                }
+                item(key = "u:hidden") {
+                    val n = prefs.hiddenTitles.size
+                    SettingRow("Hidden titles", if (n == 0) "None" else "$n hidden", detail = "Titles you hid from your rows (hold OK on a card › Hide from Home). Pick one to show it again") {
+                        open(SettingsDialog.Hidden)
+                    }
+                }
+                header("Search")
+                item(key = "search:clear") {
+                    val n = prefs.recentSearches().size
+                    SettingRow("Clear search history", if (n == 0) "Empty" else "$n saved", detail = "Recent searches shown under the search box") {
+                        if (n > 0) open(SettingsDialog.Confirm("Clear search history?", "Your $n recent searches will be removed.", "Clear") { prefs.clearRecentSearches() })
+                    }
+                }
+                header("Cards")
+                item(key = "ui:size") {
+                    val big = prefs.cardBig
+                    SettingRow("Card size", if (big) "Large" else "Small (more per row)", detail = "How many titles fit across the screen") { prefs.set("ui.card_big", !big) }
+                }
+                item(key = "ui:posters") {
+                    val posters = prefs.bool("ui.posters", false)
+                    SettingRow("Card style", if (posters) "Posters" else "Landscape", detail = "Posters fit even more titles per row") { prefs.set("ui.posters", !posters) }
+                }
+                if (prefs.bool("ui.posters", false)) item(key = "ui:progress_cards") {
+                    val wide = prefs.progressRowsLandscape
+                    SettingRow(
+                        "Continue Watching cards", if (wide) "Landscape" else "Posters, like other rows",
+                        detail = "Continue Watching, Next Episode and Movies in Progress. Landscape shows the episode's picture",
+                    ) { prefs.set("ui.progress_landscape", !wide) }
+                }
+                if (graph.mdblist.linked) {
+                    header("Ratings")
+                    item(key = "ui:ratings") {
+                        val on = prefs.bool("ratings.mdblist", true)
+                        SettingRow("Ratings from MDBList", if (on) "On" else "Off", detail = "IMDb, Rotten Tomatoes, Metacritic, Letterboxd and more on movie and show pages") {
+                            prefs.set("ratings.mdblist", !on)
+                        }
+                    }
+                    // One switch per source, shown while ratings are on (all start on, except Roger Ebert and MyAnimeList on new installs).
+                    if (prefs.bool("ratings.mdblist", true)) {
+                        com.adamsbuilds.valflix.accounts.RatingSources.ALL.forEach { (source, name) ->
+                            item(key = "ui:rating:$source") {
+                                val key = com.adamsbuilds.valflix.accounts.RatingSources.key(source)
+                                val shown = prefs.bool(key, true)
+                                SettingRow(
+                                    "    $name", if (shown) "On" else "Off",
+                                    detail = if (source == "tmdb") "Shown as an icon here instead of the ★ in the info line" else null,
+                                ) { prefs.set(key, !shown) }
+                            }
+                        }
+                    }
+                }
+            }
+            5 -> {
+                header("Metadata")
+                item(key = "k:tmdb") {
+                    SettingRow(
+                        "TMDb API key",
+                        if (prefs.tmdbKeyIsOwn) mask(prefs.str("api.tmdb")) else "Built-in",
+                        detail = "ValFlix has one built in. Only set this to use your own (leave it empty to go back).",
+                    ) {
+                        open(SettingsDialog.Input("TMDb API key", "Paste your own TMDb v3 key or read access token, or leave it empty to use the built-in one.", prefs.str("api.tmdb")) { k ->
+                            prefs.set("api.tmdb", k); UiCache.clear(); null
+                        })
+                    }
+                }
+                header("Simkl app")
+                item(key = "k:simkl") {
+                    SettingRow("Simkl Client ID", if (prefs.str("api.simkl_id").isNotBlank()) mask(prefs.str("api.simkl_id")) else "Built-in", detail = "ValFlix's own Simkl app is built in; only enter your own if asked to") {
+                        open(SettingsDialog.Input("Simkl Client ID", "From your Simkl developer app.", prefs.str("api.simkl_id")) { k -> prefs.set("api.simkl_id", k); null })
+                    }
+                }
+            }
+            6 -> {
+                header("Move to another device")
+                item(key = "t:note") {
+                    Text(
+                        "Copy your settings, add-ons, indexers, rows, keys and resume points from one device to another. " +
+                            "Start Receive on the new device, then Send on this one. It's encrypted so only the new device can open it.",
+                        color = VF.TextFaint, fontSize = l.small, modifier = Modifier.padding(8.dp),
+                    )
+                }
+                item(key = "t:send") {
+                    SettingRow("Send settings", "", detail = "From this device to a new one: enter the code the new device shows") { open(SettingsDialog.SendSettings) }
+                }
+                item(key = "t:receive") {
+                    SettingRow("Receive settings", "", detail = "On the new device: shows a code. Replaces this device's settings") { open(SettingsDialog.ReceiveSettings) }
+                }
+            }
+            else -> {
+                header("ValFlix")
+                item(key = "a:ver") { SettingRow("Version", com.adamsbuilds.valflix.update.Updater.versionLabel) {} }
+                item(key = "a:changelog") {
+                    SettingRow("Changelog", "What changed in each release") { open(SettingsDialog.Changelog) }
+                }
+                item(key = "a:gpl") {
+                    SettingRow("Licence & credits", "Free software (GPL-3) · Red Light, Fen Light · TMDb · TVmaze", detail = "This product uses the TMDB API but is not endorsed or certified by TMDB") { open(SettingsDialog.Licence) }
+                }
+                item(key = "a:licences") {
+                    SettingRow("Open-source licences", "mpv, FFmpeg, dav1d, Media3, NewPipe Extractor…") {
+                        open(SettingsDialog.Confirm(
+                            "Open-source licences",
+                            "ValFlix's players use open-source software: Media3/ExoPlayer (Apache 2.0); the backup player mpv (LGPL 2.1+) " +
+                                "with FFmpeg (LGPL 3+), libass (ISC), libplacebo and FriBidi (LGPL 2.1+), HarfBuzz, FreeType, fontconfig, " +
+                                "libxml2, Lua, curl and mbedTLS; and dav1d (BSD). Audio formats the TV can't decode use Jellyfin's FFmpeg " +
+                                "decoder for Media3 (Apache 2.0, FFmpeg LGPL). Trailers use NewPipe Extractor (GPL-3); QR codes ZXing " +
+                                "(Apache 2.0); networking OkHttp (Apache 2.0). mpv and FFmpeg are built without their GPL parts and " +
+                                "ship as separate libraries you may replace. Their source code and how ValFlix builds them: " +
+                                "github.com/adamsbuilds/repo/blob/master/valflix/THIRD_PARTY.md",
+                            "OK",
+                        ) {})
+                    }
+                }
+                item(key = "a:beta") {
+                    val updater = graph.updater
+                    var beta by remember { mutableStateOf(updater.betaEnabled) }
+                    SettingRow(
+                        "Receive Beta Versions", if (beta) "On" else "Off",
+                        detail = "Get new versions of ValFlix early, for testing. Betas may have bugs",
+                    ) {
+                        if (!beta) {
+                            beta = true
+                            updater.betaEnabled = true
+                            scope.launch {
+                                val found = runCatching { updater.check(force = true) }.getOrNull()
+                                if (found != null) open(SettingsDialog.Update)
+                                else Toast.makeText(context, "Beta versions on. You'll get the next one when it's out.", Toast.LENGTH_LONG).show()
+                            }
+                        } else {
+                            beta = false
+                            updater.betaEnabled = false
+                            if (com.adamsbuilds.valflix.update.Updater.isBetaBuild) scope.launch {
+                                val official = runCatching { updater.latestOfficial() }.getOrNull()
+                                if (official != null && official.versionCode > BuildConfig.VERSION_CODE) {
+                                    open(SettingsDialog.Confirm(
+                                        "Install the official version?",
+                                        "You're on beta ${BuildConfig.VERSION_NAME}. Official ${official.versionName} is newer and can be installed now.",
+                                        "Install",
+                                    ) { updater.available = official; DialogChain.next = SettingsDialog.Update })
+                                } else {
+                                    open(SettingsDialog.Confirm(
+                                        "Beta versions off",
+                                        "You're on beta ${BuildConfig.VERSION_NAME}, which is newer than the official version" +
+                                            (official?.let { " (${it.versionName})" } ?: "") +
+                                            ". You'll stay on it until the next official version, which will install over it automatically.",
+                                        "OK",
+                                    ) {})
+                                }
+                            }
+                        }
+                    }
+                }
+                item(key = "a:update") {
+                    var checking by remember { mutableStateOf(false) }
+                    SettingRow("Check for updates", if (checking) "Checking…" else "", detail = "ValFlix also checks by itself each time it starts") {
+                        if (!checking) scope.launch {
+                            checking = true
+                            val found = runCatching { graph.updater.check(force = true) }.getOrNull()
+                            checking = false
+                            if (found != null) open(SettingsDialog.Update)
+                            else Toast.makeText(context, "You're on the latest version (${com.adamsbuilds.valflix.update.Updater.versionLabel}).", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+                item(key = "a:log") {
+                    var show by remember { mutableStateOf(false) }
+                    SettingRow("Send log", "", detail = "Describe a problem and send it with ValFlix's log to the developer") { show = true }
+                    if (show) SendLogDialog { show = false }
+                }
+                item(key = "a:cache") {
+                    SettingRow("Refresh home rows", "", detail = "Reloads TMDb and account rows") {
+                        UiCache.clear()
+                        Toast.makeText(context, "Rows will reload", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                item(key = "a:progress") {
+                    SettingRow("Clear resume points", "", detail = "Empties Continue Watching") {
+                        open(SettingsDialog.Confirm("Clear resume points?", "Continue Watching and resume positions will be emptied.", "Clear") {
+                            prefs.allProgress().forEach { prefs.clearProgress(it.key) }
+                            UiCache.clear()
+                        })
+                    }
+                }
+            }
+        }
+    } }
+}
+
+private val VISUAL_STYLES = listOf(
+    "auto" to "Auto",
+    "tv" to "Android TV",
+    "touch" to "Touch Device",
+)

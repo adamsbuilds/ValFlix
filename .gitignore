@@ -1,0 +1,7 @@
+# ValFlix's signing key is decoded from a secret at build time; never commit it.
+*.keystore
+*.jks
+ValFlix/app/build/
+ValFlix/.gradle/
+ValFlix/build/
+local.properties
