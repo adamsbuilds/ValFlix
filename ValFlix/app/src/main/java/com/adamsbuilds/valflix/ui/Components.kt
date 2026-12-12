@@ -508,6 +508,8 @@ fun ShelfRow(
     onRestored: () -> Unit = {},
     /** More cards to load as the row nears its end (endless rows). */
     feed: RowFeed? = null,
+    /** The row's id when it can be sorted (its cards' menu offers Sort By). */
+    sortKey: String? = null,
     /**
      * Coming back to this row: where the picked card was (its place in the row) and the row's first card
      * on screen then. If [restoreKey]'s title has left the row, the card now in that place takes focus.
@@ -626,7 +628,7 @@ fun ShelfRow(
                 if (restore && fr != null) RestoreFocus(fr, "\"${item.title}\" in \"$title\"", { focusedKey == item.key() }, onRestored)
                 androidx.compose.runtime.CompositionLocalProvider(LocalCardContext provides LocalCardContext.current.copy(
                     direct = direct, cloud = cloud,
-                    row = ExpandedRows.Row(title, { feed?.items?.toList() ?: items }, feed, direct, cloud),
+                    row = ExpandedRows.Row(title, { feed?.items?.toList() ?: items }, feed, direct, cloud, sortKey),
                 )) {
                     val pick = { onPicked(index, rowState.firstVisibleItemIndex); onClick(item) }
                     val focused = { focusedKey = item.key(); onFocus(item) }

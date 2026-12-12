@@ -245,12 +245,41 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
 
     // ---- Ratings from other sites ----
 
+    /** Ratings already fetched (they barely move), kept a day so reopening a page costs nothing. */
+    private val ratingCache = object : LinkedHashMap<String, Pair<Long, List<Rating>>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, List<Rating>>>?) = size > 300
+    }
+
+    /**
+     * How much of today's allowance is used (free accounts get 1,000 requests a day), checked at most
+     * every 30 minutes. Near the end, ratings (the least important requests) are skipped until tomorrow.
+     */
+    @Volatile private var quotaCheckedAt = 0L
+    @Volatile private var quotaLow = false
+
+    private suspend fun checkQuota() {
+        if (System.currentTimeMillis() - quotaCheckedAt < 30 * 60_000L) return
+        quotaCheckedAt = System.currentTimeMillis()
+        val o = get("user").obj() ?: return
+        val limit = o.optLong("api_requests", 0L)
+        val used = o.optLong("api_requests_count", 0L)
+        if (limit <= 0) return
+        val low = used >= limit * 0.9
+        if (low != quotaLow) AppLog.w("mdblist", if (low) "$used of $limit daily requests used: ratings paused until tomorrow" else "daily allowance back ($used of $limit used)")
+        else if (used >= limit / 2) AppLog.i("mdblist", "$used of $limit daily requests used")
+        quotaLow = low
+    }
+
     /**
      * IMDb, Rotten Tomatoes (critics and audience), Metacritic, Letterboxd and more, as MDBList has them,
      * plus MDBList's own score. TMDb's isn't here: the page has it already (see DetailsScreen).
      */
     suspend fun ratings(type: MediaType, tmdbId: Int): List<Rating> {
         if (!linked) return emptyList()
+        val cacheKey = "${type.path}:$tmdbId"
+        synchronized(ratingCache) { ratingCache[cacheKey] }?.takeIf { System.currentTimeMillis() - it.first < 24 * 3_600_000L }?.let { return it.second }
+        checkQuota()
+        if (quotaLow) return emptyList()
         val o = get("tmdb/${if (type == MediaType.MOVIE) "movie" else "show"}/$tmdbId").obj() ?: return emptyList()
         val list = o.optJSONArray("ratings")?.objects().orEmpty().mapNotNull { r ->
             val source = r.optString("source")
@@ -261,16 +290,33 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
         o.opt("score")?.takeIf { it != JSONObject.NULL }?.toString()?.toDoubleOrNull()?.takeIf { it > 0 }?.let { s ->
             list += Rating("mdblist", "MDBList", s.toInt().toString(), s)
         }
-        return list.distinctBy { it.label }.sortedBy { RATING_ORDER.indexOf(it.source).let { i -> if (i < 0) 99 else i } }
+        val out = list.distinctBy { it.label }.sortedBy { RATING_ORDER.indexOf(it.source).let { i -> if (i < 0) 99 else i } }
+        synchronized(ratingCache) { ratingCache[cacheKey] = System.currentTimeMillis() to out }
+        return out
     }
 
     // ---- The library, kept briefly ----
 
     private class Watched(val movies: Map<Int, Long>, val episodes: Map<Int, Map<String, Long>>)
 
-    private val watched = Cached<Watched>(5 * 60_000L)
-    private val playback = Cached<List<JSONObject>>(3 * 60_000L)
-    private val watchlist = Cached<List<RowEntry>>(5 * 60_000L)
+    /**
+     * MDBList's last activities: the library is read again only after something changed (free accounts
+     * have a daily allowance). Asked at most once a minute; if MDBList doesn't answer it, the lists
+     * simply expire by time as before.
+     */
+    @Volatile private var activitiesMissing = false
+    private val activity = ChangeStamp(60_000L) stamp@{
+        if (activitiesMissing || !linked) return@stamp null
+        val r = authed { reads.call { Http.get(url("sync/last_activities"), headers(), timeoutSec = 20) } }
+        if (r.code == 404) { activitiesMissing = true; AppLog.i("mdblist", "no last activities here: lists refresh by time") }
+        r.takeIf { it.ok }?.body
+    }
+
+    override suspend fun activityStamp(): String? = if (linked) activity.current() else null
+
+    private val watched = Cached<Watched>(5 * 60_000L, activity)
+    private val playback = Cached<List<JSONObject>>(3 * 60_000L, activity)
+    private val watchlist = Cached<List<RowEntry>>(5 * 60_000L, activity)
 
     private suspend fun watchedLib(): Watched? = if (!linked) null else watched.get {
         val movies = HashMap<Int, Long>()
@@ -280,7 +326,8 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
         var pages = 0
         do {
             val res = get("sync/watched?limit=1000" + (cursor?.let { "&cursor=${it.urlEncode()}" } ?: ""))
-            val o = res.obj() ?: break
+            // Every page or none: a list cut short would take check marks away.
+            val o = res.obj() ?: return@get null
             ok = true
             o.optJSONArray("movies")?.objects()?.forEach { e ->
                 tmdbIdOf(e.optJSONObject("movie")?.optJSONObject("ids"))?.let { movies[it] = timeOf(e, "last_watched_at", "watched_at") }
@@ -309,7 +356,7 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
             val res = get("watchlist/items?limit=200" + (cursor?.let { "&cursor=${it.urlEncode()}" } ?: ""))
             val items = res.arr()?.objects() ?: res.obj()?.let { o ->
                 o.optJSONArray("movies")?.objects().orEmpty() + o.optJSONArray("shows")?.objects().orEmpty()
-            } ?: break
+            } ?: return@get null
             ok = true
             items.forEach { o ->
                 val type = if (o.optString("mediatype") == "show") MediaType.TV else MediaType.MOVIE
@@ -324,6 +371,12 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
     private fun changed() { watched.drop(); playback.drop() }
 
     override suspend fun watchedMovieIds(): Set<Int>? = watchedLib()?.movies?.keys
+
+    /** Every show's watched episodes in one go, so Home's show cards get check marks without opening each show. */
+    override val listsWatchedShows: Boolean get() = linked
+
+    override suspend fun watchedShows(): Map<Int, Set<String>>? =
+        watchedLib()?.episodes?.mapValues { (_, eps) -> eps.keys.filter { !it.startsWith("0:") }.toSet() }?.filterValues { it.isNotEmpty() }
 
     override suspend fun showWatchedEpisodes(tmdbId: Int, imdbId: String?): Set<String>? =
         watchedLib()?.episodes?.get(tmdbId)?.keys ?: if (linked) emptySet() else null

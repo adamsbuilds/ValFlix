@@ -73,6 +73,10 @@ import com.adamsbuilds.valflix.tmdb.Tmdb
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
+
+/** How many sources autoplay tries in a row before it stops and leaves the list to you. */
+private const val AUTOPLAY_TRIES = 5
+
 @Composable
 fun SourcesScreen(
     details: Details, episode: Episode?, startOver: Boolean = false, resumePercent: Float? = null,
@@ -119,6 +123,9 @@ fun SourcesScreen(
     // Autoplay run: which source in the list is being tried, and the link handed to the player.
     var autoIndex by remember { mutableIntStateOf(-1) }
     var autoTotal by remember { mutableIntStateOf(0) }
+    // Sources autoplay tried that didn't play: after 5 it stops and leaves the list to you (a long run
+    // of failures usually means a debrid is refusing everything, and every try costs it requests).
+    var autoFailures by remember { mutableIntStateOf(0) }
     var autoLaunchedUrl by remember { mutableStateOf<String?>(null) }
     var autoLaunchedHash by remember { mutableStateOf<String?>(null) }
     // The playing source was started for you (Autoplay / Remember source), not picked from the list.
@@ -159,10 +166,20 @@ fun SourcesScreen(
         }
     }
 
+    fun autoplayGivesUp(): Boolean {
+        if (autoFailures < AUTOPLAY_TRIES) return false
+        resolving = null
+        autoIndex = -1
+        com.adamsbuilds.valflix.core.AppLog.w("resolve", "autoplay: $autoFailures sources in a row didn't play, stopping (pick one from the list)")
+        Toast.makeText(context, "$autoFailures sources in a row wouldn't play, so pick one from the list.", Toast.LENGTH_LONG).show()
+        return true
+    }
+
     /**
      * Autoplay: tries sources in order without any error pop-ups, skipping ones that won't
      * resolve, until one is handed to the player. If the player then can't start it, the
-     * player comes straight back and the run carries on from the next source.
+     * player comes straight back and the run carries on from the next source. After
+     * [AUTOPLAY_TRIES] failures it stops and shows the list.
      */
     fun runAutoplay(from: Int) {
         val q = query ?: return
@@ -183,7 +200,12 @@ fun SourcesScreen(
                 autoIndex = i
                 resolving = src
                 val r = engine.resolve(src, q)
-                if (r == null) { failed += src.key; continue }
+                if (r == null) {
+                    failed += src.key
+                    autoFailures++
+                    if (autoplayGivesUp()) return@launch
+                    continue
+                }
                 resolving = null
                 autoLaunchedUrl = r.first
                 autoLaunchedHash = src.key
@@ -233,9 +255,11 @@ fun SourcesScreen(
             autoLaunchedUrl = null
             if (PlaybackEvents.lastFailedUrl == launched && PlaybackEvents.lastStartedUrl != launched) {
                 autoLaunchedHash?.let { failed += it }
-                runAutoplay(0)
+                autoFailures++
+                if (!autoplayGivesUp()) runAutoplay(0)
             } else {
                 autoIndex = -1
+                autoFailures = 0
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -519,7 +543,11 @@ internal fun SourceList(
                 add(Triple("d:$id", r.debridNames[id] ?: id.uppercase(), shown.count { id in it.cachedOn }))
             }
         }
-        shown.flatMap { it.providers }.distinct().forEach { p -> add(Triple("p:$p", p, shown.count { p in it.providers })) }
+        // In the order the add-ons are set up in (Settings › Add-ons), like the search list.
+        val setupOrder = graph.scrapers.status.value.map { it.provider }
+        shown.flatMap { it.providers }.distinct()
+            .sortedBy { p -> setupOrder.indexOf(p).let { i -> if (i < 0) Int.MAX_VALUE else i } }
+            .forEach { p -> add(Triple("p:$p", p, shown.count { p in it.providers })) }
         if (hidden.isNotEmpty()) add(Triple("hidden", "Hidden by settings", hidden.size))
     }
     Box(modifier) {

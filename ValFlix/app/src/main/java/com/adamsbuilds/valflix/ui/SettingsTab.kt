@@ -62,7 +62,7 @@ private sealed interface SettingsDialog {
     data object SendSettings : SettingsDialog
     data object ReceiveSettings : SettingsDialog
     data class Unlink(val target: Linkable) : SettingsDialog
-    data class Input(val title: String, val help: String, val initial: String, val submit: suspend (String) -> String?) : SettingsDialog
+    data class Input(val title: String, val help: String, val initial: String, val long: Boolean = false, val submit: suspend (String) -> String?) : SettingsDialog
     data class Confirm(val title: String, val message: String, val confirm: String, val action: () -> Unit) : SettingsDialog
     data object Update : SettingsDialog
     data object Changelog : SettingsDialog
@@ -93,7 +93,8 @@ private fun afterLinked(graph: AppGraph, t: Linkable): SettingsDialog? {
         "Make ${t.name} your watch provider?",
         "Your watch provider decides what ValFlix shows: watched marks, resume points, Next Episode and your personal rows. " +
             "It's $now now. Only the watch provider gets what you watch from ValFlix; to keep your accounts in step, " +
-            "turn on syncing between them on the services' own websites. You can change this any time under Settings › Accounts › Watch provider.",
+            "turn on syncing between them on the services' own websites. Each service keeps its own watchlist and history: " +
+            "switching shows ${t.name}'s, and switching back brings $now's back. You can change this any time under Settings › Accounts › Watch provider.",
         "Use ${t.name}",
     ) { providers.select(t.id); UiCache.clear(); Rows.invalidatePersonal() }
 }
@@ -200,7 +201,7 @@ fun SettingsTab() {
                 UiCache.clear(); Rows.invalidatePersonal()
             }, onDismiss = { dialog = null },
         )
-        is SettingsDialog.Input -> InputDialog(d.title, d.help, d.initial, onDismiss = { dialog = DialogChain.next; DialogChain.next = null }, onSubmit = d.submit)
+        is SettingsDialog.Input -> InputDialog(d.title, d.help, d.initial, onDismiss = { dialog = DialogChain.next; DialogChain.next = null }, long = d.long, onSubmit = d.submit)
         is SettingsDialog.Confirm -> ConfirmDialog(d.title, d.message, d.confirm, onConfirm = d.action, onDismiss = { dialog = DialogChain.next; DialogChain.next = null })
         is SettingsDialog.Update -> UpdateDialog(onDismiss = { dialog = null })
         is SettingsDialog.SendSettings -> SendSettingsDialog(onDismiss = { dialog = null })
@@ -307,7 +308,17 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
                             "Watch provider",
                             providers.choices().map { it.id to it.name },
                             providers.current.id,
-                        ) { picked -> providers.select(picked); UiCache.clear(); Rows.invalidatePersonal() })
+                        ) { picked ->
+                            val before = providers.current.name
+                            providers.select(picked)
+                            UiCache.clear(); Rows.invalidatePersonal()
+                            val after = providers.current.name
+                            if (after != before) android.widget.Toast.makeText(
+                                context,
+                                "Now showing $after's watchlist and history. Each service keeps its own; switch back to $before any time to see $before's again.",
+                                android.widget.Toast.LENGTH_LONG,
+                            ).show()
+                        })
                     }
                 }
                 header("Watch history & lists")
@@ -342,12 +353,13 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
                         color = VF.TextFaint, fontSize = l.small, modifier = Modifier.padding(8.dp),
                     )
                 }
-                s.customAddons().forEach { url ->
+                val addons = s.customAddons()
+                addons.forEachIndexed { index, url ->
                     item(key = "addon:$url") {
                         val named by androidx.compose.runtime.produceState<String?>(null, url) { value = s.addonName(url) }
                         val title = named ?: url.removePrefix("https://").removePrefix("http://").substringBefore("/")
                         SettingRow(title, "Edit", detail = url.take(70)) {
-                            val edit = SettingsDialog.Input("Edit add-on", "Change the add-on's link (ending in manifest.json; stremio:// links work too).", "$url/manifest.json") { changed ->
+                            val edit = SettingsDialog.Input("Edit add-on", "Change the add-on's link (ending in manifest.json; stremio:// links work too).", "$url/manifest.json", long = true) { changed ->
                                 if (!changed.startsWith("http") && !changed.startsWith("stremio://")) "That doesn't look like an add-on link."
                                 else {
                                     val base = com.adamsbuilds.valflix.scrape.Scrapers.normalizeBase(changed)
@@ -357,10 +369,26 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
                                     null
                                 }
                             }
-                            open(SettingsDialog.Choice(title, listOf("edit" to "Edit link", "remove" to "Remove"), "") { pick ->
+                            // The add-on's order is the order its sources are searched and listed in.
+                            val moves = buildList {
+                                if (index > 0) add("up" to "Move up")
+                                if (index < addons.lastIndex) add("down" to "Move down")
+                            }
+                            open(SettingsDialog.Choice(title, listOf("edit" to "Edit link") + moves + listOf("remove" to "Remove"), "") { pick ->
                                 when (pick) {
                                     "edit" -> DialogChain.next = edit
-                                    "remove" -> DialogChain.next = SettingsDialog.Confirm("Remove add-on?", url, "Remove") { s.setCustomAddons(s.customAddons() - url) }
+                                    "up", "down" -> {
+                                        val list = s.customAddons().toMutableList()
+                                        val at = list.indexOf(url)
+                                        val to = if (pick == "up") at - 1 else at + 1
+                                        if (at >= 0 && to in list.indices) { list[at] = list[to]; list[to] = url; s.setCustomAddons(list) }
+                                    }
+                                    // Its name and the start of its link: long links (with the add-on's settings in them) would push the button off screen.
+                                    "remove" -> DialogChain.next = SettingsDialog.Confirm(
+                                        "Remove add-on?",
+                                        "$title\n" + url.removePrefix("https://").removePrefix("http://").let { if (it.length > 60) it.take(60) + "…" else it },
+                                        "Remove",
+                                    ) { s.setCustomAddons(s.customAddons() - url) }
                                 }
                             })
                         }
@@ -812,6 +840,21 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
                     SettingRow("Clear search history", if (n == 0) "Empty" else "$n saved", detail = "Recent searches shown under the search box") {
                         if (n > 0) open(SettingsDialog.Confirm("Clear search history?", "Your $n recent searches will be removed.", "Clear") { prefs.clearRecentSearches() })
                     }
+                }
+                header("Not out yet")
+                item(key = "ui:hide_unreleased") {
+                    val hide = prefs.hideUnreleasedMovies
+                    SettingRow(
+                        "Unreleased movies", if (hide) "Hidden" else "Shown",
+                        detail = "Movies that aren't out yet, in rows like Trending and in search",
+                    ) { prefs.set("ui.hide_unreleased_movies", !hide) }
+                }
+                item(key = "ui:hide_unaired") {
+                    val hide = prefs.hideUnairedEpisodes
+                    SettingRow(
+                        "Unaired episodes", if (hide) "Hidden" else "Shown",
+                        detail = "Episodes still to come, in a show's episode list",
+                    ) { prefs.set("ui.hide_unaired_episodes", !hide) }
                 }
                 header("Cards")
                 item(key = "ui:size") {

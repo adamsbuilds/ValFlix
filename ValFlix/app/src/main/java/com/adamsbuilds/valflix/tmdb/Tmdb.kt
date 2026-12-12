@@ -120,6 +120,8 @@ data class Shelf(
     val feed: com.adamsbuilds.valflix.ui.RowFeed? = null,
     /** A debrid cloud row in Library (the debrid's id). */
     val cloud: String? = null,
+    /** The row's id when it can be sorted (Sort By in its cards' menu): watchlists, lists, collections, favorites, clouds. */
+    val sortKey: String? = null,
 )
 
 class Tmdb(private val prefs: Prefs) {

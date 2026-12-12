@@ -343,9 +343,11 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         var page = 1
         while (page <= maxPages) {
             val r = tGet("$api$path${if ('?' in path) "&" else "?"}page=$page&limit=$perPage", headers(), timeoutSec = 30)
+            // Every page or none: a list cut short (Trakt refused page 5 of 11) would look complete and
+            // take check marks away, so a missing page fails the whole list and the last good one is kept.
             val arr = r.arr() ?: run {
                 if (!r.ok) com.adamsbuilds.valflix.core.AppLog.w("trakt", "GET ${path.substringBefore('?')} page $page -> HTTP ${r.code} ${r.body.take(120)}")
-                return if (page == 1) null else out
+                return null
             }
             for (i in 0 until arr.length()) out.put(arr.get(i))
             val pages = r.header("x-pagination-page-count")?.toIntOrNull() ?: break

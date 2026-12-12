@@ -75,6 +75,10 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
     }
 
     /** The name an add-on gives itself in its manifest ("Plexio"), looked up once and kept. */
+    /** An add-on's name if it's been looked up before (no network), for the log. */
+    fun knownAddonName(base: String): String? =
+        prefs.str("scraper.addon_name." + base.hashCode().toUInt().toString(16)).takeIf { it.isNotBlank() }
+
     suspend fun addonName(base: String): String? {
         val key = "scraper.addon_name." + base.hashCode().toUInt().toString(16)
         prefs.str(key).takeIf { it.isNotBlank() }?.let { return it }

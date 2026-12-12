@@ -33,6 +33,7 @@ class ValFlixApp : Application() {
     override fun onCreate() {
         super.onCreate()
         com.adamsbuilds.valflix.core.AppLog.init(this)
+        com.adamsbuilds.valflix.core.RateGuard.init(this)
         CrashLog.install(this)
         graph = AppGraph(this)
         // Settle the watch provider now (an existing install keeps Trakt), not part-way through loading a screen.

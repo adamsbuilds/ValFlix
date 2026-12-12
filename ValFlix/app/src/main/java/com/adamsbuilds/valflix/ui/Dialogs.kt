@@ -85,6 +85,8 @@ fun InputDialog(
     placeholder: String = "Type or paste it here",
     /** Addresses, keys and logins: no autocorrect, suggestions or capitals (keyboards add spaces after suggestions). */
     plain: Boolean = true,
+    /** Long text (an add-on link with its settings in it): shown over several lines and scrollable, not cut off. */
+    long: Boolean = false,
     onSubmit: suspend (String) -> String?,
 ) {
     val l = LocalLayout.current
@@ -136,7 +138,7 @@ fun InputDialog(
                         ) {
                             Text(
                                 text.ifBlank { if (focused) "Press OK to type" else placeholder },
-                                color = if (text.isBlank()) VF.TextFaint else Color.White, fontSize = 16.sp, maxLines = 1,
+                                color = if (text.isBlank()) VF.TextFaint else Color.White, fontSize = 16.sp, maxLines = if (long) 4 else 1,
                                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             )
                         }
@@ -146,7 +148,8 @@ fun InputDialog(
                     OutlinedTextField(
                         value = text,
                         onValueChange = { text = it; error = null },
-                        singleLine = true,
+                        singleLine = !long,
+                        maxLines = if (long) 5 else 1,
                         placeholder = { Text(placeholder, color = VF.TextFaint) },
                         keyboardOptions = if (plain) KeyboardOptions(
                             capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,

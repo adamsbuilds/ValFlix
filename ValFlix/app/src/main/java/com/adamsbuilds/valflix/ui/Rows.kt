@@ -492,6 +492,15 @@ object Rows {
         return { items -> AnimeRule.filter(graph.tmdb, items, keep) }
     }
 
+    /** [keep], without movies that aren't out yet, when Settings › Not out yet › Unreleased movies is Hidden. */
+    private fun withoutUnreleased(graph: AppGraph, keep: (suspend (List<MediaItem>) -> List<MediaItem>)?): (suspend (List<MediaItem>) -> List<MediaItem>)? {
+        if (!graph.prefs.hideUnreleasedMovies) return keep
+        return { items ->
+            val out = items.filter { !Unreleased.isUnreleased(it) }
+            if (keep == null) out else keep(out)
+        }
+    }
+
     /** [keep], without the titles you hid with Hide from Home (browse and recommendation rows). */
     private fun withoutHidden(graph: AppGraph, keep: (suspend (List<MediaItem>) -> List<MediaItem>)?): (suspend (List<MediaItem>) -> List<MediaItem>)? {
         val hidden = graph.prefs.hiddenTitles.toSet()
@@ -514,6 +523,78 @@ object Rows {
         }
     }
 
+    // ---- Sort By ----
+
+    /** Rows whose order you can change: watchlists, collections, favorites, your lists, debrid clouds. */
+    private val sortableRows = setOf("watchlist_movies", "watchlist_shows", "anime_watchlist", "collection_movies", "collection_shows", "anime_collection")
+
+    fun isSortable(id: String): Boolean =
+        id in sortableRows || id in favoriteRows || id.startsWith("tl:") || id.startsWith("cloud:") || id == "mdblist" ||
+            (id.startsWith("svc:") && id.substringAfterLast(':') in sortableRows)
+
+    /** The order picked for a row ("" = its own order). */
+    fun sortOf(prefs: com.adamsbuilds.valflix.core.Prefs, rowKey: String): String = prefs.str("rowsort.$rowKey")
+
+    /** The orders a row offers (lists and clouds have no "added" time; clouds no watch history). */
+    fun sortOptions(rowKey: String): List<Pair<String, String>> = buildList {
+        add("" to "Default order")
+        add("title" to "Title (A–Z)")
+        if (!rowKey.startsWith("cloud:") && !rowKey.startsWith("tl:") && rowKey != "mdblist") add("added" to "Recently added")
+        add("released" to "Release date (newest first)")
+        add("rating" to "Rating (highest first)")
+        if (!rowKey.startsWith("cloud:")) add("watched" to "Last watched")
+    }
+
+    /** A new order for a row: that row loads again in it. */
+    fun setSort(prefs: com.adamsbuilds.valflix.core.Prefs, rowKey: String, mode: String) {
+        prefs.set("rowsort.$rowKey", mode)
+        UiCache.clearPrefix("p:$rowKey@")
+        UiCache.clearPrefix("$rowKey@")
+        com.adamsbuilds.valflix.core.AppLog.i("rows", "$rowKey: sorted by ${mode.ifBlank { "default order" }}")
+        version++
+    }
+
+    /**
+     * Sorting by title, date or rating needs each title's details, so a row longer than this keeps its own
+     * order rather than looking up thousands of titles (sorting by added or last watched has no limit).
+     */
+    private const val SORT_CAP = 500
+
+    /** [entries] in the row's picked order. Everything is already in hand except titles' details (cached TMDb lookups). */
+    private suspend fun sortEntries(graph: AppGraph, rowKey: String, entries: List<RowEntry>): List<RowEntry> {
+        val mode = sortOf(graph.prefs, rowKey)
+        if (mode.isBlank() || entries.size < 2) return entries
+        return when (mode) {
+            "added" -> entries.sortedByDescending { it.at }
+            "watched" -> {
+                val last = HashMap<Pair<MediaType, Int>, Long>()
+                listOf(com.adamsbuilds.valflix.accounts.RowKind.MOVIES_RECENT, com.adamsbuilds.valflix.accounts.RowKind.SHOWS_RECENT).forEach { k ->
+                    runCatching { graph.personal.load(k) }.getOrDefault(emptyList()).forEach { e ->
+                        val ref = e.type to e.tmdbId
+                        if (e.at > (last[ref] ?: 0L)) last[ref] = e.at
+                    }
+                }
+                entries.sortedByDescending { last[it.type to it.tmdbId] ?: 0L }
+            }
+            else -> {
+                if (entries.size > SORT_CAP) {
+                    com.adamsbuilds.valflix.core.AppLog.i("rows", "$rowKey: ${entries.size} titles, too many to sort by $mode here (kept in its own order)")
+                    return entries
+                }
+                val info = graph.tmdb.basics(entries.map { it.type to it.tmdbId }).associateBy { it.type to it.id }
+                sortItemsBy(mode, entries) { e -> info[e.type to e.tmdbId] }
+            }
+        }
+    }
+
+    /** Sorts anything that has a title's details by [mode] (title, released, rating); others keep their order. */
+    private fun <T> sortItemsBy(mode: String, list: List<T>, info: (T) -> MediaItem?): List<T> = when (mode) {
+        "title" -> list.sortedBy { info(it)?.title?.lowercase()?.removePrefix("the ")?.trim() ?: "\uFFFF" }
+        "released" -> list.sortedByDescending { info(it)?.let { i -> i.releaseDate.ifBlank { i.year } }.orEmpty() }
+        "rating" -> list.sortedByDescending { info(it)?.rating ?: -1.0 }
+        else -> list
+    }
+
     /** A row of cards from entries, which keeps loading as it's scrolled. */
     private suspend fun entryShelf(
         title: String,
@@ -525,15 +606,18 @@ object Rows {
         direct: Boolean = false,
         /** How long fetching the row's list took (for the log). */
         listMs: Long = 0L,
+        /** The service the row's list came from, to say in the log why it's empty when it refused. */
+        service: String? = null,
     ): Shelf {
+        val started = System.currentTimeMillis() - listMs
         val pager = EntryPager(entries, loadAll, toCards, keep)
         // A filtered row (anime only, or no anime) looks a little further for its first cards, then fills in as you scroll.
         val t0 = System.currentTimeMillis()
         val first = pager.next(want = if (keep == null) 40 else 24, scanLimit = if (keep == null) 40 else 80, firstBatch = true)
-        // Where a slow row's time went (fetching its list, looking up titles, sorting out anime).
-        if (listMs + System.currentTimeMillis() - t0 >= 500) {
-            com.adamsbuilds.valflix.core.AppLog.i("rows", "$title: list ${"%.1f".format(java.util.Locale.US, listMs / 1000.0)} s · ${pager.stats}")
-        }
+        // Every row's count (and where a slow row's time went: fetching its list, looking up titles, sorting
+        // out anime), so a row that doesn't show can be told apart: empty, or its service refused.
+        val why = if (first.isEmpty() && service != null) com.adamsbuilds.valflix.core.RateGuard.problemSince(service, started)?.let { " · empty: $service said $it" } else null
+        com.adamsbuilds.valflix.core.AppLog.i("rows", "$title: list ${"%.1f".format(java.util.Locale.US, listMs / 1000.0)} s · ${pager.stats}" + (why ?: if (first.isEmpty()) " · empty" else ""))
         return Shelf(title, first, landscape = landscape, direct = direct, feed = RowFeed(first) { pager.next() })
     }
 
@@ -547,7 +631,7 @@ object Rows {
 
     private suspend fun loadRow(graph: AppGraph, id: String, section: Section): List<Shelf> {
         val title = title(graph, id, section)
-        val keep = filterFor(graph, animeKeep(graph, section))
+        val keep = withoutUnreleased(graph, filterFor(graph, animeKeep(graph, section)))
         kindsOf(id)?.let { kinds ->
             // Personal rows go stale quickly (you just watched something), so they're cached briefly.
             val key = "p:$id@${section.key}"
@@ -557,8 +641,12 @@ object Rows {
             val listMs = System.currentTimeMillis() - t0
             val loadAll = if (kinds.any { it in growingKinds }) suspend { merged(kinds.map { graph.personal.loadAll(it) }) } else null
             val rowKeep = if (id in setOf("recs_movies", "recs_shows", "anime_recs")) withoutHidden(graph, keep) else keep
-            val shelf = entryShelf(title, entries, loadAll, cardsFor(graph, id), rowKeep, landscape = id in episodeRows, direct = id in directRows, listMs = listMs)
-            return listOf(shelf).also { UiCache.put(key, it) }
+            // Sorted (Sort By): the whole row in that order.
+            val sorted = isSortable(id) && sortOf(graph.prefs, id).isNotBlank()
+            val from = graph.providers.current.name
+            val shelf = if (sorted) entryShelf(title, sortEntries(graph, id, loadAll?.invoke() ?: entries), null, cardsFor(graph, id), rowKeep, landscape = id in episodeRows, direct = id in directRows, listMs = listMs, service = from)
+            else entryShelf(title, entries, loadAll, cardsFor(graph, id), rowKeep, landscape = id in episodeRows, direct = id in directRows, listMs = listMs, service = from)
+            return listOf(shelf.copy(sortKey = id.takeIf { isSortable(it) })).also { UiCache.put(key, it) }
         }
         serviceRow(graph, id)?.let { (tracker, row) ->
             val kinds = kindsOf(row) ?: return emptyList()
@@ -567,13 +655,15 @@ object Rows {
             UiCache.get(key, maxAgeMs = 2 * 60_000L)?.let { return it }
             val entries = merged(kinds.map { graph.personal.loadFrom(tracker, it) })
             val loadAll = if (kinds.any { it in growingKinds }) suspend { merged(kinds.map { graph.personal.loadAllFrom(tracker, it) }) } else null
-            val shelf = entryShelf(title, entries, loadAll, cardsFor(graph, row), keep, landscape = row in episodeRows, direct = row in directRows)
-            return listOf(shelf).also { UiCache.put(key, it) }
+            val sorted = isSortable(id) && sortOf(graph.prefs, id).isNotBlank()
+            val shelf = if (sorted) entryShelf(title, sortEntries(graph, id, loadAll?.invoke() ?: entries), null, cardsFor(graph, row), keep, landscape = row in episodeRows, direct = row in directRows, service = tracker.name)
+            else entryShelf(title, entries, loadAll, cardsFor(graph, row), keep, landscape = row in episodeRows, direct = row in directRows, service = tracker.name)
+            return listOf(shelf.copy(sortKey = id.takeIf { isSortable(it) })).also { UiCache.put(key, it) }
         }
         if (id.startsWith("cloud:")) {
             val d = graph.sources.cloud.active().firstOrNull { it.id == id.removePrefix("cloud:") } ?: return emptyList()
-            val cards = graph.sources.cloud.catalog(graph.tmdb, d)
-            return if (cards.isEmpty()) emptyList() else listOf(Shelf(title, cards, cloud = d.id))
+            val cards = graph.sources.cloud.catalog(graph.tmdb, d).let { sortItemsBy(sortOf(graph.prefs, id), it) { c -> c } }
+            return if (cards.isEmpty()) emptyList() else listOf(Shelf(title, cards, cloud = d.id, sortKey = id))
         }
         if (id in favoriteRows) {
             val favs = graph.favorites.all().filter {
@@ -584,8 +674,8 @@ object Rows {
                 }
             }
             if (favs.isEmpty()) return emptyList()
-            val entries = favs.map { RowEntry(it.type, it.id, at = it.at) }
-            return listOf(entryShelf(title, entries, null, { es -> toItems(graph, es, stills = false) }, null))
+            val entries = sortEntries(graph, id, favs.map { RowEntry(it.type, it.id, at = it.at) })
+            return listOf(entryShelf(title, entries, null, { es -> toItems(graph, es, stills = false) }, null).copy(sortKey = id))
         }
         if (id.startsWith("lists:")) {
             val service = graph.listService(id.removePrefix("lists:"))?.takeIf { it.linked } ?: return emptyList()
@@ -610,15 +700,16 @@ object Rows {
             UiCache.get(key, maxAgeMs = 10 * 60_000L)?.let { return it }
             val (user, listId) = id.removePrefix("tl:").split("/", limit = 2).let { it[0] to it.getOrElse(1) { "" } }
             val refs = runCatching { graph.trakt.listItems(user, listId) }.getOrDefault(emptyList())
-            val shelf = entryShelf(title, refs.map { RowEntry(it.first, it.second) }, null, { es -> toItems(graph, es, stills = false) }, keep)
-            return listOf(shelf).also { UiCache.put(key, it) }
+            val entries = sortEntries(graph, id, refs.map { RowEntry(it.first, it.second) })
+            val shelf = entryShelf(title, entries, null, { es -> toItems(graph, es, stills = false) }, keep)
+            return listOf(shelf.copy(sortKey = id)).also { UiCache.put(key, it) }
         }
         if (id == "mdblist") {
             if (!graph.mdblist.linked) return emptyList()
             val key = "mdblist@${section.key}"
             UiCache.get(key)?.let { return it }
             val shelves = graph.mdblist.shelves().map { (name, refs) ->
-                entryShelf(name, refs.map { RowEntry(it.first, it.second) }, null, { es -> toItems(graph, es, stills = false) }, keep)
+                entryShelf(name, sortEntries(graph, id, refs.map { RowEntry(it.first, it.second) }), null, { es -> toItems(graph, es, stills = false) }, keep).copy(sortKey = id)
             }.filter { it.items.isNotEmpty() }
             return shelves.also { UiCache.put(key, it) }
         }
@@ -634,8 +725,8 @@ object Rows {
             }
             // Anime's own TMDb rows ask TMDb for anime already; only its trending row needs picking through.
             val rowKeep = when {
-                id == ANIME_TRENDING -> filterFor(graph, true)
-                section == Section.ANIME -> null
+                id == ANIME_TRENDING -> withoutUnreleased(graph, filterFor(graph, true))
+                section == Section.ANIME -> withoutUnreleased(graph, null)
                 else -> keep
             }
             // Movies/TV Shows: TMDb leaves out what it tags anime; the Japanese animation is picked out after.
@@ -712,5 +803,17 @@ object Rows {
     /** Favorites changed: Library's favorite rows reload. */
     fun invalidateFavorites() {
         version++
+    }
+}
+
+
+/** Movies that aren't out yet: a release date after today, or (with no date) a year after this one. */
+object Unreleased {
+    fun isUnreleased(item: MediaItem): Boolean {
+        if (item.type != MediaType.MOVIE) return false
+        val today = java.time.LocalDate.now()
+        runCatching { java.time.LocalDate.parse(item.releaseDate.take(10)) }.getOrNull()?.let { return it.isAfter(today) }
+        val year = item.year.toIntOrNull() ?: return false
+        return year > today.year
     }
 }

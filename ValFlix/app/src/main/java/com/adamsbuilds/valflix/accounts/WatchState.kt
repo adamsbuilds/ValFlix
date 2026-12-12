@@ -90,6 +90,24 @@ class WatchState(private val prefs: Prefs, private val providers: WatchProviders
         }
     }
 
+    /**
+     * Just the watched movies and resume points (a long-press change on a movie): its check mark
+     * updates at once, without re-reading every show.
+     */
+    suspend fun refreshMovies() {
+        val p = provider()
+        if (p is LocalTracker) return
+        withContext(NonCancellable) {
+            refreshLock.withLock {
+                val movies = attempt { p.watchedMovieIds() }
+                val progress = attempt { p.playbackProgress() }
+                if (from != p.id) return@withLock
+                movies?.let { watchedMovies = it }
+                progress?.let { playback = it }
+            }
+        }
+    }
+
     /** One provider call; a failure is null (and logged), never a crash. */
     private suspend fun <T> attempt(call: suspend () -> T?): T? = try {
         call()

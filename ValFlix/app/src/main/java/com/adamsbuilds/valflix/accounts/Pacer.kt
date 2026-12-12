@@ -24,27 +24,68 @@ class Pacer(private val gapMs: Long) {
         return block()
     }
 
-    /** Runs a request; on "too many requests" waits as asked (up to 10 s) and tries once more. */
+    /**
+     * Runs a request; on "too many requests" waits as asked (up to 10 s) and tries once more. Not when
+     * the service is paused ([com.adamsbuilds.valflix.core.RateGuard] answered for it): that's a longer
+     * wait, and screens keep what they have meanwhile.
+     */
     suspend fun call(block: suspend () -> HttpResult): HttpResult {
         val first = run(block)
-        if (first.code != 429) return first
+        if (first.code != 429 || first.body.contains("\"error\":\"paused\"")) return first
         val after = first.header("retry-after")?.toLongOrNull()?.coerceIn(1, 10) ?: 3
         delay(after * 1000)
         return run(block)
     }
 }
 
-/** A small time-limited cache for one value (a service's library), dropped after writes. */
-class Cached<T>(private val maxAgeMs: Long) {
+/**
+ * A small time-limited cache for one value (a service's library), dropped after writes. With a
+ * [stamp] (the service's "anything changed?" answer), an old value is kept for as long as the service
+ * says nothing changed, so a big library isn't read again just because time passed. A failed load
+ * keeps the old value.
+ */
+class Cached<T>(private val maxAgeMs: Long, private val stamp: ChangeStamp? = null) {
     @Volatile private var value: Pair<Long, T>? = null
+    @Volatile private var valueStamp: String? = null
     private val lock = Mutex()
 
     suspend fun get(load: suspend () -> T?): T? = lock.withLock {
-        value?.takeIf { System.currentTimeMillis() - it.first < maxAgeMs }?.let { return@withLock it.second }
-        val fresh = load() ?: return@withLock value?.second
+        val held = value
+        if (held != null && System.currentTimeMillis() - held.first < maxAgeMs) return@withLock held.second
+        val now = stamp?.current()
+        if (held != null && now != null && now == valueStamp) {
+            value = System.currentTimeMillis() to held.second
+            return@withLock held.second
+        }
+        val fresh = load() ?: return@withLock held?.second
         value = System.currentTimeMillis() to fresh
+        valueStamp = now
         fresh
     }
 
-    fun drop() { value = null }
+    /** Read it again next time (after a change ValFlix made itself). */
+    fun drop() { value = null; valueStamp = null; stamp?.drop() }
+}
+
+/**
+ * A service's "anything changed?" answer (Trakt's last activities, Simkl's activities, MDBList's last
+ * activities, PunchPlay's change feed), asked at most once a [gapMs] and shared by everything that
+ * reads that service, so one cheap call decides whether a big list is read again.
+ */
+class ChangeStamp(private val gapMs: Long = 60_000L, private val fetch: suspend () -> String?) {
+    private val lock = Mutex()
+    @Volatile private var at = 0L
+    @Volatile private var value: String? = null
+
+    /** The current stamp, or null when the service didn't answer (then nothing counts as unchanged). */
+    suspend fun current(): String? = lock.withLock {
+        if (value != null && System.currentTimeMillis() - at < gapMs) return@withLock value
+        val fresh = runCatching { fetch() }.getOrNull()
+        at = System.currentTimeMillis()
+        value = fresh
+        fresh
+    }
+
+    /** Ask again next time (ValFlix just changed something there). */
+    fun drop() { at = 0L }
 }
