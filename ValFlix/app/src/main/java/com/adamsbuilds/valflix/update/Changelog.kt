@@ -26,16 +26,13 @@ object Changelog {
             .onFailure { AppLog.w("update", "bundled changelog unreadable: ${it.message}") }
             .getOrDefault(emptyList())
 
-    /** The published list merged with the bundled one (the published wording wins), newest first. */
+    /** The published list, newest first; the copy in the app only when the published one can't be reached. */
     suspend fun load(context: Context): List<Release> {
         val published = remote ?: runCatching {
             val r = Http.get(URL, timeoutSec = 15)
             if (r.ok) parse(r.body) else { AppLog.w("update", "changelog -> HTTP ${r.code}"); null }
         }.getOrNull()?.also { remote = it }
-        val byVersion = LinkedHashMap<String, Release>()
-        bundled(context).forEach { byVersion[it.version] = it }
-        published.orEmpty().forEach { byVersion[it.version] = it }
-        return byVersion.values.sortedWith { a, b -> compare(b.version, a.version) }
+        return (published ?: bundled(context)).sortedWith { a, b -> compare(b.version, a.version) }
     }
 
     fun parse(json: String): List<Release> {
