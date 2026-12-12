@@ -1,0 +1,738 @@
+package com.adamsbuilds.valflix.accounts
+
+import com.adamsbuilds.valflix.core.AppLog
+import com.adamsbuilds.valflix.core.Http
+import com.adamsbuilds.valflix.core.Prefs
+import com.adamsbuilds.valflix.core.objects
+import com.adamsbuilds.valflix.core.str
+import com.adamsbuilds.valflix.core.urlEncode
+import com.adamsbuilds.valflix.tmdb.MediaType
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+typealias Ref = Pair<MediaType, Int>
+
+/** A Trakt list: [user] is the owner's slug and [id] the list's Trakt id, which together address it. */
+data class TraktList(
+    val name: String,
+    val user: String,
+    val userName: String,
+    val id: String,
+    val count: Int,
+    val likes: Int,
+    val description: String,
+    /** Which service the list lives on. */
+    val service: String = "trakt",
+)
+
+/** What just got watched, for scrobbling to linked meta accounts (position and length in ms, 0 when unknown). */
+data class WatchEvent(
+    val type: MediaType, val tmdbId: Int, val season: Int?, val episode: Int?, val progressPct: Double,
+    val positionMs: Long = 0, val durationMs: Long = 0,
+)
+
+/** An account linked in Settings › Accounts. What it can do comes from [WatchTracker] and [ListService]. */
+interface MetaAccount : Linkable {
+    /** Extra named rows that only this account has (MDBList lists). */
+    suspend fun shelves(): List<Pair<String, List<Ref>>> = emptyList()
+}
+
+internal fun tmdbIdOf(ids: JSONObject?): Int? {
+    if (ids == null || !ids.has("tmdb") || ids.isNull("tmdb")) return null
+    return ids.optString("tmdb").toIntOrNull()
+}
+
+/** ISO time ("2026-11-19T20:00:00.000Z") of the first key that has one, in ms; 0 if none. */
+internal fun timeOf(o: JSONObject, vararg keys: String): Long = keys.firstNotNullOfOrNull { k ->
+    o.str(k)?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() }
+} ?: 0L
+
+/** "S02E05" -> (2, 5). */
+internal fun parseSxE(s: String?): Pair<Int, Int>? {
+    val m = Regex("""[Ss](\d+)\s*[Ee](\d+)""").find(s ?: return null) ?: return null
+    return m.groupValues[1].toInt() to m.groupValues[2].toInt()
+}
+
+// ---------------------------------------------------------------- Trakt
+
+class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracker, ListService, Rater {
+    override val id = "trakt"
+    override val name = "Trakt"
+    private val api = "https://api.trakt.tv/"
+    /** Trakt wants every OAuth call on its auth host now; data calls stay on api.trakt.tv. */
+    private val auth = "https://auth.trakt.tv/"
+
+    override val linked: Boolean get() = prefs.str("trakt.token").isNotBlank()
+    override fun unlink() = prefs.remove("trakt.token", "trakt.refresh", "trakt.expires", "trakt.user", "trakt.client", "trakt.mylists", "trakt.rejected", "trakt.dead")
+
+    private fun headers(withAuth: Boolean = true): Map<String, String> {
+        val h = mutableMapOf(
+            "Content-Type" to "application/json",
+            "trakt-api-version" to "2",
+            "trakt-api-key" to prefs.traktClientId,
+        )
+        if (withAuth && linked) h["Authorization"] = "Bearer ${prefs.str("trakt.token")}"
+        return h
+    }
+
+    override suspend fun startDeviceLink(): DeviceCode? {
+        // Apps made since Oct 2026 only have a Client ID (no secret), which is all the code flow needs.
+        if (prefs.traktClientId.isBlank()) return null
+        val body = JSONObject().put("client_id", prefs.traktClientId).toString()
+        val o = Http.postJson("${auth}oauth/device/code", body, headers(false)).obj() ?: return null
+        val code = o.str("device_code") ?: return null
+        var reason: String? = null
+        return DeviceCode(
+            userCode = o.optString("user_code"),
+            verifyUrl = o.str("verification_url") ?: "https://trakt.tv/activate",
+            intervalSec = o.optInt("interval", 5),
+            expiresInSec = o.optInt("expires_in", 600),
+            qrUrl = completeUrl(o, o.optString("user_code"), "https://trakt.tv/activate", CodeStyle.PATH),
+            failureReason = { reason },
+        ) {
+            val req = JSONObject()
+                .put("code", code)
+                .put("client_id", prefs.traktClientId)
+            // Older Trakt apps still have a secret; send it only when there is one.
+            prefs.traktClientSecret.takeIf { it.isNotBlank() }?.let { req.put("client_secret", it) }
+            val res = Http.postJson("${auth}oauth/device/token", req.toString(), headers(false))
+            // Trakt's device-token status codes: 400 waiting, 429 slow down, the rest are final.
+            when {
+                res.ok && res.obj()?.str("access_token") != null -> { save(res.obj()!!); PollResult.DONE }
+                res.code == 400 || res.code == 429 || res.code == -1 -> PollResult.PENDING
+                else -> {
+                    reason = when (res.code) {
+                        418 -> "Trakt refused that account. While ValFlix's Trakt app is in Development, only the app's owner " +
+                            "and people on its allow list (developer.trakt.tv › your app) can link. Check which Trakt account " +
+                            "the browser you approved in is signed into, then try again."
+                        410 -> "The code expired before it was approved. Close this and try again."
+                        409 -> "That code was already used. Close this and try again."
+                        404 -> "Trakt didn't recognise the code. Close this and try again."
+                        401, 403 -> "Trakt rejected ValFlix's Client ID (HTTP ${res.code})."
+                        else -> "Trakt returned an error (HTTP ${res.code}). Try again."
+                    }
+                    PollResult.FAILED
+                }
+            }
+        }
+    }
+
+    /** A new sign-in (linked or renewed), on storage at once: the old renewal code is spent now. */
+    private fun save(o: JSONObject, linked: Boolean = true) {
+        if (linked) SignIn.history(prefs, "Trakt", "linked · code ${SignIn.fingerprint(o.optString("refresh_token"))}")
+        prefs.setNow(mapOf(
+            "trakt.token" to o.optString("access_token"),
+            "trakt.client" to prefs.traktClientId,
+            "trakt.refresh" to o.optString("refresh_token"),
+            "trakt.expires" to o.optLong("created_at", System.currentTimeMillis() / 1000) + o.optLong("expires_in", 86400),
+            "trakt.rejected" to null,
+            "trakt.dead" to null,
+        ))
+        rejectedNow.value = false
+    }
+
+    /**
+     * Trakt turned this device's sign-in down (HTTP 401) and renewing it didn't help: it has to be
+     * linked again (a link made before ValFlix moved to its Production Trakt app, say). Settings and
+     * Home say so instead of showing empty rows.
+     */
+    override val needsRelink: Boolean get() = linked && prefs.bool("trakt.rejected", false)
+    val rejectedNow = kotlinx.coroutines.flow.MutableStateFlow(false)
+    private val renewLock = kotlinx.coroutines.sync.Mutex()
+    @Volatile private var renewTriedAt = 0L
+
+    /**
+     * Trakt said this sign-in no longer exists ("invalid_grant"): no renewal can bring it back, so
+     * ValFlix stops asking Trakt until it's linked again.
+     */
+    private val dead: Boolean get() = prefs.bool("trakt.dead", false)
+
+    /** Signed-in calls: a 401 renews the sign-in once and tries again; still refused means relink. */
+    private suspend fun authed(call: suspend () -> com.adamsbuilds.valflix.core.HttpResult): com.adamsbuilds.valflix.core.HttpResult {
+        // Ended before this version (it stayed linked): unlink it now.
+        if (linked && dead) {
+            unlink()
+            SignIn.alerts.value = SignIn.alerts.value + "Trakt"
+            return com.adamsbuilds.valflix.core.HttpResult(401, "")
+        }
+        var r = call()
+        if (r.code == 401 && linked) {
+            if (ensureFresh(force = true)) r = call()
+            if (r.code == 401) {
+                if (!prefs.bool("trakt.rejected", false)) {
+                    val made = prefs.str("trakt.client")
+                    AppLog.w("trakt", "Trakt refused this device's sign-in and renewing it didn't work: link Trakt again" +
+                        if (made.isNotBlank() && made != prefs.traktClientId) " (it was made with an older ValFlix Trakt app)" else "")
+                    prefs.set("trakt.rejected", true)
+                }
+                rejectedNow.value = true
+            }
+        } else if (r.ok && prefs.bool("trakt.rejected", false)) {
+            prefs.remove("trakt.rejected")
+            rejectedNow.value = false
+        }
+        return r
+    }
+
+    private suspend fun tGet(url: String, headers: Map<String, String>, timeoutSec: Int? = null) =
+        authed { Http.get(url, headers(), timeoutSec) }
+    private suspend fun tPost(url: String, json: String, headers: Map<String, String>) =
+        authed { Http.postJson(url, json, headers()) }
+    private suspend fun tDelete(url: String, headers: Map<String, String>) =
+        authed { Http.delete(url, headers()) }
+
+    /**
+     * The IMDb id Trakt has for a TMDb title (Trakt often has it before TMDb does). Needs no
+     * sign-in, only ValFlix's own Client ID.
+     */
+    suspend fun imdbFor(isMovie: Boolean, tmdbId: Int): String? {
+        val type = if (isMovie) "movie" else "show"
+        val res = Http.get("${api}search/tmdb/$tmdbId?type=$type", headers(false))
+        val arr = runCatching { org.json.JSONArray(res.body) }.getOrNull() ?: return null
+        for (i in 0 until arr.length()) {
+            val ids = arr.optJSONObject(i)?.optJSONObject(type)?.optJSONObject("ids") ?: continue
+            ids.optString("imdb").takeIf { it.startsWith("tt") }?.let { return it }
+        }
+        return null
+    }
+
+    /**
+     * When each of a show's episodes airs (season to episode -> epoch ms), as Trakt has it: exact times,
+     * which TMDb doesn't have. Needs no sign-in, only ValFlix's own Client ID.
+     */
+    suspend fun airTimes(tmdbId: Int): Map<Pair<Int, Int>, Long>? {
+        val found = Http.get("${api}search/tmdb/$tmdbId?type=show", headers(false)).arr() ?: return null
+        val traktId = (0 until found.length()).firstNotNullOfOrNull { i ->
+            found.optJSONObject(i)?.optJSONObject("show")?.optJSONObject("ids")?.optInt("trakt")?.takeIf { it > 0 }
+        } ?: return null
+        val res = Http.get("${api}shows/$traktId/seasons?extended=full,episodes", headers(false))
+        val seasons = res.arr() ?: return null
+        val out = HashMap<Pair<Int, Int>, Long>()
+        for (s in seasons.objects()) {
+            val season = s.optInt("number", -1).takeIf { it > 0 } ?: continue
+            for (e in s.optJSONArray("episodes")?.objects().orEmpty()) {
+                val number = e.optInt("number", -1).takeIf { it > 0 } ?: continue
+                val at = e.optString("first_aired").takeIf { it.isNotBlank() && it != "null" } ?: continue
+                runCatching { java.time.Instant.parse(at).toEpochMilli() }.getOrNull()?.let { out[season to number] = it }
+            }
+        }
+        return out
+    }
+
+    /** Waits for a renewal that's under way to finish and be saved (before an update closes ValFlix). */
+    suspend fun awaitRenewal() { renewLock.withLock { } }
+
+    /** Renews the sign-in when it's due (or [force]); true when a new one was saved. */
+    private suspend fun ensureFresh(force: Boolean = false): Boolean = renewLock.withLock {
+        if (!linked || dead) return@withLock false
+        val now = System.currentTimeMillis()
+        // A renewal that got no clear answer isn't tried again for a minute.
+        if (now < renewPausedUntil) return@withLock false
+        if (force) {
+            // Several calls refused at once: one renewal is enough.
+            if (now - renewTriedAt < 60_000) return@withLock renewedRecently
+            renewTriedAt = now
+        } else if (now / 1000 < prefs.long("trakt.expires") - 600) return@withLock false
+        renew()
+    }
+    @Volatile private var renewedRecently = false
+
+    /**
+     * Each renewal code works once: Trakt swaps it for a new one, and a code sent a second time ends
+     * the whole sign-in ("session not found"). So it's sent once, never quietly resent, and the new
+     * one is saved before anything else. Only when Trakt asks for a redirect address (so it didn't
+     * take the code) is it tried again with one.
+     */
+    private suspend fun renew(): Boolean {
+        val code = prefs.str("trakt.refresh")
+        if (code.isBlank()) return false
+        var lastError = ""
+        for (redirect in listOf(null, "urn:ietf:wg:oauth:2.0:oob")) {
+            val body = JSONObject()
+                .put("refresh_token", code)
+                .put("client_id", prefs.traktClientId)
+                .put("grant_type", "refresh_token")
+            redirect?.let { body.put("redirect_uri", it) }
+            prefs.traktClientSecret.takeIf { it.isNotBlank() }?.let { body.put("client_secret", it) }
+            val res = Http.postJsonOnce("${auth}oauth/token", body.toString(), headers(false))
+            val o = res.obj()?.takeIf { it.str("access_token") != null }
+            if (o != null) {
+                save(o, linked = false)
+                renewedRecently = true
+                AppLog.i("trakt", "sign-in renewed")
+                SignIn.history(prefs, "Trakt", "renewed · sent ${SignIn.fingerprint(code)} · got ${SignIn.fingerprint(o.optString("refresh_token"))}")
+                return true
+            }
+            lastError = "HTTP ${res.code} ${res.body.take(120)}"
+            if (res.code in 400..401 && res.body.contains("invalid_grant")) {
+                // Gone on Trakt's side: no renewal can help, so it's unlinked (Home says so once).
+                AppLog.w("trakt", "Trakt ended this sign-in ($lastError): Trakt unlinked, link it again in Settings")
+                SignIn.history(prefs, "Trakt", "ended by Trakt (sent ${SignIn.fingerprint(code)}, answer $lastError) · unlinked")
+                unlink()
+                SignIn.alerts.value = SignIn.alerts.value + "Trakt"
+                renewedRecently = false
+                return false
+            }
+            val wantsRedirect = res.code == 400 && res.body.contains("redirect", ignoreCase = true)
+            if (!wantsRedirect) break
+        }
+        // No clear answer (no connection, a timeout, a server error): Trakt may or may not have
+        // taken the code, so it isn't sent again for a minute.
+        renewPausedUntil = System.currentTimeMillis() + 60_000
+        AppLog.w("trakt", "couldn't renew the sign-in: $lastError (trying again in a minute)")
+        renewedRecently = false
+        return false
+    }
+    @Volatile private var renewPausedUntil = 0L
+
+    override suspend fun status(): String? {
+        ensureFresh()
+        val o = tGet("${api}users/settings", headers()).obj() ?: return null
+        val user = o.optJSONObject("user")
+        return user?.str("name") ?: user?.optString("username")
+    }
+
+    private suspend fun listEntries(path: String, timeKey: String = "listed_at", paged: Boolean = false, perPage: Int = 1000, maxPages: Int = 40): List<RowEntry> =
+        (if (paged) allPages(path, perPage, maxPages) else tGet("$api$path", headers()).arr())?.objects().orEmpty().mapNotNull { o ->
+            val at = timeOf(o, timeKey)
+            o.optJSONObject("movie")?.let { m -> tmdbIdOf(m.optJSONObject("ids"))?.let { RowEntry(MediaType.MOVIE, it, at = at) } }
+                ?: o.optJSONObject("show")?.let { sh -> tmdbIdOf(sh.optJSONObject("ids"))?.let { RowEntry(MediaType.TV, it, at = at) } }
+                // Recommendations come back as bare movie/show objects.
+                ?: tmdbIdOf(o.optJSONObject("ids"))?.let { RowEntry(if (path.contains("shows")) MediaType.TV else MediaType.MOVIE, it) }
+        }
+
+    /** Part-watched movies/episodes Trakt is holding a resume point for. */
+    private suspend fun pausedEntries(path: String): List<RowEntry> =
+        tGet("$api$path", headers()).arr()?.objects().orEmpty().mapNotNull { o ->
+            val pct = o.optDouble("progress", 0.0).toFloat()
+            if (pct < 2f || pct > 92f) return@mapNotNull null
+            val at = timeOf(o, "paused_at")
+            when (o.optString("type")) {
+                "movie" -> tmdbIdOf(o.optJSONObject("movie")?.optJSONObject("ids"))?.let { RowEntry(MediaType.MOVIE, it, progress = pct, at = at) }
+                "episode" -> {
+                    val show = tmdbIdOf(o.optJSONObject("show")?.optJSONObject("ids")) ?: return@mapNotNull null
+                    val ep = o.optJSONObject("episode") ?: return@mapNotNull null
+                    RowEntry(MediaType.TV, show, ep.optInt("season"), ep.optInt("number"), pct, at)
+                }
+                else -> null
+            }
+        }
+
+    companion object {
+        /** Next episodes, kept briefly (it's one Trakt call per show). Dropped when something was watched. */
+        @Volatile private var nextCache: Pair<Long, List<RowEntry>>? = null
+
+        /** Something was just watched or marked: ask Trakt again next time. */
+        fun dropNextCache() { nextCache = null }
+    }
+
+    /**
+     * Every page of a Trakt list answer. Trakt now sends watched history, playback, watchlists and the
+     * like a page at a time (asked without pages it returns only the first 100), so this follows its
+     * page count until it has everything.
+     */
+    private suspend fun allPages(path: String, perPage: Int = 1000, maxPages: Int = 40): JSONArray? {
+        val out = JSONArray()
+        var page = 1
+        while (page <= maxPages) {
+            val r = tGet("$api$path${if ('?' in path) "&" else "?"}page=$page&limit=$perPage", headers(), timeoutSec = 30)
+            val arr = r.arr() ?: run {
+                if (!r.ok) com.adamsbuilds.valflix.core.AppLog.w("trakt", "GET ${path.substringBefore('?')} page $page -> HTTP ${r.code} ${r.body.take(120)}")
+                return if (page == 1) null else out
+            }
+            for (i in 0 until arr.length()) out.put(arr.get(i))
+            val pages = r.header("x-pagination-page-count")?.toIntOrNull() ?: break
+            if (page >= pages || arr.length() == 0) break
+            page++
+        }
+        return out
+    }
+
+    /** The next episode of each show you've been watching lately (skipping shows you hid on Trakt). */
+    private suspend fun nextEpisodes(): List<RowEntry> {
+        nextCache?.takeIf { System.currentTimeMillis() - it.first < 90_000 }?.let { return it.second }
+        val hidden = allPages("users/hidden/progress_watched?type=show", perPage = 250)?.objects().orEmpty()
+            .mapNotNull { tmdbIdOf(it.optJSONObject("show")?.optJSONObject("ids")) }.toSet()
+        val watched = allPages("sync/watched/shows?extended=noseasons")?.objects() ?: return emptyList()
+        val gate = Semaphore(6)
+        val out = coroutineScope {
+            watched.sortedByDescending { it.optString("last_watched_at") }.take(30).map { o ->
+                async {
+                    val ids = o.optJSONObject("show")?.optJSONObject("ids") ?: return@async null
+                    val tmdb = tmdbIdOf(ids) ?: return@async null
+                    if (tmdb in hidden) return@async null
+                    val p = gate.withPermit {
+                        tGet("${api}shows/${ids.optInt("trakt")}/progress/watched?hidden=false&specials=false", headers()).obj()
+                    } ?: return@async null
+                    val next = p.optJSONObject("next_episode") ?: return@async null
+                    RowEntry(MediaType.TV, tmdb, next.optInt("season"), next.optInt("number"), null, timeOf(o, "last_watched_at"))
+                }
+            }.mapNotNull { it.await() }
+        }
+        nextCache = System.currentTimeMillis() to out
+        return out
+    }
+
+    override val rowKinds: Set<RowKind> = RowKind.entries.toSet()
+
+    override suspend fun row(kind: RowKind): List<RowEntry>? {
+        if (!linked) return null
+        ensureFresh()
+        return when (kind) {
+            // Paused movies/episodes, plus the next episode of shows you're part-way through.
+            RowKind.CONTINUE -> pausedEntries("sync/playback?limit=60") + nextEpisodes()
+            RowKind.MOVIES_IN_PROGRESS -> pausedEntries("sync/playback/movies?limit=60")
+            // A show's paused episode wins over "next" because it's the more recent of the two.
+            RowKind.SHOWS_NEXT -> pausedEntries("sync/playback/episodes?limit=60") + nextEpisodes()
+            RowKind.MOVIES_RECENT -> listEntries("sync/history/movies?limit=60", "watched_at")
+            RowKind.SHOWS_RECENT -> tGet("${api}sync/history/shows?limit=150", headers()).arr()?.objects().orEmpty().mapNotNull { o ->
+                val show = tmdbIdOf(o.optJSONObject("show")?.optJSONObject("ids")) ?: return@mapNotNull null
+                val ep = o.optJSONObject("episode")
+                RowEntry(MediaType.TV, show, ep?.optInt("season"), ep?.optInt("number"), null, timeOf(o, "watched_at"))
+            }
+            RowKind.WATCHLIST_MOVIES -> listEntries("sync/watchlist/movies/added?limit=60")
+            RowKind.WATCHLIST_SHOWS -> listEntries("sync/watchlist/shows/added?limit=60")
+            RowKind.RECOMMENDED_MOVIES -> listEntries("recommendations/movies?limit=30&ignore_collected=true")
+            RowKind.RECOMMENDED_SHOWS -> listEntries("recommendations/shows?limit=30&ignore_collected=true")
+            RowKind.COLLECTION_MOVIES -> listEntries("sync/collection/movies", "collected_at", paged = true)
+            RowKind.COLLECTION_SHOWS -> listEntries("sync/collection/shows", "last_collected_at", paged = true)
+        }
+    }
+
+    /** The whole of a row, every page of it, for scrolling past the first batch. */
+    override suspend fun rowAll(kind: RowKind): List<RowEntry>? {
+        if (!linked) return null
+        ensureFresh()
+        return when (kind) {
+            RowKind.MOVIES_RECENT -> listEntries("sync/history/movies", "watched_at", paged = true, perPage = 100, maxPages = 20)
+            RowKind.SHOWS_RECENT -> (allPages("sync/history/shows", perPage = 100, maxPages = 30)?.objects().orEmpty()).mapNotNull { o ->
+                val show = tmdbIdOf(o.optJSONObject("show")?.optJSONObject("ids")) ?: return@mapNotNull null
+                val ep = o.optJSONObject("episode")
+                RowEntry(MediaType.TV, show, ep?.optInt("season"), ep?.optInt("number"), null, timeOf(o, "watched_at"))
+            }
+            RowKind.WATCHLIST_MOVIES -> listEntries("sync/watchlist/movies/added", paged = true, perPage = 100)
+            RowKind.WATCHLIST_SHOWS -> listEntries("sync/watchlist/shows/added", paged = true, perPage = 100)
+            // Trakt gives at most 100 recommendations.
+            RowKind.RECOMMENDED_MOVIES -> listEntries("recommendations/movies?limit=100&ignore_collected=true")
+            RowKind.RECOMMENDED_SHOWS -> listEntries("recommendations/shows?limit=100&ignore_collected=true")
+            else -> row(kind)
+        }
+    }
+
+    /**
+     * When anything was last watched or paused on Trakt (movies and episodes). Unchanged means the
+     * watched lists and resume points are as they were, so they needn't be fetched again.
+     */
+    override suspend fun activityStamp(): String? {
+        if (!linked) return null
+        ensureFresh()
+        val o = tGet("${api}sync/last_activities", headers()).obj() ?: return null
+        val m = o.optJSONObject("movies") ?: return null
+        val e = o.optJSONObject("episodes") ?: return null
+        return listOf(m.str("watched_at"), m.str("paused_at"), e.str("watched_at"), e.str("paused_at")).joinToString("|") { it ?: "-" }
+    }
+
+    // ---- Lists: yours, the ones you liked, and anyone's public lists ----
+
+    private fun parseList(o: JSONObject?): TraktList? {
+        o ?: return null
+        val ids = o.optJSONObject("ids") ?: return null
+        val user = o.optJSONObject("user")
+        val userSlug = user?.optJSONObject("ids")?.str("slug") ?: user?.str("username") ?: return null
+        val listId = ids.str("trakt") ?: ids.str("slug") ?: return null
+        return TraktList(
+            name = o.optString("name").ifBlank { "Untitled list" },
+            user = userSlug,
+            userName = user?.str("name") ?: user?.str("username") ?: userSlug,
+            id = listId,
+            count = o.optInt("item_count", 0),
+            likes = o.optInt("likes", 0),
+            description = o.optString("description").takeIf { it != "null" }.orEmpty(),
+        )
+    }
+
+    /** Your own Trakt lists (also remembered, so Settings › Rows can offer each one by name). */
+    override suspend fun myLists(): List<TraktList> {
+        if (!linked) return emptyList()
+        ensureFresh()
+        val arr = tGet("${api}users/me/lists", headers()).arr() ?: return cachedMyLists()
+        val lists = arr.objects().mapNotNull { parseList(it) }
+        prefs.set("trakt.mylists", lists.joinToString("\n") { listOf(it.user, it.id, it.name.replace("\n", " "), it.count).joinToString("\t") })
+        return lists
+    }
+
+    override val canLike = true
+    override val canCreate = true
+
+    private fun itemsBody(type: MediaType, tmdbId: Int): String {
+        val key = if (type == MediaType.MOVIE) "movies" else "shows"
+        return JSONObject().put(key, JSONArray().put(JSONObject().put("ids", JSONObject().put("tmdb", tmdbId)))).toString()
+    }
+
+    /** Trakt's reason for refusing (420 = the account's list limits). */
+    private fun refusal(code: Int): String = when (code) {
+        420 -> "Trakt says this account has reached its list limit"
+        401, 403 -> "Trakt didn't allow that. Try linking Trakt again"
+        404 -> "Trakt couldn't find that list"
+        else -> "Trakt didn't accept that (error $code)"
+    }
+
+    override suspend fun addToList(list: TraktList, type: MediaType, tmdbId: Int): ListResult {
+        if (!linked) return ListResult(false, "Link Trakt first")
+        ensureFresh()
+        val r = tPost("${api}users/me/lists/${list.id.urlEncode()}/items", itemsBody(type, tmdbId), headers())
+        return if (r.ok) ListResult(true) else ListResult(false, refusal(r.code))
+    }
+
+    override suspend fun removeFromList(list: TraktList, type: MediaType, tmdbId: Int): ListResult {
+        if (!linked) return ListResult(false, "Link Trakt first")
+        ensureFresh()
+        val r = tPost("${api}users/me/lists/${list.id.urlEncode()}/items/remove", itemsBody(type, tmdbId), headers())
+        return if (r.ok) ListResult(true) else ListResult(false, refusal(r.code))
+    }
+
+    override suspend fun createList(name: String): Pair<ListResult, TraktList?> {
+        if (!linked) return ListResult(false, "Link Trakt first") to null
+        ensureFresh()
+        val body = JSONObject().put("name", name).put("privacy", "private").toString()
+        val r = tPost("${api}users/me/lists", body, headers())
+        if (!r.ok) return ListResult(false, refusal(r.code)) to null
+        val list = parseList(r.obj())
+        // Refresh the saved copy of your lists, so the new one shows everywhere straight away.
+        runCatching { myLists() }
+        return ListResult(list != null, if (list == null) "Trakt made the list but didn't say which" else null) to list
+    }
+
+    override suspend fun like(list: TraktList): ListResult {
+        if (!linked) return ListResult(false, "Link Trakt first")
+        ensureFresh()
+        val r = tPost("${api}users/${list.user.urlEncode()}/lists/${list.id.urlEncode()}/like", "{}", headers())
+        return if (r.ok) ListResult(true) else ListResult(false, refusal(r.code))
+    }
+
+    override suspend fun unlike(list: TraktList): ListResult {
+        if (!linked) return ListResult(false, "Link Trakt first")
+        ensureFresh()
+        val r = tDelete("${api}users/${list.user.urlEncode()}/lists/${list.id.urlEncode()}/like", headers())
+        return if (r.ok) ListResult(true) else ListResult(false, refusal(r.code))
+    }
+
+    /** Your lists as last seen (name, owner and id only). */
+    fun cachedMyLists(): List<TraktList> = prefs.str("trakt.mylists").lines().mapNotNull { line ->
+        val p = line.split("\t")
+        if (p.size < 3) null else TraktList(p[2], p[0], p[0], p[1], p.getOrNull(3)?.toIntOrNull() ?: 0, 0, "")
+    }
+
+    /** Lists you liked on Trakt. */
+    override suspend fun likedLists(): List<TraktList> {
+        if (!linked) return emptyList()
+        ensureFresh()
+        return tGet("${api}users/likes/lists?limit=50", headers()).arr()?.objects().orEmpty().mapNotNull { parseList(it.optJSONObject("list")) }
+    }
+
+    /** Public Trakt lists matching [query] (works without linking Trakt). */
+    override suspend fun searchLists(query: String): List<TraktList> {
+        if (query.isBlank() || prefs.traktClientId.isBlank()) return emptyList()
+        return Http.get("${api}search/list?query=${query.urlEncode()}&limit=20", headers(withAuth = false)).arr()?.objects().orEmpty()
+            .mapNotNull { parseList(it.optJSONObject("list")) }
+            .filter { it.count > 0 }
+            .sortedByDescending { it.likes }
+    }
+
+    /** The movies and shows on a list (episodes/seasons count as their show). */
+    override suspend fun listItems(user: String, listId: String): List<Ref> {
+        if (prefs.traktClientId.isBlank()) return emptyList()
+        if (linked) ensureFresh()
+        // Trakt sends long lists a page at a time: keep asking until the last page.
+        val all = mutableListOf<JSONObject>()
+        var page = 1
+        var pages = 1
+        do {
+            val r = tGet("${api}users/${user.urlEncode()}/lists/${listId.urlEncode()}/items?page=$page&limit=100", headers(), timeoutSec = 30)
+            val arr = r.arr() ?: break
+            all += arr.objects()
+            pages = r.header("x-pagination-page-count")?.toIntOrNull() ?: if (arr.length() >= 100) page + 1 else page
+            page++
+        } while (page <= pages && page <= 60)
+        return all.mapNotNull { o ->
+            o.optJSONObject("movie")?.let { m -> tmdbIdOf(m.optJSONObject("ids"))?.let { MediaType.MOVIE to it } }
+                ?: o.optJSONObject("show")?.let { sh -> tmdbIdOf(sh.optJSONObject("ids"))?.let { MediaType.TV to it } }
+        }.distinct()
+    }
+
+    /** TMDb ids of every movie in the user's Trakt watched history. */
+    override suspend fun watchedMovieIds(): Set<Int>? {
+        if (!linked) return null
+        ensureFresh()
+        val arr = allPages("sync/watched/movies") ?: return null
+        return arr.objects().mapNotNull { tmdbIdOf(it.optJSONObject("movie")?.optJSONObject("ids")) }.toSet()
+    }
+
+    /** Paused playback on Trakt: "m:<tmdb>" or "e:<showTmdb>:<s>:<e>" -> percent watched. */
+    override suspend fun playbackProgress(): Map<String, Float>? {
+        if (!linked) return null
+        ensureFresh()
+        val arr = allPages("sync/playback", perPage = 200) ?: return null
+        val out = HashMap<String, Float>()
+        arr.objects().forEach { o ->
+            val pct = o.optDouble("progress", 0.0).toFloat()
+            when (o.optString("type")) {
+                "movie" -> tmdbIdOf(o.optJSONObject("movie")?.optJSONObject("ids"))?.let { out["m:$it"] = pct }
+                "episode" -> {
+                    val show = tmdbIdOf(o.optJSONObject("show")?.optJSONObject("ids"))
+                    val ep = o.optJSONObject("episode")
+                    if (show != null && ep != null) out["e:$show:${ep.optInt("season")}:${ep.optInt("number")}"] = pct
+                }
+            }
+        }
+        return out
+    }
+
+    override val listsWatchedShows: Boolean get() = linked
+
+    /**
+     * Every show with watched episodes, as show TMDb id -> "season:episode". Trakt only sends each
+     * show's seasons and episodes when asked with extended=progress (without it every show came back
+     * empty, so no show got a check mark until its page was opened), and only the first 100 shows
+     * unless every page is asked for; extended=progress allows 100 a page. Read in the background.
+     */
+    override suspend fun watchedShows(): Map<Int, Set<String>>? {
+        if (!linked) return null
+        ensureFresh()
+        val arr = allPages("sync/watched/shows?extended=progress", perPage = 100) ?: return null
+        return withContext(Dispatchers.Default) { parseWatchedShows(arr) }
+    }
+
+    private fun parseWatchedShows(arr: JSONArray): Map<Int, Set<String>> {
+        val out = HashMap<Int, Set<String>>()
+        var noSeasons = 0
+        arr.objects().forEach { o ->
+            if (!o.has("seasons")) noSeasons++
+            val id = tmdbIdOf(o.optJSONObject("show")?.optJSONObject("ids")) ?: return@forEach
+            val eps = HashSet<String>()
+            o.optJSONArray("seasons")?.objects()?.forEach { season ->
+                val sn = season.optInt("number")
+                if (sn > 0) season.optJSONArray("episodes")?.objects()?.forEach { ep -> eps += "$sn:${ep.optInt("number")}" }
+            }
+            if (eps.isNotEmpty()) out[id] = eps
+        }
+        com.adamsbuilds.valflix.core.AppLog.i("trakt", "watched shows: ${arr.length()} from Trakt, ${out.size} with episodes" +
+            if (noSeasons > 0) ", $noSeasons came without their seasons" else "")
+        return out
+    }
+
+    override suspend fun showWatchedEpisodes(tmdbId: Int, imdbId: String?): Set<String>? {
+        if (!linked || imdbId.isNullOrBlank()) return null
+        ensureFresh()
+        val o = tGet("${api}shows/$imdbId/progress/watched?hidden=false&specials=false", headers()).obj() ?: return null
+        val out = HashSet<String>()
+        o.optJSONArray("seasons")?.objects()?.forEach { season ->
+            val sn = season.optInt("number")
+            season.optJSONArray("episodes")?.objects()?.forEach { ep ->
+                if (ep.optBoolean("completed")) out += "$sn:${ep.optInt("number")}"
+            }
+        }
+        return out
+    }
+
+    private fun historyBody(type: MediaType, tmdbId: Int, season: Int?, episode: Int?): String {
+        val ids = JSONObject().put("tmdb", tmdbId)
+        return when {
+            type == MediaType.MOVIE -> JSONObject().put("movies", JSONArray().put(JSONObject().put("ids", ids)))
+            season == null -> JSONObject().put("shows", JSONArray().put(JSONObject().put("ids", ids)))
+            // A whole season.
+            episode == null -> JSONObject().put("shows", JSONArray().put(JSONObject().put("ids", ids).put("seasons", JSONArray().put(
+                JSONObject().put("number", season)
+            ))))
+            else -> JSONObject().put("shows", JSONArray().put(JSONObject().put("ids", ids).put("seasons", JSONArray().put(
+                JSONObject().put("number", season).put("episodes", JSONArray().put(JSONObject().put("number", episode)))
+            ))))
+        }.toString()
+    }
+
+    /** Marks a movie, an episode, a whole season (no episode), or every aired episode of a show (no season) as watched. */
+    override suspend fun markWatched(type: MediaType, tmdbId: Int, season: Int?, episode: Int?): Boolean {
+        if (!linked) return false
+        ensureFresh()
+        val r = tPost("${api}sync/history", historyBody(type, tmdbId, season, episode), headers())
+        if (!r.ok) com.adamsbuilds.valflix.core.AppLog.w("trakt", "POST sync/history -> HTTP ${r.code} ${r.body.take(160)}")
+        return r.ok
+    }
+
+    override suspend fun markUnwatched(type: MediaType, tmdbId: Int, season: Int?, episode: Int?): Boolean {
+        if (!linked) return false
+        ensureFresh()
+        val r = tPost("${api}sync/history/remove", historyBody(type, tmdbId, season, episode), headers())
+        if (!r.ok) com.adamsbuilds.valflix.core.AppLog.w("trakt", "POST sync/history/remove -> HTTP ${r.code} ${r.body.take(160)}")
+        return r.ok
+    }
+
+    /** Removes Trakt's resume points for a movie, an episode, or every episode of a show. */
+    override suspend fun clearPlayback(type: MediaType, tmdbId: Int, season: Int?, episode: Int?) {
+        if (!linked) return
+        ensureFresh()
+        val path = if (type == MediaType.MOVIE) "movies" else "episodes"
+        allPages("sync/playback/$path", perPage = 200)?.objects().orEmpty().forEach { o ->
+            val match = if (type == MediaType.MOVIE) tmdbIdOf(o.optJSONObject("movie")?.optJSONObject("ids")) == tmdbId
+            else {
+                val ep = o.optJSONObject("episode")
+                tmdbIdOf(o.optJSONObject("show")?.optJSONObject("ids")) == tmdbId &&
+                    (season == null || (ep?.optInt("season") == season && ep.optInt("number") == episode))
+            }
+            if (match) o.optLong("id").takeIf { it > 0 }?.let { tDelete("${api}sync/playback/$it", headers()) }
+        }
+    }
+
+    private fun watchlistBody(type: MediaType, tmdbId: Int): String {
+        val key = if (type == MediaType.MOVIE) "movies" else "shows"
+        return JSONObject().put(key, JSONArray().put(JSONObject().put("ids", JSONObject().put("tmdb", tmdbId)))).toString()
+    }
+
+    override val hasWatchlist = true
+
+    /** Whether a movie or show is on your Trakt watchlist (null = couldn't tell). */
+    override suspend fun inWatchlist(type: MediaType, tmdbId: Int): Boolean? {
+        if (!linked) return null
+        ensureFresh()
+        val (path, key) = if (type == MediaType.MOVIE) "movies" to "movie" else "shows" to "show"
+        val arr = allPages("sync/watchlist/$path") ?: return null
+        return arr.objects().any { tmdbIdOf(it.optJSONObject(key)?.optJSONObject("ids")) == tmdbId }
+    }
+
+    override suspend fun addToWatchlist(type: MediaType, tmdbId: Int): Boolean {
+        ensureFresh()
+        return tPost("${api}sync/watchlist", watchlistBody(type, tmdbId), headers()).ok
+    }
+
+    override suspend fun removeFromWatchlist(type: MediaType, tmdbId: Int): Boolean {
+        ensureFresh()
+        return tPost("${api}sync/watchlist/remove", watchlistBody(type, tmdbId), headers()).ok
+    }
+
+    override suspend fun rate(type: MediaType, tmdbId: Int, rating: Int?): Boolean {
+        ensureFresh()
+        return tPost("${api}sync/ratings" + if (rating == null) "/remove" else "", ratingBody(type, tmdbId, rating).toString(), headers()).ok
+    }
+
+    override suspend fun scrobble(event: WatchEvent): Boolean {
+        if (!linked) return false
+        ensureFresh()
+        val body = JSONObject().put("progress", event.progressPct.coerceIn(0.0, 100.0))
+        if (event.type == MediaType.MOVIE) {
+            body.put("movie", JSONObject().put("ids", JSONObject().put("tmdb", event.tmdbId)))
+        } else {
+            body.put("show", JSONObject().put("ids", JSONObject().put("tmdb", event.tmdbId)))
+            body.put("episode", JSONObject().put("season", event.season).put("number", event.episode))
+        }
+        val r = tPost("${api}scrobble/stop", body.toString(), headers())
+        if (!r.ok) com.adamsbuilds.valflix.core.AppLog.w("trakt", "POST scrobble/stop -> HTTP ${r.code} ${r.body.take(160)}")
+        return r.ok
+    }
+}

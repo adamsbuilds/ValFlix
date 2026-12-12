@@ -1,0 +1,127 @@
+package com.adamsbuilds.valflix.core
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+class HttpResult(val code: Int, val body: String, val headers: Map<String, String> = emptyMap()) {
+    fun header(name: String): String? = headers[name.lowercase()]
+    val ok: Boolean get() = code in 200..299
+    fun obj(): JSONObject? = try { JSONObject(body) } catch (e: Exception) { null }
+    fun arr(): JSONArray? = try { JSONArray(body) } catch (e: Exception) { null }
+}
+
+object Http {
+    const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    private val JSON = "application/json; charset=utf-8".toMediaType()
+
+    val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    /** Sends a request once only: no quiet resend after a dropped connection (a sign-in renewal). */
+    private val onceClient: OkHttpClient by lazy { client.newBuilder().retryOnConnectionFailure(false).build() }
+
+    /** A JSON POST that's sent exactly once, for requests that mustn't reach the server twice. */
+    suspend fun postJsonOnce(url: String, json: String, headers: Map<String, String> = emptyMap()): HttpResult =
+        withContext(Dispatchers.IO) {
+            try {
+                onceClient.newCall(builder(url, headers).post(json.toRequestBody(JSON)).build()).execute().use { r ->
+                    HttpResult(r.code, r.body?.string() ?: "", r.headers.toMultimap().mapKeys { it.key.lowercase() }.mapValues { it.value.firstOrNull().orEmpty() })
+                }
+            } catch (e: Exception) {
+                HttpResult(-1, e.message ?: "")
+            }
+        }
+
+    /** A form POST that's sent exactly once (a sign-in renewal): no quiet resend after a dropped connection. */
+    suspend fun postFormOnce(url: String, form: List<Pair<String, String>>, headers: Map<String, String> = emptyMap()): HttpResult =
+        withContext(Dispatchers.IO) {
+            try {
+                val body = FormBody.Builder().apply { form.forEach { add(it.first, it.second) } }.build()
+                onceClient.newCall(builder(url, headers).post(body).build()).execute().use { r ->
+                    HttpResult(r.code, r.body?.string() ?: "", r.headers.toMultimap().mapKeys { it.key.lowercase() }.mapValues { it.value.firstOrNull().orEmpty() })
+                }
+            } catch (e: Exception) {
+                HttpResult(-1, e.message ?: "")
+            }
+        }
+
+    private fun clientFor(timeoutSec: Int?): OkHttpClient =
+        if (timeoutSec == null) client
+        else client.newBuilder()
+            .callTimeout(timeoutSec.toLong(), TimeUnit.SECONDS)
+            .readTimeout(timeoutSec.toLong(), TimeUnit.SECONDS)
+            .build()
+
+    private fun execute(request: Request, timeoutSec: Int?): HttpResult =
+        try {
+            clientFor(timeoutSec).newCall(request).execute().use { r ->
+                HttpResult(r.code, r.body?.string() ?: "", r.headers.toMultimap().mapKeys { it.key.lowercase() }.mapValues { it.value.firstOrNull().orEmpty() })
+            }
+        } catch (e: Exception) {
+            HttpResult(-1, e.message ?: "")
+        }
+
+    private fun builder(url: String, headers: Map<String, String>): Request.Builder {
+        val b = Request.Builder().url(url).header("User-Agent", USER_AGENT).header("Accept", "application/json")
+        headers.forEach { (k, v) -> b.header(k, v) }
+        return b
+    }
+
+    suspend fun get(url: String, headers: Map<String, String> = emptyMap(), timeoutSec: Int? = null): HttpResult =
+        withContext(Dispatchers.IO) { execute(builder(url, headers).get().build(), timeoutSec) }
+
+    suspend fun postForm(
+        url: String,
+        form: List<Pair<String, String>>,
+        headers: Map<String, String> = emptyMap(),
+        timeoutSec: Int? = null,
+    ): HttpResult = withContext(Dispatchers.IO) {
+        val body = FormBody.Builder().apply { form.forEach { add(it.first, it.second) } }.build()
+        execute(builder(url, headers).post(body).build(), timeoutSec)
+    }
+
+    suspend fun postJson(
+        url: String,
+        json: String,
+        headers: Map<String, String> = emptyMap(),
+        method: String = "POST",
+        timeoutSec: Int? = null,
+    ): HttpResult = withContext(Dispatchers.IO) {
+        execute(builder(url, headers).method(method, json.toRequestBody(JSON)).build(), timeoutSec)
+    }
+
+    /** A POST with a body of any type (casting: SOAP XML for DLNA TVs, an empty body for a Roku). */
+    suspend fun postText(
+        url: String,
+        body: String,
+        contentType: String,
+        headers: Map<String, String> = emptyMap(),
+        timeoutSec: Int? = 8,
+    ): HttpResult = withContext(Dispatchers.IO) {
+        execute(builder(url, headers).post(body.toRequestBody(contentType.toMediaType())).build(), timeoutSec)
+    }
+
+    suspend fun delete(url: String, headers: Map<String, String> = emptyMap()): HttpResult =
+        withContext(Dispatchers.IO) { execute(builder(url, headers).delete().build(), null) }
+}
+
+fun JSONObject.str(key: String): String? =
+    if (has(key) && !isNull(key)) optString(key).takeIf { it.isNotBlank() && it != "null" } else null
+
+fun JSONObject.intOrNull(key: String): Int? =
+    if (has(key) && !isNull(key)) try { getInt(key) } catch (e: Exception) { null } else null
+
+fun JSONArray.objects(): List<JSONObject> = (0 until length()).mapNotNull { optJSONObject(it) }
+
+fun String.urlEncode(): String = java.net.URLEncoder.encode(this, "UTF-8")

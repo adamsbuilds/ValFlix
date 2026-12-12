@@ -1,0 +1,181 @@
+package com.adamsbuilds.valflix.scrape
+
+/**
+ * Release-name parsing ported from Red Light's source_utils (release_info_format,
+ * get_release_quality, get_info) so ValFlix labels sources the same way.
+ */
+object Release {
+    val QUALITY_ORDER = listOf("4K", "1080p", "720p", "SD", "SCR", "TELE", "CAM")
+
+    fun format(name: String): String {
+        val t = name.lowercase().replace("'", "").trim('.')
+        return "." + t.replace(Regex("[^a-z0-9-~]+"), ".")
+            .replace(".-.", ".").replace("-.", ".").replace(".-", ".").replace("--", ".") + "."
+    }
+
+    private fun String.hasAny(vararg s: String) = s.any { this.contains(it) }
+
+    fun quality(name: String): String {
+        val r = format(name)
+        return when {
+            r.hasAny(".scr.", "screener", "dvdscr", "dvd.scr", ".r5", ".r6") -> "SCR"
+            r.hasAny(".cam.", "camrip", "hdcam", ".hd.cam", "hqcam", ".hq.cam", "cam.rip", "dvdcam") -> "CAM"
+            r.hasAny(".tc.", ".ts.", "tsrip", "hdts", "hdtc", ".hd.tc", "dvdts", "telesync", "tele.sync", "telecine", "tele.cine") -> "TELE"
+            r.hasAny("720", "720p", "720i", "hd720", "720hd", "hd720p", "72o", "72op") -> "720p"
+            r.hasAny("1080", "1080p", "1080i", "hd1080", "1080hd", "hd1080p", "m1080p", "fullhd", "full.hd", "1o8o", "1o8op", "108o", "108op", "1o80", "1o80p") -> "1080p"
+            r.hasAny(".4k", "hd4k", "4khd", ".uhd", "ultrahd", "ultra.hd", "hd2160", "2160hd", "2160", "2160p", "216o", "216op") -> "4K"
+            else -> "SD"
+        }
+    }
+
+    fun tags(name: String): List<String> {
+        val t = format(name)
+        val info = mutableListOf<String>()
+        if (t.hasAny(".3d.", ".sbs.", ".hsbs", "sidebyside", "side.by.side", "stereoscopic", ".tab.", ".htab.", "topandbottom", "top.and.bottom")) info += "3D"
+        if (t.contains(".sdr")) info += "SDR"
+        else if (t.hasAny("dolby.vision", "dolbyvision", ".dovi.", ".dv.")) info += "DV"
+        else if (t.hasAny("2160p.bluray.hevc.truehd", "2160p.bluray.hevc.dts", "2160p.bluray.hevc.lpcm", "2160p.blu.ray.hevc.truehd",
+                "2160p.blu.ray.hevc.dts", "2160p.uhd.bluray", "2160p.uhd.blu.ray", ".hdr.", "hdr10", "hdr.10", "uhd.bluray.2160p", "uhd.blu.ray.2160p")) info += "HDR"
+        else if (t.contains("2160p") && t.contains("remux")) info += "HDR"
+        if ("DV" in info && (t.hasAny(".hdr.", ".hdr10.", "hdr.10") || t.contains("hybrid"))) info += "HDR"
+        // HDR10+ (the "+" is lost in the dotted form, so the plain name is checked).
+        if (Regex("""(?i)hdr10(\+|plus|p(?![a-z]))""").containsMatchIn(name)) { info.remove("SDR"); info += "HDR10+" }
+        if (t.hasAny("avc", "h264", "h.264", "x264", "x.264")) info += "AVC"
+        else if (t.contains(".av1.")) info += "AV1"
+        else if (t.hasAny("h265", "h.265", "hevc", "x265", "x.265")) info += "HEVC"
+        else if ("HDR" in info || "DV" in info) info += "HEVC"
+        if (t.hasAny(".imax.", ".(imax).")) info += "IMAX"
+        else if (t.hasAny(".enhanced.", ".upscaled.", ".enhance.", ".upscale.", ".ai.")) info += "UPSCALED"
+        if (t.hasAny("remux", "bdremux")) info += "REMUX"
+        if (t.hasAny("bluray", "blu.ray", "bdrip", "bd.rip")) info += "BLURAY"
+        else if (t.hasAny("dvdrip", "dvd.rip")) info += "DVD"
+        else if (t.hasAny(".web.", "webdl", "web.dl", "web-dl", "webrip", "web.rip")) info += "WEB"
+        else if (t.contains("hdtv")) info += "HDTV"
+        if (t.contains("atmos")) info += "ATMOS"
+        if (t.hasAny("true.hd", "truehd")) info += "TRUEHD"
+        if (t.hasAny("dolby.digital.plus", "dolbydigital.plus", "dolbydigitalplus", "dd.plus.", "ddplus", ".ddp.", "ddp2", "ddp5", "ddp7", "eac3", ".e.ac3")) info += "DD+"
+        else if (t.hasAny("dd2.", "dd5", "dd7", "dolby.digital", "dolbydigital", ".ac3", ".ac.3.", ".dd.")) info += "DD"
+        if (t.contains("aac")) info += "AAC"
+        else if (t.contains(".flac.")) info += "FLAC"
+        else if (t.contains("opus") && !t.endsWith("opus.")) info += "OPUS"
+        if (t.hasAny(".dts.x.", "dtsx")) info += "DTS-X"
+        else if (t.hasAny("hd.ma", "hdma")) info += "DTS-HD MA"
+        else if (t.hasAny("dts.hd.", "dtshd")) info += "DTS-HD"
+        else if (t.contains(".dts")) info += "DTS"
+        if (t.hasAny("ch8.", "8ch.", "7.1ch", "7.1.")) info += "7.1"
+        else if (t.hasAny("ch6.", "6ch.", "5.1ch", "5.1.")) info += "5.1"
+        else if (t.hasAny("ch2", "2ch", "2.0ch", "2.0.", "stereo")) info += "2.0"
+        return info.distinct()
+    }
+
+    // ---- Episode / pack matching (simplified from Red Light's filter_and_build_sources) ----
+    private val sxe = Regex("""s(\d{1,2})[.\-_ ]?e(\d{1,3})(?:[.\-_ ]?(?:e|-)(\d{1,3}))?(?!\d)""", RegexOption.IGNORE_CASE)
+    private val nxn = Regex("""(?<!\d)(\d{1,2})x(\d{2,3})(?!\d)""", RegexOption.IGNORE_CASE)
+    private val seasonTag = Regex("""(?:^|[^a-z0-9])(?:s|season)[.\s_-]*0?(\d{1,2})(?![\de])""", RegexOption.IGNORE_CASE)
+    private val seasonRange = Regex("""(?:s|season)[.\s_-]*0?(\d{1,2})[.\s_-]*(?:-|to)[.\s_-]*(?:s|season)?[.\s_-]*0?(\d{1,2})""", RegexOption.IGNORE_CASE)
+    private val completeTag = Regex("""complete|collection|all.seasons|integrale""", RegexOption.IGNORE_CASE)
+
+    fun hasEpisodeTag(name: String): Boolean = sxe.containsMatchIn(name) || nxn.containsMatchIn(name)
+
+    /** null = reject, "" = exact episode, "season" / "show" = pack that should contain it. */
+    fun episodeMatch(name: String, season: Int, episode: Int): String? {
+        val tags = sxe.findAll(name).toList()
+        if (tags.isNotEmpty()) {
+            for (m in tags) {
+                val s = m.groupValues[1].toInt()
+                val e1 = m.groupValues[2].toInt()
+                val e2 = m.groupValues[3].toIntOrNull() ?: e1
+                if (s == season && episode in e1..maxOf(e1, e2)) return if (e2 > e1) "season" else ""
+            }
+            return null
+        }
+        nxn.findAll(name).toList().takeIf { it.isNotEmpty() }?.let { list ->
+            return if (list.any { it.groupValues[1].toInt() == season && it.groupValues[2].toInt() == episode }) "" else null
+        }
+        seasonRange.find(name)?.let { m ->
+            val a = m.groupValues[1].toInt()
+            val b = m.groupValues[2].toInt()
+            if (season in minOf(a, b)..maxOf(a, b)) return "show"
+        }
+        val seasons = seasonTag.findAll(name).map { it.groupValues[1].toInt() }.toList()
+        if (seasons.isNotEmpty()) return if (season in seasons) "season" else null
+        if (completeTag.containsMatchIn(name)) return "show"
+        return null
+    }
+}
+
+enum class SourceKind {
+    /** A torrent, played through a debrid service. */
+    TORRENT,
+    /** An Easynews file, played straight from Easynews. */
+    EASYNEWS,
+    /** A Usenet NZB, fetched and played by TorBox. */
+    NZB,
+}
+
+data class Source(
+    val hash: String,
+    val name: String,
+    val provider: String,
+    val sizeGb: Double,
+    val seeders: Int,
+    val quality: String,
+    val tags: List<String>,
+    val pack: String = "",
+    val fileIndex: Int? = null,
+    /** debrid ids (rd, pm, ad, tb, oc) that report this hash as cached */
+    val cachedOn: Set<String> = emptySet(),
+    /** Ready-to-play link from an add-on that already resolved it (one set up with your own debrid). */
+    val directUrl: String? = null,
+    val kind: SourceKind = SourceKind.TORRENT,
+    /** Easynews file URL or NZB download link. */
+    val link: String? = null,
+    /** A file already in your debrid cloud (Scrape debrid cloud): plays from there, nothing is added. */
+    val cloud: com.adamsbuilds.valflix.debrid.CloudRef? = null,
+    /** Other scrapers that found the same torrent. */
+    val alsoFrom: List<String> = emptyList(),
+    /** Subtitle files an add-on hands over with its link (Plexio's from Plex, say). */
+    val subtitles: List<StreamSub> = emptyList(),
+    /** An add-on's link that plays torrent [urlHash] through debrid [urlDebrid] ("[RD+]" links). */
+    val urlHash: String? = null,
+    val urlDebrid: String? = null,
+    /**
+     * Plays through this debrid only (its id), never another: set on the rows of a debrid filter,
+     * and on every torrent row when Group sources is off (one row per debrid).
+     */
+    val pinned: String? = null,
+) {
+    /** Identifies the row: the same torrent can be one row per debrid when it's pinned. */
+    val key: String get() = if (pinned != null) "$hash@$pinned" else hash
+
+    /** Every scraper that found it, the one it's listed under first. */
+    val providers: List<String> get() = listOf(provider) + alsoFrom
+    /** Plays without a debrid service. */
+    val isDirect: Boolean get() = directUrl != null || kind == SourceKind.EASYNEWS
+    val magnet: String get() = "magnet:?xt=urn:btih:$hash&dn=" + java.net.URLEncoder.encode(name, "UTF-8")
+    val qualityRank: Int get() = Release.QUALITY_ORDER.indexOf(quality).let { if (it < 0) 99 else it }
+}
+
+
+/** Dubbed / dual-audio anime releases, from their names. */
+object AnimeAudio {
+    private val dual = Regex("""(?i)(?<![a-z])(dual[ ._-]?audio|multi[ ._-]?audio|dual)(?![a-z])""")
+    private val dub = Regex("""(?i)(?<![a-z])(dub(bed)?|eng(lish)?[ ._-]?dub(bed)?)(?![a-z])""")
+
+    /** "DUAL" (Japanese and English), "DUB" (English only), or null (assume the original audio). */
+    fun kind(name: String): String? = when {
+        dual.containsMatchIn(name) -> "DUAL"
+        dub.containsMatchIn(name) -> "DUB"
+        else -> null
+    }
+
+    /** Sort key for a preference: 0 = what you asked for, 1 = everything else. */
+    fun rank(name: String, preference: String): Int = when (preference) {
+        "dub" -> if (kind(name) != null) 0 else 1
+        "sub" -> if (kind(name) == "DUB") 1 else 0
+        else -> 0
+    }
+}
+
+/** A subtitle file that comes with an add-on's stream. */
+data class StreamSub(val url: String, val label: String)

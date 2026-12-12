@@ -1,0 +1,81 @@
+name: ValFlix AV1 decoder (dav1d)
+
+# Builds Media3's AV1 extension (dav1d) for ARM TVs and phones, once, and publishes the AAR to the
+# valflix-av1 release. ValFlix then ships that AAR from ValFlix/app/libs, so normal builds don't
+# need the NDK. Re-run only when Media3 or dav1d is updated.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/valflix-av1.yml'
+
+permissions:
+  contents: write
+
+env:
+  MEDIA3_TAG: '1.9.4'
+  DAV1D_TAG: '1.5.1'
+
+jobs:
+  av1:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build nasm
+          pip3 install --user meson
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Sources
+        run: |
+          git clone -q --depth 1 -b "$MEDIA3_TAG" https://github.com/androidx/media media
+          JNI=media/libraries/decoder_av1/src/main/jni
+          git clone -q --depth 1 https://github.com/google/cpu_features "$JNI/cpu_features"
+          git clone -q --depth 1 -b "$DAV1D_TAG" https://code.videolan.org/videolan/dav1d.git "$JNI/dav1d" \
+            || git clone -q --depth 1 https://code.videolan.org/videolan/dav1d.git "$JNI/dav1d"
+          # ARM only: Android TVs and phones. Keeps the APK smaller and the build quicker.
+          sed -i '/NDK_TARGET_MAP\["x86/d; /ABI_MAP\["x86/d' "$JNI/build_dav1d.sh"
+          grep -n 'MAP\[' "$JNI/build_dav1d.sh"
+
+      - name: Build dav1d
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          echo "NDK: $NDK"
+          MOD="$(pwd)/media/libraries/decoder_av1/src/main"
+          cd "$MOD/jni" && bash ./build_dav1d.sh "$MOD" "$NDK" linux-x86_64
+
+      - name: Build the AAR
+        run: |
+          cd media
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          NDKVER=$(basename "$NDK")
+          # Only the ABIs dav1d was built for.
+          cat >> libraries/decoder_av1/build.gradle <<EOF
+          android.defaultConfig.ndk.abiFilters 'armeabi-v7a', 'arm64-v8a'
+          android.ndkVersion '$NDKVER'
+          EOF
+          ./gradlew --no-daemon -q :lib-decoder-av1:assembleRelease
+          AAR=$(find . -name 'lib-decoder-av1-release.aar' | head -1)
+          echo "AAR: $AAR"
+          unzip -l "$AAR" | grep -E '\.so|classes'
+          cp "$AAR" "$GITHUB_WORKSPACE/lib-decoder-av1-release.aar"
+          printf '{"media3": "%s", "dav1d": "%s"}\n' "$MEDIA3_TAG" "$(cd libraries/decoder_av1/src/main/jni/dav1d && git describe --tags --always)" > "$GITHUB_WORKSPACE/av1.json"
+          cat "$GITHUB_WORKSPACE/av1.json"
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: valflix-av1
+          name: ValFlix AV1 decoder (dav1d)
+          prerelease: true
+          files: |
+            lib-decoder-av1-release.aar
+            av1.json
+          body: Media3 AV1 extension (dav1d), ARM only, built by the valflix-av1 workflow.

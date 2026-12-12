@@ -1,0 +1,505 @@
+package com.adamsbuilds.valflix.accounts
+
+import com.adamsbuilds.valflix.core.AppLog
+import com.adamsbuilds.valflix.core.Http
+import com.adamsbuilds.valflix.core.HttpResult
+import com.adamsbuilds.valflix.core.Prefs
+import com.adamsbuilds.valflix.core.objects
+import com.adamsbuilds.valflix.core.str
+import com.adamsbuilds.valflix.core.urlEncode
+import com.adamsbuilds.valflix.tmdb.MediaType
+import com.adamsbuilds.valflix.tmdb.Tmdb
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class MdbList(val id: String, val name: String, val count: Int, val dynamic: Boolean = false)
+
+/** One score from MDBList's ratings (IMDb, Rotten Tomatoes, Metacritic, Letterboxd…). */
+data class Rating(val source: String, val label: String, val text: String, val value: Double = 0.0)
+
+/** The rating sources ValFlix can show, in the order they're shown, with their names in Settings. */
+object RatingSources {
+    val ALL = listOf(
+        "imdb" to "IMDb",
+        "tomatoes" to "Rotten Tomatoes",
+        "popcorn" to "RT Audience",
+        "metacritic" to "Metacritic",
+        "letterboxd" to "Letterboxd",
+        "trakt" to "Trakt",
+        "tmdb" to "TMDb",
+        "mdblist" to "MDBList score",
+        "rogerebert" to "Roger Ebert",
+        "myanimelist" to "MyAnimeList",
+    )
+
+    /** The setting for one source; every source starts switched on, except Roger Ebert and MyAnimeList on new installs. */
+    fun key(source: String) = "ratings.src.$source"
+}
+
+/**
+ * MDBList, signed in with a device code (scan the QR, or enter the code at mdblist.com/oauth/device), or,
+ * as a fallback, linked with the user's own API key: lists (theirs and public ones), the watchlist,
+ * watch history, resume points, scrobbling and the ratings from other sites.
+ * Calls are paced to MDBList's limits (about 3 reads and 1 write a second) and the library is
+ * kept for a few minutes, since free accounts also have a daily allowance.
+ */
+class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, DeviceLinkable, KeyLinkable, WatchTracker, ListService, Rater {
+    override val id = "mdblist"
+    override val name = "MDBList"
+    override val keyUrl = "https://mdblist.com/preferences/"
+    private val api = "https://api.mdblist.com/"
+    private val key get() = prefs.str("mdblist.key")
+    private val token get() = prefs.str("mdblist.token")
+    private val clientId get() = prefs.mdblistClientId
+    private val reads = Pacer(340)
+    private val writes = Pacer(1100)
+
+    override val linked: Boolean get() = token.isNotBlank() || key.isNotBlank()
+    override fun unlink() {
+        prefs.remove("mdblist.key", "mdblist.token", "mdblist.refresh", "mdblist.expires")
+        signIn.forget()
+        watched.drop(); playback.drop(); watchlist.drop()
+    }
+
+    override val needsRelink: Boolean get() = token.isNotBlank() && signIn.rejected
+
+    /** A code sign-in lasts about 30 days and is renewed a day early; a key link needs no renewing. */
+    private val signIn = SignIn(
+        prefs, "mdblist", "MDBList", "mdblist.token", "mdblist.refresh", "mdblist.expires",
+        earlySec = 86400,
+        send = { code -> Http.postFormOnce("${api}oauth/token/", listOf("grant_type" to "refresh_token", "refresh_token" to code, "client_id" to clientId)) },
+        values = { o ->
+            buildMap {
+                put("mdblist.token", o.optString("access_token"))
+                o.str("refresh_token")?.let { put("mdblist.refresh", it) }
+                put("mdblist.expires", System.currentTimeMillis() / 1000 + o.optLong("expires_in", 2_592_000L))
+                // The token takes over from a key linked before.
+                put("mdblist.key", null)
+            }
+        },
+        onGone = { unlink() },
+    )
+
+    /** Code sign-ins go through [signIn]; a key link is sent as it is. */
+    private suspend fun authed(request: suspend () -> HttpResult): HttpResult =
+        if (token.isNotBlank()) signIn.call(request) else request()
+
+    /** Signed in with a code: the token goes in a header. Linked with a key: the key goes on the address. */
+    private fun url(path: String): String =
+        if (token.isNotBlank()) "$api$path" else "$api$path${if ('?' in path) "&" else "?"}apikey=${key.urlEncode()}"
+
+    private fun headers(): Map<String, String> =
+        if (token.isNotBlank()) mapOf("Authorization" to "Bearer $token") else emptyMap()
+
+    private suspend fun get(path: String): HttpResult =
+        authed { reads.call { Http.get(url(path), headers(), timeoutSec = 45) } }
+            .also { if (!it.ok && !it.body.contains("signin_expired")) AppLog.w("mdblist", "GET ${path.substringBefore('?')} -> HTTP ${it.code} ${it.body.take(160)}") }
+
+    private suspend fun post(path: String, body: JSONObject): HttpResult =
+        authed { writes.call { Http.postJson(url(path), body.toString(), headers()) } }
+            .also { if (!it.ok && !it.body.contains("signin_expired")) AppLog.w("mdblist", "POST $path -> HTTP ${it.code} ${it.body.take(160)}") }
+
+    // ---- Sign-in: device code (with QR), or an API key as the fallback ----
+
+    override val codeLinking: Boolean get() = clientId.isNotBlank()
+
+    override suspend fun startDeviceLink(): DeviceCode? {
+        if (clientId.isBlank()) return null
+        val res = Http.postForm("${api}oauth/device-authorization/", listOf("client_id" to clientId, "scope" to "write"))
+        val o = res.obj()
+        val deviceCode = o?.str("device_code")
+        if (o == null || deviceCode == null) { AppLog.w("mdblist", "device code -> HTTP ${res.code} ${res.body.take(160)}"); return null }
+        val userCode = o.optString("user_code")
+        var interval = o.optInt("interval", 5)
+        var reason: String? = null
+        return DeviceCode(
+            userCode = userCode,
+            verifyUrl = o.str("verification_uri") ?: "https://mdblist.com/oauth/device/",
+            intervalSec = interval,
+            expiresInSec = o.optInt("expires_in", 300),
+            qrUrl = o.str("verification_uri_complete")
+                ?: "${(o.str("verification_uri") ?: "https://mdblist.com/oauth/device/")}?user_code=$userCode",
+            failureReason = { reason },
+        ) {
+            val r = Http.postForm(
+                "${api}oauth/token/",
+                listOf("grant_type" to "urn:ietf:params:oauth:grant-type:device_code", "device_code" to deviceCode, "client_id" to clientId),
+            )
+            val body = r.obj()
+            when (body?.str("error")) {
+                null -> if (body?.str("access_token") != null) { signIn.save(body); PollResult.DONE } else PollResult.PENDING
+                "authorization_pending", "slow_down" -> PollResult.PENDING
+                "expired_token" -> { reason = "The code expired before it was approved. Close this and try again."; PollResult.FAILED }
+                "access_denied" -> { reason = "The sign-in was turned down on MDBList."; PollResult.FAILED }
+                "invalid_client" -> { reason = "MDBList rejected ValFlix's app."; PollResult.FAILED }
+                else -> PollResult.PENDING
+            }
+        }
+    }
+
+    override suspend fun linkWithKey(key: String): String? {
+        val res = Http.get("${api}user?apikey=${key.trim().urlEncode()}")
+        if (!res.ok || res.obj()?.has("error") == true) return "MDBList didn't accept that key."
+        prefs.remove("mdblist.token", "mdblist.refresh", "mdblist.expires")
+        signIn.forget()
+        prefs.set("mdblist.key", key.trim())
+        return null
+    }
+
+    override suspend fun status(): String? {
+        val o = get("user").obj() ?: return null
+        return o.str("username") ?: o.str("name") ?: "Linked"
+    }
+
+    // ---- Lists ----
+
+    override val canLike = false
+    override val canCreate = true
+
+    suspend fun lists(): List<MdbList> {
+        if (!linked) return emptyList()
+        val arr = get("lists/user").arr() ?: return emptyList()
+        return arr.objects().mapNotNull {
+            MdbList(it.str("id") ?: return@mapNotNull null, it.optString("name"), it.optInt("items", 0), it.optBoolean("dynamic", false))
+        }
+    }
+
+    private fun asList(l: MdbList, owner: String = "") =
+        TraktList(l.name, owner, owner, l.id, l.count, 0, if (l.dynamic) "Smart list" else "", service = id)
+
+    override suspend fun myLists(): List<TraktList> = lists().map { asList(it) }
+
+    /** Every title on a list, page by page (MDBList says when there's more). */
+    suspend fun listItems(listId: String): List<Ref> {
+        val out = mutableListOf<Ref>()
+        var offset = 0
+        repeat(40) {
+            val res = get("lists/$listId/items?limit=500&offset=$offset")
+            val page = res.arr()?.objects() ?: res.obj()?.let { o ->
+                o.optJSONArray("movies")?.objects().orEmpty() + o.optJSONArray("shows")?.objects().orEmpty()
+            } ?: return out.distinct()
+            out += page.mapNotNull { o ->
+                val type = if (o.optString("mediatype") == "show") MediaType.TV else MediaType.MOVIE
+                val tid = o.optJSONObject("ids")?.let { tmdbIdOf(it) } ?: o.optString("id").toIntOrNull() ?: o.optString("tmdb_id").toIntOrNull()
+                tid?.let { type to it }
+            }
+            val more = res.header("x-has-more")?.equals("true", true) == true ||
+                res.obj()?.optJSONObject("pagination")?.optBoolean("has_more") == true
+            if (!more || page.isEmpty()) return out.distinct()
+            offset += page.size
+        }
+        return out.distinct()
+    }
+
+    override suspend fun listItems(user: String, listId: String): List<Ref> = listItems(listId)
+
+    private fun itemsBody(type: MediaType, tmdbId: Int) =
+        JSONObject().put(if (type == MediaType.MOVIE) "movies" else "shows", JSONArray().put(JSONObject().put("tmdb", tmdbId)))
+
+    private fun refusal(r: HttpResult) = when (r.code) {
+        403 -> "MDBList says this account has reached its list limit"
+        401 -> "MDBList didn't accept the key. Try linking it again"
+        404 -> "MDBList couldn't find that list"
+        else -> r.obj()?.str("error") ?: "MDBList didn't accept that (error ${r.code})"
+    }
+
+    override suspend fun addToList(list: TraktList, type: MediaType, tmdbId: Int): ListResult {
+        if (list.description == "Smart list") return ListResult(false, "Smart lists fill themselves; they can't be changed by hand")
+        val r = post("lists/${list.id}/items/add", itemsBody(type, tmdbId))
+        return if (r.ok) ListResult(true) else ListResult(false, refusal(r))
+    }
+
+    override suspend fun removeFromList(list: TraktList, type: MediaType, tmdbId: Int): ListResult {
+        if (list.description == "Smart list") return ListResult(false, "Smart lists fill themselves; they can't be changed by hand")
+        val r = post("lists/${list.id}/items/remove", itemsBody(type, tmdbId))
+        return if (r.ok) ListResult(true) else ListResult(false, refusal(r))
+    }
+
+    override suspend fun createList(name: String): Pair<ListResult, TraktList?> {
+        val r = post("lists/user/add", JSONObject().put("name", name).put("private", true))
+        if (!r.ok) return ListResult(false, refusal(r)) to null
+        val o = r.obj()
+        val made = (o?.str("id") ?: o?.optJSONObject("list")?.str("id"))?.let { TraktList(name, "", "", it, 0, 0, "", service = id) }
+            ?: lists().firstOrNull { it.name == name }?.let { asList(it) }
+        return ListResult(made != null, if (made == null) "MDBList made the list but didn't say which" else null) to made
+    }
+
+    /** Public MDBList lists matching [query]. */
+    override suspend fun searchLists(query: String): List<TraktList> {
+        if (!linked || query.isBlank()) return emptyList()
+        return get("lists/search?query=${query.urlEncode()}").arr()?.objects().orEmpty().mapNotNull { o ->
+            val lid = o.str("id") ?: return@mapNotNull null
+            val owner = o.str("user_name") ?: o.str("username") ?: ""
+            TraktList(o.optString("name"), owner, owner, lid, o.optInt("items", 0), o.optInt("likes", 0), "", service = id)
+        }.filter { it.count > 0 }
+    }
+
+    /** Your lists as rows (up to four, each its own row). */
+    override suspend fun shelves(): List<Pair<String, List<Ref>>> {
+        if (!linked) return emptyList()
+        return lists().take(4).map { it.name to listItems(it.id).take(200) }.filter { it.second.isNotEmpty() }
+    }
+
+    // ---- Ratings from other sites ----
+
+    /**
+     * IMDb, Rotten Tomatoes (critics and audience), Metacritic, Letterboxd and more, as MDBList has them,
+     * plus MDBList's own score. TMDb's isn't here: the page has it already (see DetailsScreen).
+     */
+    suspend fun ratings(type: MediaType, tmdbId: Int): List<Rating> {
+        if (!linked) return emptyList()
+        val o = get("tmdb/${if (type == MediaType.MOVIE) "movie" else "show"}/$tmdbId").obj() ?: return emptyList()
+        val list = o.optJSONArray("ratings")?.objects().orEmpty().mapNotNull { r ->
+            val source = r.optString("source")
+            val value = r.opt("value")?.takeIf { it != JSONObject.NULL }?.toString()?.toDoubleOrNull() ?: return@mapNotNull null
+            if (value <= 0) return@mapNotNull null
+            ratingLabel(source, value)?.let { (label, text) -> Rating(source, label, text, value) }
+        }.toMutableList()
+        o.opt("score")?.takeIf { it != JSONObject.NULL }?.toString()?.toDoubleOrNull()?.takeIf { it > 0 }?.let { s ->
+            list += Rating("mdblist", "MDBList", s.toInt().toString(), s)
+        }
+        return list.distinctBy { it.label }.sortedBy { RATING_ORDER.indexOf(it.source).let { i -> if (i < 0) 99 else i } }
+    }
+
+    // ---- The library, kept briefly ----
+
+    private class Watched(val movies: Map<Int, Long>, val episodes: Map<Int, Map<String, Long>>)
+
+    private val watched = Cached<Watched>(5 * 60_000L)
+    private val playback = Cached<List<JSONObject>>(3 * 60_000L)
+    private val watchlist = Cached<List<RowEntry>>(5 * 60_000L)
+
+    private suspend fun watchedLib(): Watched? = if (!linked) null else watched.get {
+        val movies = HashMap<Int, Long>()
+        val episodes = HashMap<Int, HashMap<String, Long>>()
+        var cursor: String? = null
+        var ok = false
+        var pages = 0
+        do {
+            val res = get("sync/watched?limit=1000" + (cursor?.let { "&cursor=${it.urlEncode()}" } ?: ""))
+            val o = res.obj() ?: break
+            ok = true
+            o.optJSONArray("movies")?.objects()?.forEach { e ->
+                tmdbIdOf(e.optJSONObject("movie")?.optJSONObject("ids"))?.let { movies[it] = timeOf(e, "last_watched_at", "watched_at") }
+            }
+            o.optJSONArray("episodes")?.objects()?.forEach { e ->
+                val ep = e.optJSONObject("episode") ?: return@forEach
+                val show = tmdbIdOf(ep.optJSONObject("show")?.optJSONObject("ids")) ?: return@forEach
+                episodes.getOrPut(show) { HashMap() }["${ep.optInt("season")}:${ep.optInt("number")}"] = timeOf(e, "last_watched_at", "watched_at")
+            }
+            cursor = o.optJSONObject("pagination")?.str("next_cursor")
+        } while (cursor != null && ++pages < 30)
+        if (ok) Watched(movies, episodes) else null
+    }
+
+    private suspend fun paused(): List<JSONObject> = if (!linked) emptyList() else playback.get {
+        val res = get("sync/playback")
+        res.arr()?.objects() ?: res.obj()?.let { o -> o.optJSONArray("movies")?.objects().orEmpty() + o.optJSONArray("episodes")?.objects().orEmpty() }
+    }.orEmpty()
+
+    private suspend fun watchlistEntries(): List<RowEntry> = if (!linked) emptyList() else watchlist.get {
+        val out = mutableListOf<RowEntry>()
+        var cursor: String? = null
+        var ok = false
+        var pages = 0
+        do {
+            val res = get("watchlist/items?limit=200" + (cursor?.let { "&cursor=${it.urlEncode()}" } ?: ""))
+            val items = res.arr()?.objects() ?: res.obj()?.let { o ->
+                o.optJSONArray("movies")?.objects().orEmpty() + o.optJSONArray("shows")?.objects().orEmpty()
+            } ?: break
+            ok = true
+            items.forEach { o ->
+                val type = if (o.optString("mediatype") == "show") MediaType.TV else MediaType.MOVIE
+                val tid = o.optJSONObject("ids")?.let { tmdbIdOf(it) } ?: o.optString("id").toIntOrNull() ?: return@forEach
+                out += RowEntry(type, tid, at = timeOf(o, "watchlisted_at", "listed_at", "added_at"))
+            }
+            cursor = res.obj()?.optJSONObject("pagination")?.str("next_cursor")
+        } while (cursor != null && ++pages < 20)
+        if (ok) out else null
+    }.orEmpty()
+
+    private fun changed() { watched.drop(); playback.drop() }
+
+    override suspend fun watchedMovieIds(): Set<Int>? = watchedLib()?.movies?.keys
+
+    override suspend fun showWatchedEpisodes(tmdbId: Int, imdbId: String?): Set<String>? =
+        watchedLib()?.episodes?.get(tmdbId)?.keys ?: if (linked) emptySet() else null
+
+    override suspend fun playbackProgress(): Map<String, Float>? {
+        if (!linked) return null
+        val out = HashMap<String, Float>()
+        paused().forEach { o ->
+            val pct = o.optDouble("progress", 0.0).toFloat()
+            if (o.optString("type") == "movie") tmdbIdOf(o.optJSONObject("movie")?.optJSONObject("ids"))?.let { out["m:$it"] = pct }
+            else {
+                val show = tmdbIdOf(o.optJSONObject("show")?.optJSONObject("ids"))
+                val ep = o.optJSONObject("episode")
+                if (show != null && ep != null) out["e:$show:${ep.optInt("season")}:${ep.optInt("number")}"] = pct
+            }
+        }
+        return out
+    }
+
+    // ---- Rows ----
+
+    override val rowKinds = setOf(
+        RowKind.CONTINUE, RowKind.SHOWS_NEXT, RowKind.MOVIES_IN_PROGRESS, RowKind.MOVIES_RECENT,
+        RowKind.SHOWS_RECENT, RowKind.WATCHLIST_MOVIES, RowKind.WATCHLIST_SHOWS,
+    )
+
+    private suspend fun pausedEntries(): List<RowEntry> = paused().mapNotNull { o ->
+        val pct = o.optDouble("progress", 0.0).toFloat()
+        if (pct < 2f || pct > 92f) return@mapNotNull null
+        val at = timeOf(o, "paused_at", "updated_at")
+        if (o.optString("type") == "movie") tmdbIdOf(o.optJSONObject("movie")?.optJSONObject("ids"))?.let { RowEntry(MediaType.MOVIE, it, progress = pct, at = at) }
+        else {
+            val show = tmdbIdOf(o.optJSONObject("show")?.optJSONObject("ids")) ?: return@mapNotNull null
+            val ep = o.optJSONObject("episode") ?: return@mapNotNull null
+            RowEntry(MediaType.TV, show, ep.optInt("season"), ep.optInt("number"), pct, at)
+        }
+    }
+
+    /** The next aired episode of the shows watched most recently (MDBList has no "next up" of its own). */
+    private suspend fun nextEpisodes(lib: Watched): List<RowEntry> = coroutineScope {
+        lib.episodes.mapNotNull { (show, eps) ->
+            val (last, at) = eps.maxByOrNull { it.value } ?: return@mapNotNull null
+            Triple(show, last, at)
+        }.sortedByDescending { it.third }.take(20).map { (show, last, at) ->
+            async {
+                val (s, e) = last.split(":").map { it.toInt() }
+                val d = runCatching { tmdb.details(MediaType.TV, show) }.getOrNull() ?: return@async null
+                val next = runCatching { NextUp.nextAired(d, { n -> tmdb.season(show, n) }, s, e) }.getOrNull() ?: return@async null
+                if ("${next.season}:${next.number}" in lib.episodes[show].orEmpty()) return@async null
+                RowEntry(MediaType.TV, show, next.season, next.number, null, at)
+            }
+        }.mapNotNull { it.await() }
+    }
+
+    override suspend fun row(kind: RowKind): List<RowEntry>? {
+        if (!linked) return null
+        return when (kind) {
+            RowKind.CONTINUE -> pausedEntries() + (watchedLib()?.let { nextEpisodes(it) }.orEmpty())
+            RowKind.SHOWS_NEXT -> pausedEntries().filter { it.type == MediaType.TV } + (watchedLib()?.let { nextEpisodes(it) }.orEmpty())
+            RowKind.MOVIES_IN_PROGRESS -> pausedEntries().filter { it.type == MediaType.MOVIE }
+            RowKind.MOVIES_RECENT -> watchedLib()?.movies?.map { (id, at) -> RowEntry(MediaType.MOVIE, id, at = at) }?.sortedByDescending { it.at }
+            RowKind.SHOWS_RECENT -> watchedLib()?.episodes?.mapNotNull { (show, eps) ->
+                val (last, at) = eps.maxByOrNull { it.value } ?: return@mapNotNull null
+                val (s, e) = last.split(":").map { it.toInt() }
+                RowEntry(MediaType.TV, show, s, e, null, at)
+            }?.sortedByDescending { it.at }
+            RowKind.WATCHLIST_MOVIES -> watchlistEntries().filter { it.type == MediaType.MOVIE }
+            RowKind.WATCHLIST_SHOWS -> watchlistEntries().filter { it.type == MediaType.TV }
+            else -> null
+        }
+    }
+
+    // ---- Watchlist ----
+
+    override val hasWatchlist = true
+
+    override suspend fun inWatchlist(type: MediaType, tmdbId: Int): Boolean? =
+        if (!linked) null else watchlistEntries().any { it.type == type && it.tmdbId == tmdbId }
+
+    override suspend fun addToWatchlist(type: MediaType, tmdbId: Int): Boolean =
+        post("watchlist/items/add", itemsBody(type, tmdbId)).ok.also { watchlist.drop() }
+
+    override suspend fun removeFromWatchlist(type: MediaType, tmdbId: Int): Boolean =
+        post("watchlist/items/remove", itemsBody(type, tmdbId)).ok.also { watchlist.drop() }
+
+    override suspend fun rate(type: MediaType, tmdbId: Int, rating: Int?): Boolean =
+        post("sync/ratings" + if (rating == null) "/remove" else "", ratingBody(type, tmdbId, rating)).ok
+
+    // ---- Watched / unwatched / progress ----
+
+    private fun historyBody(type: MediaType, tmdbId: Int, episodes: List<Pair<Int, Int>>, stamp: Boolean): JSONObject {
+        val now = java.time.Instant.now().toString()
+        val ids = JSONObject().put("tmdb", tmdbId)
+        if (type == MediaType.MOVIE) {
+            val m = JSONObject().put("ids", ids).apply { if (stamp) put("watched_at", now) }
+            return JSONObject().put("movies", JSONArray().put(m))
+        }
+        val seasons = JSONArray()
+        episodes.groupBy { it.first }.toSortedMap().forEach { (s, eps) ->
+            seasons.put(JSONObject().put("number", s).put("episodes", JSONArray().apply {
+                eps.forEach { put(JSONObject().put("number", it.second).apply { if (stamp) put("watched_at", now) }) }
+            }))
+        }
+        return JSONObject().put("shows", JSONArray().put(JSONObject().put("ids", ids).put("seasons", seasons)))
+    }
+
+    private suspend fun episodesFor(tmdbId: Int, season: Int?, episode: Int?): List<Pair<Int, Int>> =
+        if (season != null && episode != null) listOf(season to episode)
+        else AiredEpisodes.forMark(tmdb, tmdbId, season).map { it.season to it.number }
+
+    override suspend fun markWatched(type: MediaType, tmdbId: Int, season: Int?, episode: Int?): Boolean {
+        if (!linked) return false
+        val eps = if (type == MediaType.MOVIE) emptyList() else episodesFor(tmdbId, season, episode).ifEmpty { return false }
+        return post("sync/watched", historyBody(type, tmdbId, eps, stamp = true)).ok.also { changed() }
+    }
+
+    override suspend fun markUnwatched(type: MediaType, tmdbId: Int, season: Int?, episode: Int?): Boolean {
+        if (!linked) return false
+        val eps = if (type == MediaType.MOVIE) emptyList()
+        else if (season == null) watchedLib()?.episodes?.get(tmdbId)?.keys?.map { k -> k.split(":").let { it[0].toInt() to it[1].toInt() } }.orEmpty()
+        else episodesFor(tmdbId, season, episode)
+        if (type == MediaType.TV && eps.isEmpty()) return true
+        return post("sync/watched/remove", historyBody(type, tmdbId, eps, stamp = false)).ok.also { changed() }
+    }
+
+    private fun scrobbleBody(type: MediaType, tmdbId: Int, season: Int?, episode: Int?, pct: Double): JSONObject {
+        val ids = JSONObject().put("tmdb", tmdbId)
+        val body = JSONObject().put("progress", pct)
+        if (type == MediaType.MOVIE) body.put("movie", JSONObject().put("ids", ids))
+        else body.put("show", JSONObject().put("ids", ids).put("season", JSONObject().put("number", season).put("episode", JSONObject().put("number", episode))))
+        return body
+    }
+
+    override suspend fun clearPlayback(type: MediaType, tmdbId: Int, season: Int?, episode: Int?) {
+        if (!linked) return
+        val targets = paused().filter { o ->
+            if (type == MediaType.MOVIE) tmdbIdOf(o.optJSONObject("movie")?.optJSONObject("ids")) == tmdbId
+            else {
+                val ep = o.optJSONObject("episode")
+                tmdbIdOf(o.optJSONObject("show")?.optJSONObject("ids")) == tmdbId &&
+                    (season == null || (ep?.optInt("season") == season && ep.optInt("number") == episode))
+            }
+        }
+        targets.forEach { o ->
+            val ep = o.optJSONObject("episode")
+            post("scrobble/clear", scrobbleBody(type, tmdbId, ep?.optInt("season"), ep?.optInt("number"), 0.0).apply { remove("progress") })
+        }
+        changed()
+    }
+
+    /** When playback stops: MDBList counts it as watched past the credits, and keeps a resume point otherwise. */
+    override suspend fun scrobble(event: WatchEvent): Boolean {
+        if (!linked) return false
+        if (event.progressPct < 2) return true
+        // MDBList takes at most 5 digits (e.g. 15.17 or 100.00).
+        val pct = Math.round(event.progressPct.coerceIn(0.0, 100.0) * 100) / 100.0
+        val ok = post("scrobble/stop", scrobbleBody(event.type, event.tmdbId, event.season, event.episode, pct)).ok
+        changed()
+        return ok
+    }
+
+    companion object {
+        /** The order ratings are shown in (each can be switched off in Settings › Ratings). */
+        val RATING_ORDER = listOf("imdb", "tomatoes", "popcorn", "tomatoesaudience", "metacritic", "letterboxd", "trakt", "tmdb", "mdblist", "rogerebert", "myanimelist")
+
+        /** A source's short name and its score as people know it ("IMDb" "7.8", "RT" "92%"). */
+        fun ratingLabel(source: String, value: Double): Pair<String, String>? = when (source) {
+            "imdb" -> "IMDb" to "%.1f".format(java.util.Locale.US, value)
+            "tomatoes" -> "RT" to "${value.toInt()}%"
+            "popcorn", "tomatoesaudience" -> "RT Audience" to "${value.toInt()}%"
+            "metacritic" -> "Metacritic" to value.toInt().toString()
+            "letterboxd" -> "Letterboxd" to "%.1f".format(java.util.Locale.US, value)
+            "trakt" -> "Trakt" to "${value.toInt()}%"
+            "rogerebert" -> "Roger Ebert" to "%.1f".format(java.util.Locale.US, value).removeSuffix(".0") + "/4"
+            "myanimelist" -> "MAL" to "%.2f".format(java.util.Locale.US, value)
+            else -> null
+        }
+    }
+}

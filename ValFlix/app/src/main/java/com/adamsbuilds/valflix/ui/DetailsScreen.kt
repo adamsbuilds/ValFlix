@@ -1,0 +1,753 @@
+package com.adamsbuilds.valflix.ui
+
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.adamsbuilds.valflix.accounts.NextUp
+import com.adamsbuilds.valflix.accounts.WatchMark
+import com.adamsbuilds.valflix.graph
+import com.adamsbuilds.valflix.player.Trailers
+import com.adamsbuilds.valflix.tmdb.Details
+import com.adamsbuilds.valflix.tmdb.Episode
+import com.adamsbuilds.valflix.tmdb.MediaType
+import com.adamsbuilds.valflix.tmdb.Tmdb
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+
+@Composable
+fun DetailsScreen(type: MediaType, id: Int) {
+    val graph = LocalContext.current.graph
+    var details by remember { mutableStateOf<Details?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(type, id) {
+        details = graph.tmdb.details(type, id)
+        failed = details == null
+    }
+    val d = details
+    when {
+        d != null -> DetailsContent(d)
+        failed -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Couldn't load this title.", color = VF.TextDim) }
+        else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Loading() }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
+@Composable
+fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
+    val context = LocalContext.current
+    val graph = context.graph
+    val nav = LocalNav.current
+    val l = LocalLayout.current
+    val scope = rememberCoroutineScope()
+    val screenH = LocalConfiguration.current.screenHeightDp.dp
+    val prefsVersion by graph.prefs.version.collectAsState()
+    val item = d.item
+    val playFocus = remember { FocusRequester() }
+    var playFocusedOnce by remember { mutableStateOf(false) }
+    var trailerLoading by remember { mutableStateOf(false) }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    var inWatchlist by remember(d.item.id) { mutableStateOf<Boolean?>(null) }
+    var watchlistBusy by remember { mutableStateOf(false) }
+    var buttonsFocused by remember { mutableStateOf(false) }
+    // The Watchlist button is the watch provider's (other services' watchlists are under Add to list…).
+    val provider = graph.providers.current
+    LaunchedEffect(d.item.id, provider.id) {
+        inWatchlist = null
+        if (provider.hasWatchlist) inWatchlist = runCatching { provider.inWatchlist(d.item.type, d.item.id) }.getOrNull()
+    }
+    // IMDb, Rotten Tomatoes, Metacritic… from MDBList, when it's linked (Appearance › Ratings from MDBList),
+    // each source switchable in Settings. TMDb's own score joins them as an icon (and leaves the info line's ★).
+    val ratingsOn = graph.mdblist.linked && graph.prefs.bool("ratings.mdblist", true)
+    fun sourceOn(source: String) = graph.prefs.bool(com.adamsbuilds.valflix.accounts.RatingSources.key(ratingSwitch(source)), true)
+    val tmdbIcon = ratingsOn && sourceOn("tmdb") && item.rating > 0
+    var mdbRatings by remember(d.item.id) { mutableStateOf<List<com.adamsbuilds.valflix.accounts.Rating>>(emptyList()) }
+    LaunchedEffect(d.item.id) {
+        if (ratingsOn) mdbRatings = runCatching { graph.mdblist.ratings(d.item.type, d.item.id) }.getOrDefault(emptyList())
+    }
+    val ratings = remember(mdbRatings, tmdbIcon, prefsVersion) {
+        val all = mdbRatings.filter { it.source != "tmdb" } +
+            (if (tmdbIcon) listOf(com.adamsbuilds.valflix.accounts.Rating("tmdb", "TMDb", "%.1f".format(java.util.Locale.US, item.rating), item.rating)) else emptyList())
+        all.filter { sourceOn(it.source) }
+            .sortedBy { com.adamsbuilds.valflix.accounts.MdbListAccount.RATING_ORDER.indexOf(it.source).let { i -> if (i < 0) 99 else i } }
+    }
+    // Back on the buttons = back at the very top, logo included. Waits for the focus scroll to settle first.
+    LaunchedEffect(buttonsFocused) {
+        if (buttonsFocused) {
+            kotlinx.coroutines.delay(60)
+            if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) listState.smoothScrollToItem(0)
+        }
+    }
+
+    val realSeasons = d.seasons.filter { it.number > 0 }.ifEmpty { d.seasons }
+    var seasonNo by rememberSaveable { mutableIntStateOf(realSeasons.firstOrNull()?.number ?: 1) }
+    // Opening a show starts on the season (and episode) you're up to, once; after that it's yours to change.
+    var seasonPicked by rememberSaveable { mutableStateOf(false) }
+    var showLoaded by remember { mutableStateOf(item.type != MediaType.TV) }
+    var scrollToEpisode by remember { mutableStateOf<Int?>(null) }
+    val seasonRowState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val episodeRowState = androidx.compose.foundation.lazy.rememberLazyListState()
+    // The episode you were last on in each season: coming back into the row (from the seasons above
+    // or the cast below) lands on it, so the row doesn't jump to whichever card is nearest.
+    val lastEpisode = remember { androidx.compose.runtime.mutableStateMapOf<Int, Int>() }
+    val episodeFocus = remember { HashMap<String, FocusRequester>() }
+    val episodesOnScreen = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+    val seasonFocus = remember { HashMap<Int, FocusRequester>() }
+    val seasonsOnScreen = remember { androidx.compose.runtime.mutableStateMapOf<Int, Boolean>() }
+    /** The season showing, if its button is on screen to take focus. */
+    fun selectedSeasonFocus(): FocusRequester =
+        seasonFocus[seasonNo]?.takeIf { seasonsOnScreen[seasonNo] == true } ?: FocusRequester.Default
+    var episodes by remember { mutableStateOf(initialEpisodes) }
+    LaunchedEffect(item.id) {
+        graph.watch.refresh()
+        if (item.type == MediaType.TV) runCatching { graph.watch.loadShow(item.id, d.imdbId) }
+        showLoaded = true
+    }
+    LaunchedEffect(seasonNo) {
+        if (item.type == MediaType.TV) graph.tmdb.season(item.id, seasonNo).takeIf { it.isNotEmpty() }?.let { episodes = it }
+    }
+    // Exact air times for this season's upcoming episodes (only asked for when there are some).
+    var airTimes by remember(item.id) { mutableStateOf<Map<Pair<Int, Int>, Long>>(emptyMap()) }
+    LaunchedEffect(item.id, episodes) {
+        if (item.type != MediaType.TV) return@LaunchedEffect
+        val wanted = episodes.filter { mightBeUpcoming(it, d.lastAired) }.map { it.season to it.number }
+        if (wanted.isEmpty() || wanted.all { it in airTimes }) return@LaunchedEffect
+        airTimes = airTimes + graph.airTimes.forShow(item.id, wanted)
+    }
+
+    // What the Play button should do: the shared next-episode check (resume, next aired, or rewatch).
+    val traktEpisodes = graph.watch.watchedEpisodes(item.id)
+    var plan by remember { mutableStateOf<NextUp.Plan?>(null) }
+    // True once the plan was worked out with the account's watched episodes in (so the page opens on the right season).
+    var planComplete by remember { mutableStateOf(false) }
+    LaunchedEffect(prefsVersion, d, traktEpisodes, showLoaded) {
+        // Worked out straight away from what's known, and again once the account's watched episodes are in.
+        if (item.type != MediaType.TV) return@LaunchedEffect
+        val loaded = showLoaded
+        plan = runCatching {
+            NextUp.plan(d, NextUp.position(graph, item.id), { n -> graph.tmdb.season(item.id, n) })
+        }.getOrNull()
+        if (loaded) planComplete = true
+    }
+
+    LaunchedEffect(planComplete, plan) {
+        val p = plan ?: return@LaunchedEffect
+        if (!planComplete || seasonPicked) return@LaunchedEffect
+        seasonPicked = true
+        // Opens on the episode you're up to (or, when caught up, the last one you watched).
+        val (s, e) = p.landOn ?: return@LaunchedEffect
+        if (realSeasons.none { it.number == s }) return@LaunchedEffect
+        seasonNo = s
+        scrollToEpisode = e
+        lastEpisode[s] = e
+        val seasonIndex = realSeasons.distinctBy { it.number }.indexOfFirst { it.number == s }
+        if (seasonIndex > 0) runCatching { seasonRowState.scrollToItem(seasonIndex) }
+    }
+    LaunchedEffect(episodes, scrollToEpisode) {
+        val e = scrollToEpisode ?: return@LaunchedEffect
+        val index = episodes.distinctBy { it.number }.indexOfFirst { it.season == seasonNo && it.number == e }
+        if (index >= 0) {
+            scrollToEpisode = null
+            runCatching { episodeRowState.scrollToItem(index) }
+        }
+    }
+
+    // Where playback would pick up: ValFlix's own resume point while it's the watch provider, else the provider's (as a percent).
+    fun resumePoint(ep: Episode?): ResumePoint? {
+        if (graph.providers.showsLocalProgress) graph.prefs.getProgress(graph.prefs.progressKey(item.id, ep?.season, ep?.number))?.let { (pos, dur) ->
+            if (pos > 60_000 && (dur <= 0 || pos.toDouble() / dur < 0.92)) return ResumePoint(pos, null)
+        }
+        val mark = if (ep == null) graph.watch.movie(item.id) else graph.watch.episode(item.id, ep.season, ep.number)
+        val p = mark.progress
+        return if (p != null && p in 0.02f..0.92f) ResumePoint(null, p * 100f) else null
+    }
+    var askResume by remember { mutableStateOf<Pair<Episode?, ResumePoint>?>(null) }
+    fun start(ep: Episode?) {
+        val r = resumePoint(ep)
+        if (r == null) nav.push(Screen.Sources(d, ep)) else askResume = ep to r
+    }
+
+    fun playShow() {
+        scope.launch {
+            val p = plan ?: runCatching { NextUp.plan(graph, d) }.getOrNull()?.also { plan = it }
+            val ep = p?.episode
+            if (ep != null) start(ep) else Toast.makeText(context, "Couldn't find an episode to play.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        BackdropLayer(Tmdb.img(item.backdropPath, if (l.isPhone) "w780" else "w1280"))
+        // Android TV's default scrolling pulls whatever is focused to ~30% down the screen, which pushed this
+        // page up (cutting off the logo) the moment Play took focus. Here the page only scrolls as far as needed.
+        // Rows across the page keep the TV's usual sideways scrolling (as on Home).
+        val rowSpec = androidx.compose.foundation.gestures.LocalBringIntoViewSpec.current
+        @Composable
+        fun SidewaysRow(content: @Composable () -> Unit) =
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides rowSpec, content = content)
+        // On a TV the page is moved by one thing only: each section takes the page to its own place
+        // (the top for the buttons, seasons and episodes; scrolled up for the cast and More Like This).
+        // Android's own follow-the-focus scrolling is off, so presses never land mid-scroll.
+        val tv = l.isTv
+        val margin = with(androidx.compose.ui.platform.LocalDensity.current) { 24.dp.toPx() }
+        var pageJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+        // Where the page and each section are, measured directly: a section just below the screen
+        // (the cast, under the episodes) isn't in the list's "visible" items, so it's found this way.
+        val pageCoords = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
+        val sectionCoords = remember { HashMap<String, androidx.compose.ui.layout.LayoutCoordinates>() }
+        fun Modifier.section(key: String) = this.then(Modifier.onGloballyPositioned { sectionCoords[key] = it })
+        /** Scrolls just enough that sections [first]..[last] are wholly on screen, [edge] from the edges (the top of [first] wins). */
+        suspend fun reveal(first: String, last: String, edge: Float) {
+            val page = pageCoords[0]?.takeIf { it.isAttached } ?: return
+            val a = sectionCoords[first]?.takeIf { it.isAttached } ?: sectionCoords[last]?.takeIf { it.isAttached } ?: return
+            val b = sectionCoords[last]?.takeIf { it.isAttached } ?: a
+            val top = page.localPositionOf(a, androidx.compose.ui.geometry.Offset.Zero).y
+            val bottom = page.localPositionOf(b, androidx.compose.ui.geometry.Offset(0f, b.size.height.toFloat())).y
+            val viewStart = edge
+            val viewEnd = page.size.height - edge
+            val distance = when {
+                bottom > viewEnd -> minOf(bottom - viewEnd, top - viewStart).coerceAtLeast(0f)
+                top < viewStart -> top - viewStart
+                else -> 0f
+            }
+            if (kotlin.math.abs(distance) >= 1f) listState.animateScrollBy(distance, SmoothScroll.spec)
+        }
+        fun pageTo(block: suspend () -> Unit) {
+            pageJob?.cancel()
+            pageJob = scope.launch { runCatching { block() } }
+        }
+        // How tall the top of the page (logo, details, buttons) was when last on screen: once it has
+        // scrolled away and been unloaded, this is how far above the seasons the top of the page is.
+        val headerHeight = remember { FloatArray(1) }
+        /**
+         * Back to the first screen (exactly as the page opens): one glide, worked out from wherever the
+         * page is now. Already there (moving between Play, seasons and episodes): nothing moves.
+         */
+        fun pageTop() = pageTo {
+            val page = pageCoords[0]?.takeIf { it.isAttached }
+            fun topOf(key: String) = sectionCoords[key]?.takeIf { it.isAttached && page != null }
+                ?.let { page!!.localPositionOf(it, androidx.compose.ui.geometry.Offset.Zero).y }
+            val distance = topOf("top")
+                ?: topOf("seasons")?.let { st -> if (headerHeight[0] > 0f) st - headerHeight[0] else null }
+            when {
+                distance == null -> listState.animateScrollToItem(0)
+                kotlin.math.abs(distance) >= 1f -> listState.animateScrollBy(distance, SmoothScroll.spec)
+            }
+        }
+        androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides if (tv) pageScrollsItself else scrollOnlyAsNeeded) {
+        LazyColumn(Modifier.fillMaxSize().onGloballyPositioned { pageCoords[0] = it }, state = listState, contentPadding = PaddingValues(bottom = 60.dp)) {
+            item(key = "top") {
+                // Grows to fit its content (never squashes the buttons) and sits at the bottom of the first screen.
+                Column(
+                    Modifier
+                        .onFocusChanged { f -> if (tv && f.hasFocus) pageTop() }
+                        .section("top")
+                        .onGloballyPositioned { headerHeight[0] = it.size.height.toFloat() }
+                        .fillMaxWidth()
+                        .heightIn(min = l.screenH * 0.45f)
+                        .padding(horizontal = l.edge)
+                        // Starts just inside the TV-safe margin: room for shows' episodes (3-line plots) and movies' cast.
+                        .padding(top = l.safeV + l.topInset + 8.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.Bottom,
+                ) {
+                    // On TVs the text takes a fixed 55% of the screen, the same on every page.
+                    Column(if (l.isTv) Modifier.width(l.screenW * 0.55f) else Modifier.fillMaxWidth(if (l.isPhone) 1f else 0.5f)) {
+                        val logo = Tmdb.img(d.logoPath, "w500")
+                        if (logo != null) {
+                            AsyncImage(
+                                model = logo, contentDescription = item.title, contentScale = ContentScale.Fit,
+                                alignment = Alignment.BottomStart,
+                                modifier = Modifier.heightIn(max = if (l.isPhone) 56.dp else 64.dp).widthIn(max = 320.dp).fillMaxWidth(),
+                            )
+                        } else Text(item.title, color = VF.Text, fontSize = l.heroTitle, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.height(6.dp))
+                        Text(metaLine(item, d, genres = 2, star = !tmdbIcon), color = VF.TextDim, fontSize = l.meta, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (ratings.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                ratings.forEach { RatingChip(it) }
+                            }
+                        }
+                        if (d.tagline.isNotBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(d.tagline, color = VF.Text, fontSize = l.body, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        // Movies have the room for 5 lines (no episodes below); shorter plots just take less.
+                        AutoScrollText(item.overview, color = VF.TextDim, fontSize = l.body, lineHeight = l.body * 1.35f, maxLines = if (item.type == MediaType.MOVIE) 5 else 3)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        // Coming up from below always lands on Play/Resume, not Trailer or Watchlist.
+                        modifier = Modifier
+                            .onFocusChanged { f -> buttonsFocused = f.hasFocus }
+                            .focusProperties { enter = { dir -> if (dir == androidx.compose.ui.focus.FocusDirection.Up) playFocus else FocusRequester.Default } }
+                            .focusGroup(),
+                    ) {
+                        val movieResumePoint = if (item.type == MediaType.MOVIE) remember(prefsVersion, graph.watch.movie(item.id)) { resumePoint(null) } else null
+                        val label = when {
+                            movieResumePoint != null -> "Resume " + movieResumePoint.label()
+                            item.type == MediaType.MOVIE -> "Play"
+                            else -> plan?.label ?: "Play"
+                        }
+                        PillButton(label, Icons.Filled.PlayArrow, onClick = {
+                            if (item.type == MediaType.MOVIE) start(null) else playShow()
+                        }, focusRequester = playFocus, primary = true)
+                        if (d.trailerKeys.isNotEmpty()) {
+                            PillButton(if (trailerLoading) "Loading…" else "Trailer", onClick = {
+                                if (!trailerLoading) scope.launch {
+                                    trailerLoading = true
+                                    val ok = Trailers.play(context, d.trailerKeys, item.title)
+                                    trailerLoading = false
+                                    if (!ok) Toast.makeText(context, "Couldn't play the trailer: " + (Trailers.lastError ?: "unknown error"), Toast.LENGTH_LONG).show()
+                                }
+                            })
+                        }
+                        if (provider.hasWatchlist) {
+                            val onList = inWatchlist == true
+                            PillButton(
+                                if (watchlistBusy) "Saving…" else if (onList) "Remove from Watchlist" else "Add to Watchlist",
+                                if (onList) Icons.Filled.Close else Icons.Filled.Add,
+                                onClick = {
+                                    if (!watchlistBusy) scope.launch {
+                                        watchlistBusy = true
+                                        val ok = if (onList) provider.removeFromWatchlist(item.type, item.id)
+                                        else provider.addToWatchlist(item.type, item.id)
+                                        watchlistBusy = false
+                                        if (ok) { inWatchlist = !onList; UiCache.clear(); ListMembership.forgetWatchlist(provider.id) }
+                                        val msg = when {
+                                            !ok -> "${provider.name} didn't accept that. Try again."
+                                            onList -> "Removed from your ${provider.name} watchlist"
+                                            else -> "Added to your ${provider.name} watchlist"
+                                        }
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                            )
+                        }
+                        // Favorites (this device, Library): a heart, filled once it's a favorite.
+                        val fav = graph.favorites.has(item.type, item.id)
+                        PillButton(
+                            if (fav) "Favorited" else "Favorite",
+                            if (fav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                            onClick = {
+                                scope.launch {
+                                    val now = toggleFavorite(graph, item)
+                                    Toast.makeText(context, if (now) "Added to your favorites" else "Removed from your favorites", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                        )
+                    }
+                    // Nothing new to watch: when the next episode airs, or that you're caught up / it's finished.
+                    plan?.note?.takeIf { item.type == MediaType.TV }?.let { note ->
+                        Spacer(Modifier.height(8.dp))
+                        Text(note, color = VF.TextDim, fontSize = l.meta, maxLines = 1)
+                    }
+                    // Once per visit: this part of the page leaves and comes back as you scroll, and
+                    // coming back must not pull focus up to Play (that's what skipped the episodes).
+                    if (!playFocusedOnce) LaunchedEffect(Unit) {
+                        delay(80)
+                        runCatching { playFocus.requestFocus() }
+                        playFocusedOnce = true
+                    }
+                }
+            }
+
+            if (item.type == MediaType.TV && realSeasons.isNotEmpty()) {
+                item(key = "seasons") { SidewaysRow { Box(Modifier.section("seasons").onFocusChanged { f -> if (tv && f.hasFocus) pageTop() }) {
+                    // Coming into the season row from above or below lands on the season showing,
+                    // so only Left/Right changes it. Hold OK on a season to mark all of it.
+                    LazyRow(
+                        state = seasonRowState,
+                        contentPadding = PaddingValues(horizontal = l.edge, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .focusProperties {
+                                enter = {
+                                    val fr = seasonFocus[seasonNo]
+                                    if (fr != null && seasonsOnScreen[seasonNo] == true) fr else FocusRequester.Default
+                                }
+                            }
+                            .focusGroup(),
+                    ) {
+                        items(realSeasons.distinctBy { it.number }, key = { it.number }) { s ->
+                            val fr = seasonFocus.getOrPut(s.number) { FocusRequester() }
+                            androidx.compose.runtime.DisposableEffect(s.number) {
+                                seasonsOnScreen[s.number] = true
+                                onDispose { seasonsOnScreen.remove(s.number) }
+                            }
+                            Focusable(
+                                onClick = { seasonNo = s.number; seasonPicked = true },
+                                onFocus = { seasonNo = s.number; seasonPicked = true },
+                                onLongClick = { CardMenu.openSeason(item, s.number) },
+                                focusRequester = fr,
+                                shape = RoundedCornerShape(50), scale = 1.05f, ring = false,
+                            ) { focused ->
+                                val selected = s.number == seasonNo
+                                Text(
+                                    s.name,
+                                    color = if (focused) Color.Black else if (selected) Color.White else VF.TextDim,
+                                    fontWeight = FontWeight.SemiBold, fontSize = l.meta, maxLines = 1,
+                                    modifier = Modifier
+                                        .background(if (focused) Color.White else if (selected) VF.GlassStrong else VF.Glass)
+                                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                    }
+                } } }
+                item(key = "episodes") { SidewaysRow { Box(Modifier.section("episodes").onFocusChanged { f -> if (tv && f.hasFocus) pageTop() }) {
+                    LazyRow(
+                        state = episodeRowState,
+                        contentPadding = PaddingValues(horizontal = l.edge, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(l.gap),
+                        // Up from any episode, however far along the row, goes to the season showing
+                        // (left alone, Android jumps to whatever is straight above, which skipped the seasons).
+                        modifier = Modifier
+                            .onPreviewKeyEvent { e ->
+                                if (e.type != androidx.compose.ui.input.key.KeyEventType.KeyDown || e.key != androidx.compose.ui.input.key.Key.DirectionUp) false
+                                else {
+                                    val fr = selectedSeasonFocus()
+                                    fr != FocusRequester.Default && runCatching { fr.requestFocus() }.isSuccess
+                                }
+                            }
+                            // Coming in from above or below: the episode you were last on (or the up-to one),
+                            // else the first one showing, never just the nearest card.
+                            .focusProperties {
+                                enter = {
+                                    fun on(k: String) = episodeFocus[k]?.takeIf { episodesOnScreen[k] == true }
+                                    val last = lastEpisode[seasonNo]?.let { on("${seasonNo}x$it") }
+                                    val firstShowing = episodeRowState.layoutInfo.visibleItemsInfo
+                                        .firstOrNull { it.offset >= -it.size / 3 }
+                                        ?.let { (it.key as? String)?.let(::on) }
+                                    last ?: firstShowing ?: FocusRequester.Default
+                                }
+                            }
+                            .focusGroup(),
+                    ) {
+                        items(episodes.distinctBy { it.number }, key = { "${it.season}x${it.number}" }) { ep ->
+                            val k = "${ep.season}x${ep.number}"
+                            val fr = episodeFocus.getOrPut(k) { FocusRequester() }
+                            androidx.compose.runtime.DisposableEffect(k) {
+                                episodesOnScreen[k] = true
+                                onDispose { episodesOnScreen.remove(k) }
+                            }
+                            EpisodeCard(
+                                ep, graph.watch.episode(item.id, ep.season, ep.number),
+                                upcoming = upcomingFor(ep, airTimes, d.lastAired),
+                                inCloud = graph.prefs.cloudScrape && graph.sources.cloud.version >= 0 && graph.sources.cloud.hasEpisode(item.id, ep.season, ep.number),
+                                onLongClick = { CardMenu.open(item, ep) },
+                                focusRequester = fr,
+                                onFocus = { lastEpisode[ep.season] = ep.number },
+                            ) { start(ep) }
+                        }
+                    }
+                } } }
+            }
+
+            if (d.cast.isNotEmpty()) {
+                item(key = "cast") { Column(Modifier.section("cast").onFocusChanged { f ->
+                    // Below the episodes the page has to move up to show the cast (names too) in full.
+                    if (f.hasFocus) pageTo { if (!tv) delay(60); reveal("cast", "cast", margin) }
+                }) {
+                    Text("Cast & Crew", color = VF.Text, fontSize = l.rowTitle, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = l.edge, top = 12.dp))
+                    SidewaysRow { LazyRow(
+                        contentPadding = PaddingValues(horizontal = l.edge, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(l.gap),
+                    ) {
+                        items(d.cast) { c ->
+                            Column(Modifier.width(l.castSize + 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Focusable(onClick = { if (c.id > 0) nav.push(Screen.Person(c.id, c.name)) }, shape = CircleShape, modifier = Modifier.size(l.castSize)) { _ ->
+                                    Box(Modifier.fillMaxSize().background(Color(0xFF26262E)), contentAlignment = Alignment.Center) {
+                                        val url = Tmdb.img(c.profilePath, "w185")
+                                        if (url != null) AsyncImage(url, c.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                        else Text(c.name.split(" ").mapNotNull { it.firstOrNull()?.toString() }.take(2).joinToString(""), color = VF.TextDim, fontSize = l.rowTitle)
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Text(c.name, color = VF.Text, fontSize = l.small, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                                Text(c.character, color = VF.TextFaint, fontSize = l.small, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                            }
+                        }
+                    } }
+                } }
+            }
+
+            if (d.recommendations.isNotEmpty()) {
+                item(key = "more") {
+                    // The last row: scroll all the way down so whole cards (posters too) and their names show.
+                    Column(Modifier.onFocusChanged { f ->
+                        if (f.hasFocus) pageTo {
+                            if (!tv) delay(60)
+                            listState.smoothScrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
+                        }
+                    }) {
+                        Spacer(Modifier.height(6.dp))
+                        SidewaysRow { ShelfRow("More Like This", d.recommendations, onClick = { nav.open(it) }) }
+                    }
+                }
+            }
+        }
+        }
+    }
+
+    askResume?.let { (ep, r) ->
+        ResumeDialog(
+            point = r,
+            onResume = { askResume = null; nav.push(Screen.Sources(d, ep, resumePercent = r.percent)) },
+            onStartOver = { askResume = null; nav.push(Screen.Sources(d, ep, startOver = true)) },
+            onDismiss = { askResume = null },
+        )
+    }
+}
+
+/** A resume point: an exact position from ValFlix, or a percent from Trakt/Simkl. */
+data class ResumePoint(val positionMs: Long?, val percent: Float?) {
+    fun label(): String = positionMs?.let { formatTime(it) } ?: "at ${percent?.toInt() ?: 0}%"
+}
+
+@Composable
+internal fun ResumeDialog(point: ResumePoint, onResume: () -> Unit, onStartOver: () -> Unit, onDismiss: () -> Unit) {
+    val l = LocalLayout.current
+    val resumeFocus = remember { FocusRequester() }
+    VfDialog(onDismiss) {
+        Text("Pick up where you left off?", color = VF.Text, fontSize = l.pageTitle * 0.8f, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            if (point.positionMs != null) "You stopped at ${formatTime(point.positionMs)}." else "You've watched about ${point.percent?.toInt() ?: 0}% of this.",
+            color = VF.TextDim, fontSize = l.body,
+        )
+        Spacer(Modifier.height(18.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            PillButton("Resume " + point.label(), Icons.Filled.PlayArrow, onClick = onResume, focusRequester = resumeFocus, primary = true)
+            PillButton("Play from beginning", onClick = onStartOver)
+        }
+        RequestFocusOnce(resumeFocus)
+    }
+}
+
+/** The page never follows focus by itself: each section moves it (see DetailsContent). */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private val pageScrollsItself = object : androidx.compose.foundation.gestures.BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = 0f
+}
+
+/** Scrolls just enough to show the focused thing, and not at all when it's already on screen. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private val scrollOnlyAsNeeded = object : androidx.compose.foundation.gestures.BringIntoViewSpec {
+    @Suppress("OVERRIDE_DEPRECATION")
+    override val scrollAnimationSpec: androidx.compose.animation.core.AnimationSpec<Float> get() = SmoothScroll.spec
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+        val trailing = offset + size
+        return when {
+            offset >= 0f && trailing <= containerSize -> 0f
+            offset < 0f && trailing > containerSize -> 0f
+            kotlin.math.abs(offset) < kotlin.math.abs(trailing - containerSize) -> offset
+            else -> trailing - containerSize
+        }
+    }
+}
+
+@Composable
+private fun EpisodeCard(
+    ep: Episode,
+    mark: WatchMark,
+    upcoming: Upcoming? = null,
+    /** In your debrid cloud: a cloud in the corner. */
+    inCloud: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+    focusRequester: FocusRequester? = null,
+    onFocus: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    val l = LocalLayout.current
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    Column(Modifier.width(l.episodeWidth)) {
+        Focusable(onClick = onClick, interactionSource = interaction, onLongClick = onLongClick, focusRequester = focusRequester, onFocus = onFocus, modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)) { _ ->
+            Box(Modifier.fillMaxSize().background(VF.Card)) {
+                val url = Tmdb.img(ep.stillPath, "w500")
+                if (url != null) AsyncImage(url, ep.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                if (upcoming != null) UpcomingOverlay(upcoming, dim = url != null) else WatchOverlay(mark)
+                CloudBadge(inCloud)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            androidx.compose.ui.text.buildAnnotatedString {
+                append("EPISODE ${ep.number}")
+                if (upcoming != null) {
+                    append("  ·  ")
+                    pushStyle(androidx.compose.ui.text.SpanStyle(color = VF.Accent))
+                    append("UPCOMING")
+                    pop()
+                } else if (ep.runtime > 0) append("  ·  ${ep.runtime}m")
+            },
+            color = VF.TextFaint, fontSize = l.small, fontWeight = FontWeight.Bold, maxLines = 1,
+        )
+        Text(ep.name, color = if (focused) Color.White else VF.TextDim, fontSize = l.cardTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        // The focused episode's description scrolls to show all of it.
+        AutoScrollText(ep.overview, color = VF.TextFaint, fontSize = l.small, lineHeight = l.small * 1.3f, maxLines = 3, active = focused)
+    }
+}
+
+fun formatTime(ms: Long): String {
+    val totalMin = ms / 60_000
+    return if (totalMin >= 60) "%dh %02dm".format(totalMin / 60, totalMin % 60) else "${totalMin}m"
+}
+
+/** An episode that hasn't aired yet: when it airs (exact time from TVmaze, Trakt or Simkl, else TMDb's date), if known. */
+data class Upcoming(val at: Long?, val date: String) {
+    /** "FRI, DEC 12 · 8:00 PM", "FRI, DEC 12", or "AIR DATE TBA". */
+    fun label(): String {
+        val day = java.time.format.DateTimeFormatter.ofPattern("EEE, MMM d")
+        val text = when {
+            at != null -> {
+                val local = java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault())
+                local.format(day) + "  ·  " + local.format(java.time.format.DateTimeFormatter.ofLocalizedTime(java.time.format.FormatStyle.SHORT))
+            }
+            date.isNotBlank() -> runCatching { java.time.LocalDate.parse(date).format(day) }.getOrDefault(date)
+            else -> "Air date TBA"
+        }
+        return text.uppercase()
+    }
+}
+
+/** Could this episode still be to come (worth asking for its exact time)? */
+private fun mightBeUpcoming(ep: Episode, lastAired: com.adamsbuilds.valflix.tmdb.AirMark?): Boolean {
+    if (ep.airDate.isBlank()) return lastAired == null || ep.season > lastAired.season || (ep.season == lastAired.season && ep.number > lastAired.episode)
+    val date = runCatching { java.time.LocalDate.parse(ep.airDate) }.getOrNull() ?: return false
+    // A day either side: TMDb's date is the network's, which can be a day off from here.
+    return !date.isBefore(java.time.LocalDate.now().minusDays(1))
+}
+
+/**
+ * Whether an episode is still to come. An exact time decides it; without one, a TMDb date after today,
+ * or no date at all for an episode past the show's latest aired one. (Picking it still looks for sources.)
+ */
+private fun upcomingFor(ep: Episode, times: Map<Pair<Int, Int>, Long>, lastAired: com.adamsbuilds.valflix.tmdb.AirMark?): Upcoming? {
+    times[ep.season to ep.number]?.takeIf { ep.airDate.isBlank() || com.adamsbuilds.valflix.accounts.AirTimes.sameDay(it, ep.airDate) }
+        ?.let { at -> return if (at > System.currentTimeMillis()) Upcoming(at, ep.airDate) else null }
+    if (ep.airDate.isBlank()) {
+        val afterLast = lastAired == null || ep.season > lastAired.season || (ep.season == lastAired.season && ep.number > lastAired.episode)
+        return if (afterLast) Upcoming(null, "") else null
+    }
+    val date = runCatching { java.time.LocalDate.parse(ep.airDate) }.getOrNull() ?: return null
+    return if (date.isAfter(java.time.LocalDate.now())) Upcoming(null, ep.airDate) else null
+}
+
+/** Across an upcoming episode's card: UPCOMING and when it airs, over its picture dimmed (if it has one). */
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.UpcomingOverlay(upcoming: Upcoming, dim: Boolean) {
+    val l = LocalLayout.current
+    if (dim) Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.6f)))
+    Column(Modifier.align(Alignment.Center).padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("UPCOMING", color = VF.Accent, fontSize = l.meta, fontWeight = FontWeight.Bold, maxLines = 1)
+        Spacer(Modifier.height(2.dp))
+        Text(upcoming.label(), color = Color.White, fontSize = l.small, fontWeight = FontWeight.SemiBold, maxLines = 1, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+    }
+}
+
+/** The Settings switch a rating source falls under (RT's audience score has two names at MDBList). */
+private fun ratingSwitch(source: String) = if (source == "tomatoesaudience") "popcorn" else source
+
+/** A rating source's icon, picked by score where the set has two (fresh / rotten, full / spilt popcorn). */
+private fun ratingIcon(r: com.adamsbuilds.valflix.accounts.Rating): Int? = when (ratingSwitch(r.source)) {
+    "imdb" -> com.adamsbuilds.valflix.R.drawable.rating_imdb
+    "tomatoes" -> if (r.value >= 60) com.adamsbuilds.valflix.R.drawable.rating_rtfresh else com.adamsbuilds.valflix.R.drawable.rating_rtrotten
+    "popcorn" -> if (r.value >= 60) com.adamsbuilds.valflix.R.drawable.rating_popcorn else com.adamsbuilds.valflix.R.drawable.rating_popcorn_spilt
+    "metacritic" -> com.adamsbuilds.valflix.R.drawable.rating_metacritic
+    "letterboxd" -> com.adamsbuilds.valflix.R.drawable.rating_letterboxd
+    "trakt" -> com.adamsbuilds.valflix.R.drawable.rating_trakt
+    "tmdb" -> com.adamsbuilds.valflix.R.drawable.rating_tmdb
+    "mdblist" -> com.adamsbuilds.valflix.R.drawable.rating_mdblist
+    "rogerebert" -> com.adamsbuilds.valflix.R.drawable.rating_rogerebert
+    "myanimelist" -> com.adamsbuilds.valflix.R.drawable.rating_myanimelist
+    else -> null
+}
+
+/** One rating: the source's icon, then its score ("7.8", "92%"). Falls back to the name if there's no icon. */
+@Composable
+private fun RatingChip(r: com.adamsbuilds.valflix.accounts.Rating) {
+    val l = LocalLayout.current
+    val h = if (l.isPhone) 18.dp else 22.dp
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        val icon = ratingIcon(r)
+        if (icon != null) {
+            androidx.compose.foundation.Image(
+                painter = androidx.compose.ui.res.painterResource(icon), contentDescription = r.label,
+                contentScale = ContentScale.Fit,
+                // IMDb's badge is wider than tall (104×64); the rest are square.
+                modifier = Modifier.height(h).width(if (ratingSwitch(r.source) == "imdb") h * 1.625f else h),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(r.text, color = VF.Text, fontSize = l.meta, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        } else {
+            Text("${r.label} ${r.text}", color = VF.Text, fontSize = l.meta, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        }
+    }
+}

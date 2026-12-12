@@ -1,0 +1,716 @@
+package com.adamsbuilds.valflix.ui
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+
+import com.adamsbuilds.valflix.AppGraph
+import com.adamsbuilds.valflix.accounts.RowEntry
+import com.adamsbuilds.valflix.accounts.RowKind
+import com.adamsbuilds.valflix.core.Prefs
+import com.adamsbuilds.valflix.tmdb.AnimeRule
+import com.adamsbuilds.valflix.tmdb.MediaItem
+import com.adamsbuilds.valflix.tmdb.MediaType
+import com.adamsbuilds.valflix.tmdb.Shelf
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+
+/** The screens whose rows can be picked and ordered in Settings › Rows. */
+enum class Section(val key: String, val label: String) {
+    HOME("home", "Home"),
+    MOVIES("movies", "Movies"),
+    TV("tv", "TV Shows"),
+    ANIME("anime", "Anime"),
+    LIBRARY("library", "Library");
+
+    companion object {
+        fun of(key: String): Section = entries.firstOrNull { it.key == key } ?: HOME
+    }
+}
+
+/**
+ * A TMDb row: one list, or several mixed together (anime is the anime tag plus Japanese animation;
+ * True Crime is crime documentaries plus titles tagged true crime). Rows that are one plain list
+ * keep the id "tmdb:<path>" they've always had, so saved layouts still find them; the others are
+ * "tx:<name>" (a path with commas can't be an id, as layouts are saved comma-separated).
+ */
+private data class TmdbRow(
+    val id: String,
+    val title: String,
+    val paths: List<String>,
+    val titleMatch: Regex? = null,
+    /** A row of title-search results for this, a year at a time (newest first), instead of [paths]. */
+    val yearSearch: String? = null,
+) {
+    constructor(title: String, path: String) : this("tmdb:$path", title, listOf(path))
+}
+
+private const val POP = "sort_by=popularity.desc"
+private fun genre(kind: String, id: Int) = "discover/$kind?with_genres=$id&$POP"
+
+/** An anime query twice over: by TMDb's anime tag, and as Japanese animation. */
+private fun anime(kind: String, genres: String?, extra: String): List<String> = listOf(
+    "discover/$kind?with_keywords=${AnimeRule.KEYWORD}" + (genres?.let { "&with_genres=$it" } ?: "") + "&$extra",
+    "discover/$kind?with_genres=${AnimeRule.ANIMATION}" + (genres?.let { ",$it" } ?: "") + "&with_original_language=ja&$extra",
+)
+
+// TMDb keyword ids (checked against TMDb in Dec 2026): dark fantasy, sword and sorcery, grimdark;
+// high fantasy, epic fantasy, medieval; fantasy world; true crime.
+private const val DARK = "177895|234213|280188"
+private const val EPIC = "211227|375250|161257|234213"
+private const val TV_EPIC = "$EPIC|170362"
+private const val TRUE_CRIME = 33722
+
+// UFC cards are movies on TMDb, but many recent ones aren't tagged "ufc", so these rows search TMDb by
+// title instead, a year at a time from this year back, newest event first (nothing not yet held).
+private const val UFC_FIRST_YEAR = 1993
+
+/** Home's extra TMDb rows (beside [Tmdb.homeShelves]). */
+private val HOME_EXTRA = listOf(
+    // The numbered events (the old pay-per-views): "UFC 310: Pantoja vs. Asakura".
+    TmdbRow("tx:home_ufc_events", "UFC Events", emptyList(), Regex("^UFC\\s*\\d+", RegexOption.IGNORE_CASE), yearSearch = "UFC"),
+    // Fight Nights, plus the cards named for their network (UFC on ESPN / ABC / FOX…), which are fight nights too.
+    TmdbRow("tx:home_ufc_fight_night", "UFC Fight Night", emptyList(), Regex("^UFC (Fight Night|on )", RegexOption.IGNORE_CASE), yearSearch = "UFC"),
+)
+
+private val MOVIE_ROWS = listOf(
+    TmdbRow("Trending Movies", "trending/movie/week"),
+    TmdbRow("Popular", "movie/popular"),
+    TmdbRow("In Theaters", "movie/now_playing"),
+    TmdbRow("Coming Soon", "movie/upcoming"),
+    TmdbRow("Top Rated", "movie/top_rated"),
+    TmdbRow("Action", genre("movie", 28)),
+    TmdbRow("Adventure", genre("movie", 12)),
+    TmdbRow("Animation", genre("movie", 16)),
+    TmdbRow("Comedy", genre("movie", 35)),
+    TmdbRow("Crime", genre("movie", 80)),
+    TmdbRow("tx:movie_dark_fantasy", "Dark Fantasy", listOf("discover/movie?with_genres=14&with_keywords=$DARK&without_genres=10751,35,16&$POP")),
+    TmdbRow("Documentary", genre("movie", 99)),
+    TmdbRow("Drama", genre("movie", 18)),
+    TmdbRow("tx:movie_epic_fantasy", "Epic Fantasy", listOf("discover/movie?with_genres=14&with_keywords=$EPIC&without_genres=10751,35,16&$POP")),
+    TmdbRow("Family", genre("movie", 10751)),
+    TmdbRow("Fantasy", genre("movie", 14)),
+    TmdbRow("History", genre("movie", 36)),
+    TmdbRow("Horror", genre("movie", 27)),
+    TmdbRow("Music", genre("movie", 10402)),
+    TmdbRow("Mystery", genre("movie", 9648)),
+    TmdbRow("Romance", genre("movie", 10749)),
+    TmdbRow("Science Fiction", genre("movie", 878)),
+    TmdbRow("Thriller", genre("movie", 53)),
+    TmdbRow("tx:movie_true_crime", "True Crime", listOf("discover/movie?with_keywords=$TRUE_CRIME&$POP", "discover/movie?with_genres=99,80&$POP")),
+    TmdbRow("War", genre("movie", 10752)),
+    TmdbRow("Western", genre("movie", 37)),
+)
+
+private val TV_ROWS = listOf(
+    TmdbRow("Trending Shows", "trending/tv/week"),
+    TmdbRow("Popular", "tv/popular"),
+    TmdbRow("Airing Today", "tv/airing_today"),
+    TmdbRow("On The Air", "tv/on_the_air"),
+    TmdbRow("Top Rated", "tv/top_rated"),
+    TmdbRow("Action & Adventure", genre("tv", 10759)),
+    TmdbRow("Animation", genre("tv", 16)),
+    TmdbRow("Comedy", genre("tv", 35)),
+    TmdbRow("Crime", genre("tv", 80)),
+    TmdbRow("tx:tv_dark_fantasy", "Dark Fantasy", listOf("discover/tv?with_genres=10765&with_keywords=$DARK&without_genres=10751,35,16,10762&$POP")),
+    TmdbRow("Documentary", genre("tv", 99)),
+    TmdbRow("Drama", genre("tv", 18)),
+    TmdbRow("tx:tv_epic_fantasy", "Epic Fantasy", listOf("discover/tv?with_genres=10765&with_keywords=$TV_EPIC&without_genres=10751,35,16,10762&$POP")),
+    TmdbRow("Family", genre("tv", 10751)),
+    TmdbRow("Kids", genre("tv", 10762)),
+    TmdbRow("Mystery", genre("tv", 9648)),
+    TmdbRow("News", genre("tv", 10763)),
+    TmdbRow("Reality", genre("tv", 10764)),
+    TmdbRow("Sci-Fi & Fantasy", genre("tv", 10765)),
+    TmdbRow("Soap", genre("tv", 10766)),
+    TmdbRow("Talk", genre("tv", 10767)),
+    TmdbRow("tx:tv_true_crime", "True Crime", listOf("discover/tv?with_keywords=$TRUE_CRIME&$POP", "discover/tv?with_genres=99,80&$POP")),
+    TmdbRow("War & Politics", genre("tv", 10768)),
+    TmdbRow("Western", genre("tv", 37)),
+)
+
+private const val ANIME_TRENDING = "tx:anime_trending"
+
+private val ANIME_ROWS = listOf(
+    // TMDb's trending can't be narrowed to anime: the anime is picked out of it, a few pages at a time.
+    TmdbRow(ANIME_TRENDING, "Trending Anime", listOf("trending/tv/week", "trending/movie/week")),
+    TmdbRow("tx:anime_popular", "Popular Anime", anime("tv", null, POP)),
+    TmdbRow("tx:anime_today", "New Episodes Today", anime("tv", null, "air_date.gte={today}&air_date.lte={today}&timezone={tz}&$POP")),
+    TmdbRow("tx:anime_season", "Airing This Season", anime("tv", null, "air_date.gte={seasonStart}&air_date.lte={seasonEnd}&timezone={tz}&$POP")),
+    TmdbRow("tx:anime_top", "Top Rated", anime("tv", null, "sort_by=vote_average.desc&vote_count.gte=200")),
+    TmdbRow("tx:anime_movies_popular", "Popular Anime Movies", anime("movie", null, POP)),
+    TmdbRow("tx:anime_movies_top", "Top Rated Anime Movies", anime("movie", null, "sort_by=vote_average.desc&vote_count.gte=200")),
+    TmdbRow("tx:anime_action", "Action & Adventure", anime("tv", "10759", POP) + anime("movie", "28", POP)),
+    TmdbRow("tx:anime_comedy", "Comedy", anime("tv", "35", POP) + anime("movie", "35", POP)),
+    TmdbRow("tx:anime_crime", "Crime", anime("tv", "80", POP) + anime("movie", "80", POP)),
+    // The fantasy keywords on their own, as Japanese animation (the anime tag plus other keywords can't be asked for in one go).
+    TmdbRow("tx:anime_dark_fantasy", "Dark Fantasy", listOf(
+        "discover/tv?with_genres=16&with_original_language=ja&with_keywords=$DARK&$POP",
+        "discover/movie?with_genres=16&with_original_language=ja&with_keywords=$DARK&$POP",
+    )),
+    TmdbRow("tx:anime_drama", "Drama", anime("tv", "18", POP) + anime("movie", "18", POP)),
+    TmdbRow("tx:anime_epic_fantasy", "Epic Fantasy", listOf(
+        "discover/tv?with_genres=16&with_original_language=ja&with_keywords=$EPIC&$POP",
+        "discover/movie?with_genres=16&with_original_language=ja&with_keywords=$EPIC&$POP",
+    )),
+    TmdbRow("tx:anime_family", "Family", anime("tv", "10751", POP) + anime("movie", "10751", POP)),
+    TmdbRow("tx:anime_fantasy_movies", "Fantasy Movies", anime("movie", "14", POP)),
+    TmdbRow("tx:anime_horror_movies", "Horror Movies", anime("movie", "27", POP)),
+    TmdbRow("tx:anime_kids", "Kids", anime("tv", "10762", POP)),
+    TmdbRow("tx:anime_mystery", "Mystery", anime("tv", "9648", POP) + anime("movie", "9648", POP)),
+    TmdbRow("tx:anime_romance_movies", "Romance Movies", anime("movie", "10749", POP)),
+    TmdbRow("tx:anime_scifi", "Sci-Fi & Fantasy", anime("tv", "10765", POP) + anime("movie", "878", POP)),
+)
+
+/**
+ * Every row ValFlix can show, by id: personal rows (from the watch provider and ValFlix's own resume
+ * points), "svc:<service>:<row>" (one linked service's own version of a personal row), "lists:<service>"
+ * (a service's lists as tiles), "mdblist" (your MDBList lists), "fav_*" (your favorites), and TMDb rows
+ * ("tmdb:<path>" or "tx:<name>").
+ */
+object Rows {
+    private val personal = linkedMapOf(
+        "continue" to RowKind.CONTINUE,
+        "shows_next" to RowKind.SHOWS_NEXT,
+        "movies_progress" to RowKind.MOVIES_IN_PROGRESS,
+        "movies_recent" to RowKind.MOVIES_RECENT,
+        "shows_recent" to RowKind.SHOWS_RECENT,
+        "watchlist_movies" to RowKind.WATCHLIST_MOVIES,
+        "watchlist_shows" to RowKind.WATCHLIST_SHOWS,
+        "recs_movies" to RowKind.RECOMMENDED_MOVIES,
+        "recs_shows" to RowKind.RECOMMENDED_SHOWS,
+        "collection_movies" to RowKind.COLLECTION_MOVIES,
+        "collection_shows" to RowKind.COLLECTION_SHOWS,
+    )
+
+    /** Anime's personal rows: movies and shows together, anime only. */
+    private val animePersonal = linkedMapOf(
+        "anime_recent" to listOf(RowKind.MOVIES_RECENT, RowKind.SHOWS_RECENT),
+        "anime_watchlist" to listOf(RowKind.WATCHLIST_MOVIES, RowKind.WATCHLIST_SHOWS),
+        "anime_recs" to listOf(RowKind.RECOMMENDED_MOVIES, RowKind.RECOMMENDED_SHOWS),
+        "anime_collection" to listOf(RowKind.COLLECTION_MOVIES, RowKind.COLLECTION_SHOWS),
+    )
+
+    /** Your favorites (Library only). */
+    private val favoriteRows = listOf("fav_movies", "fav_shows", "fav_anime")
+
+    private fun kindsOf(id: String): List<RowKind>? = personal[id]?.let { listOf(it) } ?: animePersonal[id]
+
+    /** Rows only Trakt has: offered (switched off) once Trakt is linked. */
+    private val traktOnly = setOf("collection_movies", "collection_shows", "anime_collection", "trakt_lists", "trakt_liked")
+
+    /** Which sections a row belongs in. */
+    private fun fits(id: String, section: Section) = when (id) {
+        "movies_progress", "movies_recent", "watchlist_movies", "recs_movies", "collection_movies" ->
+            section == Section.HOME || section == Section.MOVIES || section == Section.LIBRARY
+        "shows_recent", "watchlist_shows", "recs_shows", "collection_shows" ->
+            section == Section.HOME || section == Section.TV || section == Section.LIBRARY
+        "shows_next" -> section != Section.MOVIES
+        "continue" -> section == Section.HOME || section == Section.LIBRARY || section == Section.ANIME
+        "anime_recent", "anime_watchlist", "anime_recs", "anime_collection" -> section == Section.ANIME
+        "fav_movies", "fav_shows", "fav_anime" -> section == Section.LIBRARY
+        "trakt_lists", "trakt_liked" -> section == Section.HOME || section == Section.LIBRARY
+        else -> true
+    }
+
+    /** Anime has its own tab (unless it's hidden), so Movies and TV Shows leave it out. */
+    private fun animeApart(graph: AppGraph) = graph.prefs.animeTab
+
+    /** Cards kept in a section: anime only in Anime, none in Movies/TV Shows; null keeps everything. */
+    private fun animeKeep(graph: AppGraph, section: Section): Boolean? = when (section) {
+        Section.ANIME -> true
+        Section.MOVIES, Section.TV -> if (animeApart(graph)) false else null
+        else -> null
+    }
+
+    /** One of your own Trakt lists as its own row: "tl:<owner>/<list id>" (Home and Library). */
+    private fun ownListIds(graph: AppGraph, section: Section): List<String> =
+        if ((section != Section.HOME && section != Section.LIBRARY) || !graph.trakt.linked) emptyList()
+        else graph.trakt.cachedMyLists().map { "tl:${it.user}/${it.id}" }
+
+    /**
+     * Each linked service's own rows ("svc:simkl:watchlist_movies"), offered switched off at the end,
+     * so you can show another service's watchlist or history beside the watch provider's.
+     */
+    private fun serviceRowIds(graph: AppGraph, section: Section): List<String> =
+        graph.providers.linkedServices().flatMap { t ->
+            (personal.keys + animePersonal.keys)
+                .filter { id -> fits(id, section) && kindsOf(id).orEmpty().any { it in t.rowKinds } }
+                .map { "svc:${t.id}:$it" }
+        }
+
+    /** MDBList and PunchPlay lists as a row of tiles ("lists:mdblist"), Home and Library. */
+    private fun listRowIds(graph: AppGraph, section: Section): List<String> =
+        if (section != Section.HOME && section != Section.LIBRARY) emptyList()
+        else graph.listServices().filter { it.id != "trakt" }.map { "lists:${it.id}" }
+
+    /** "svc:<service>:<row>" -> the service and the personal row. */
+    private fun serviceRow(graph: AppGraph, id: String): Pair<com.adamsbuilds.valflix.accounts.WatchTracker, String>? {
+        val parts = id.split(":")
+        if (parts.size != 3 || parts[0] != "svc") return null
+        val t = graph.providers.services.firstOrNull { it.id == parts[1] } ?: return null
+        return t to parts[2]
+    }
+
+    /** Rows that are about one particular episode or a resume point: landscape cards with a label/progress bar. */
+    private val episodeRows = setOf("continue", "shows_next", "movies_progress")
+
+    /** Rows whose cards go straight to sources instead of the details page. */
+    private val directRows = setOf("continue", "shows_next", "movies_progress")
+
+    /** Rows whose shows are cards about the show, not an episode. */
+    private val showLevelRows = setOf("shows_recent", "anime_recent")
+
+    /** Rows that can go on past what they first load (the service has more of them). */
+    private val growingKinds = setOf(
+        RowKind.MOVIES_RECENT, RowKind.SHOWS_RECENT, RowKind.WATCHLIST_MOVIES, RowKind.WATCHLIST_SHOWS,
+        RowKind.RECOMMENDED_MOVIES, RowKind.RECOMMENDED_SHOWS,
+    )
+
+    private fun tmdbRows(graph: AppGraph, section: Section): List<TmdbRow> = when (section) {
+        Section.HOME -> graph.tmdb.homeShelves.map { (title, path) -> TmdbRow(title, path) } + HOME_EXTRA
+        Section.MOVIES -> MOVIE_ROWS
+        Section.TV -> TV_ROWS
+        Section.ANIME -> ANIME_ROWS
+        Section.LIBRARY -> emptyList()
+    }
+
+    fun title(graph: AppGraph, id: String, section: Section): String {
+        serviceRow(graph, id)?.let { (t, row) -> return "${t.name} · ${title(graph, row, if (row.startsWith("anime_")) Section.ANIME else Section.HOME)}" }
+        if (id.startsWith("lists:")) return "My ${graph.listService(id.removePrefix("lists:"))?.name ?: ""} lists".replace("  ", " ")
+        if (id.startsWith("cloud:")) return "${graph.sources.cloud.service(id.removePrefix("cloud:"))?.name ?: "Debrid"} Cloud"
+        return baseTitle(graph, id, section)
+    }
+
+    private fun baseTitle(graph: AppGraph, id: String, section: Section): String = when (id) {
+        "continue" -> "Continue Watching"
+        "shows_next" -> "Next Episode"
+        "movies_progress" -> if (section == Section.MOVIES) "In Progress" else "Movies in Progress"
+        "movies_recent" -> if (section == Section.MOVIES) "Recently Watched" else "Recently Watched Movies"
+        "shows_recent" -> if (section == Section.TV) "Recently Watched" else "Recently Watched Shows"
+        "watchlist_movies" -> if (section == Section.MOVIES) "Watchlist" else "Watchlist · Movies"
+        "watchlist_shows" -> if (section == Section.TV) "Watchlist" else "Watchlist · Shows"
+        "recs_movies" -> if (section == Section.MOVIES) "Recommended for You" else "Recommended Movies"
+        "recs_shows" -> if (section == Section.TV) "Recommended for You" else "Recommended Shows"
+        "anime_recent" -> "Recently Watched"
+        "anime_watchlist" -> "Watchlist"
+        "anime_recs" -> "Recommended for You"
+        "anime_collection" -> "Collection"
+        "fav_movies" -> "Favorite Movies"
+        "fav_shows" -> "Favorite Shows"
+        "fav_anime" -> "Favorite Anime"
+        "mdblist" -> "MDBList lists"
+        "collection_movies" -> if (section == Section.MOVIES) "Collection" else "Movie Collection"
+        "collection_shows" -> if (section == Section.TV) "Collection" else "TV Show Collection"
+        "trakt_lists" -> "My Trakt lists"
+        "trakt_liked" -> "Liked Trakt lists"
+        else -> if (id.startsWith("tl:")) graph.trakt.cachedMyLists().firstOrNull { "tl:${it.user}/${it.id}" == id }?.name ?: "Trakt list"
+        else tmdbRows(graph, section).firstOrNull { it.id == id }?.title ?: id
+    }
+
+    /** Short note under a row's name in Settings. */
+    fun note(id: String): String? = when (id) {
+        "continue" -> "Part-watched movies and episodes, plus the next episode of shows you're watching"
+        "shows_next" -> "The episode in progress, or the next one, for each show you're watching"
+        "movies_progress" -> "Movies you stopped part-way through"
+        "movies_recent", "shows_recent", "anime_recent" -> "From your watch history"
+        "watchlist_movies", "watchlist_shows", "anime_watchlist" -> "From your watch provider"
+        "recs_movies", "recs_shows", "anime_recs" -> "From Trakt, when it's your watch provider"
+        "fav_movies", "fav_shows", "fav_anime" -> "Titles you favorited, newest first (kept on this device)"
+        "mdblist" -> "Up to four of your MDBList lists"
+        "collection_movies", "collection_shows", "anime_collection" -> "Your Trakt collection, newest first"
+        "trakt_lists" -> "All your Trakt lists in one row; pick one to open it"
+        "trakt_liked" -> "Lists you liked on Trakt in one row; pick one to open it"
+        "tx:movie_dark_fantasy", "tx:tv_dark_fantasy", "tx:anime_dark_fantasy" -> "Fantasy TMDb tags dark fantasy or sword and sorcery"
+        "tx:movie_epic_fantasy", "tx:tv_epic_fantasy", "tx:anime_epic_fantasy" -> "Fantasy TMDb tags high or epic fantasy, medieval, or sword and sorcery"
+        "tx:movie_true_crime", "tx:tv_true_crime" -> "Crime documentaries and titles TMDb tags true crime"
+        ANIME_TRENDING -> "The anime among TMDb's trending titles this week"
+        "tx:home_ufc_events" -> "Numbered UFC events (the pay-per-views), newest first"
+        "tx:home_ufc_fight_night" -> "UFC Fight Night and UFC on ESPN/ABC cards, newest first"
+        else -> when {
+            id.startsWith("tmdb:") || id.startsWith("tx:") -> "From TMDb"
+            id.startsWith("tl:") -> "Your Trakt list"
+            id.startsWith("svc:") -> "Straight from this service, whichever is your watch provider"
+            id.startsWith("lists:") -> "All your lists from this service in one row; pick one to open it"
+            id.startsWith("cloud:") -> "Videos in this debrid's cloud (Scrape debrid cloud), matched to titles where they can be"
+            else -> null
+        }
+    }
+
+    /** Every row a section can show right now (some only once a service is linked). */
+    private fun offered(graph: AppGraph, section: Section): List<String> {
+        val ids = ArrayList<String>()
+        ids += (personal.keys + animePersonal.keys + favoriteRows)
+            .filter { fits(it, section) && (it !in traktOnly || graph.trakt.linked) }
+        if (graph.trakt.linked) ids += listOf("trakt_lists", "trakt_liked").filter { fits(it, section) }
+        ids += "mdblist"
+        ids += tmdbRows(graph, section).map { it.id }
+        ids += ownListIds(graph, section)
+        ids += serviceRowIds(graph, section)
+        ids += listRowIds(graph, section)
+        // Your debrid clouds (Library only), while Scrape debrid cloud is on.
+        if (section == Section.LIBRARY) ids += graph.sources.cloud.active().map { "cloud:${it.id}" }
+        return ids.distinct()
+    }
+
+    /**
+     * Each section's rows for a new install, in order, with whether each starts shown (settled in the
+     * Dec 2026 rows sheet). "tl:*", "svc:*" and "lists:*" stand for every row of that kind.
+     */
+    private fun defaultOrder(section: Section): List<Pair<String, Boolean>> {
+        fun on(vararg ids: String) = ids.map { it to true }
+        fun off(vararg ids: String) = ids.map { it to false }
+        fun t(path: String) = "tmdb:$path"
+        return when (section) {
+            Section.HOME -> on("continue", t("trending/all/week"), "shows_next", "watchlist_movies", "watchlist_shows", "recs_movies", "recs_shows",
+                t("movie/popular"), t("tv/popular")) +
+                off(t("movie/now_playing"), t("tv/on_the_air")) +
+                on(t("movie/top_rated"), t("tv/top_rated")) +
+                off("movies_progress", "movies_recent", "shows_recent", "collection_movies", "collection_shows", "trakt_lists", "trakt_liked",
+                    "tl:*", "mdblist", "lists:mdblist", "lists:punchplay", "svc:*", "tx:home_ufc_events", "tx:home_ufc_fight_night")
+            Section.MOVIES -> on("movies_progress", "movies_recent", "watchlist_movies", t("trending/movie/week"), t("movie/popular")) +
+                off(t("movie/now_playing"), t("movie/upcoming")) +
+                on(t("movie/top_rated"), t(genre("movie", 28))) +
+                off(t(genre("movie", 12))) + on(t(genre("movie", 16)), t(genre("movie", 35))) +
+                off(t(genre("movie", 80)), "tx:movie_dark_fantasy") + on(t(genre("movie", 99))) +
+                off(t(genre("movie", 18)), "tx:movie_epic_fantasy") + on(t(genre("movie", 10751))) +
+                off(t(genre("movie", 14)), t(genre("movie", 36))) + on(t(genre("movie", 27))) +
+                off(t(genre("movie", 10402)), t(genre("movie", 9648))) +
+                on(t(genre("movie", 10749)), t(genre("movie", 878)), t(genre("movie", 53))) +
+                off("tx:movie_true_crime", t(genre("movie", 10752)), t(genre("movie", 37))) +
+                on("recs_movies") + off("mdblist", "collection_movies", "svc:*")
+            Section.TV -> on("shows_next", "shows_recent", "watchlist_shows", t("trending/tv/week"), t("tv/popular"), t("tv/airing_today"),
+                t("tv/on_the_air"), t("tv/top_rated")) +
+                off(t(genre("tv", 10759))) + on(t(genre("tv", 16)), t(genre("tv", 35)), t(genre("tv", 80))) +
+                off("tx:tv_dark_fantasy", t(genre("tv", 99))) + on(t(genre("tv", 18))) +
+                off("tx:tv_epic_fantasy", t(genre("tv", 10751)), t(genre("tv", 10762)), t(genre("tv", 9648)), t(genre("tv", 10763))) +
+                on(t(genre("tv", 10764)), t(genre("tv", 10765))) +
+                off(t(genre("tv", 10766)), t(genre("tv", 10767)), "tx:tv_true_crime", t(genre("tv", 10768)), t(genre("tv", 37))) +
+                on("recs_shows") + off("mdblist", "collection_shows", "svc:*")
+            Section.ANIME -> off("continue") + on("shows_next", "anime_recent", "anime_watchlist", ANIME_TRENDING, "tx:anime_popular") +
+                off("tx:anime_today", "tx:anime_season") +
+                on("tx:anime_top", "tx:anime_movies_popular", "tx:anime_movies_top", "anime_recs") +
+                off("tx:anime_action", "tx:anime_comedy", "tx:anime_crime", "tx:anime_dark_fantasy", "tx:anime_drama", "tx:anime_epic_fantasy",
+                    "tx:anime_family", "tx:anime_fantasy_movies", "tx:anime_horror_movies", "tx:anime_kids", "tx:anime_mystery",
+                    "tx:anime_romance_movies", "tx:anime_scifi", "anime_collection", "mdblist", "svc:*")
+            Section.LIBRARY -> on("fav_movies", "fav_shows", "fav_anime", "cloud:*", "continue", "watchlist_movies", "watchlist_shows") +
+                off("shows_next", "shows_recent", "movies_progress", "movies_recent", "recs_movies", "recs_shows", "collection_movies",
+                    "collection_shows", "svc:*", "trakt_lists", "trakt_liked", "tl:*", "mdblist", "lists:mdblist", "lists:punchplay")
+        }
+    }
+
+    /** Default rows for each section, in order, with whether each starts shown. */
+    private fun defaults(graph: AppGraph, section: Section): List<Pair<String, Boolean>> {
+        val offered = offered(graph, section)
+        val out = LinkedHashMap<String, Boolean>()
+        for ((id, on) in defaultOrder(section)) {
+            if (id.endsWith(":*")) offered.filter { it.startsWith(id.dropLast(1)) }.forEach { out.putIfAbsent(it, on) }
+            else if (id in offered) out.putIfAbsent(id, on)
+        }
+        offered.forEach { out.putIfAbsent(it, false) }
+        return out.toList()
+    }
+
+    /**
+     * This section's rows in the user's order, with shown/hidden. Rows ValFlix adds later appear at the
+     * end, switched off, so a layout someone set up never changes on its own (favorites, which stay
+     * empty until you favorite something, keep their default).
+     */
+    fun layout(graph: AppGraph, section: Section): List<Pair<String, Boolean>> {
+        val defaults = defaults(graph, section)
+        val known = defaults.map { it.first }.toSet()
+        val saved = graph.prefs.str("rows.${section.key}").split(",").filter { it.isNotBlank() }
+            .map { if (it.startsWith("-")) it.drop(1) to false else it to true }
+            .filter { it.first in known }
+            .distinctBy { it.first }
+        if (saved.isEmpty()) return defaults
+        // Favorites and your debrid clouds keep their default (shown), since they only appear once there's something to show.
+        return saved + defaults.filter { d -> saved.none { it.first == d.first } }.map { (id, on) -> id to (on && (id in favoriteRows || id.startsWith("cloud:"))) }
+    }
+
+    fun save(prefs: Prefs, section: Section, rows: List<Pair<String, Boolean>>) {
+        prefs.set("rows.${section.key}", rows.joinToString(",") { (id, on) -> if (on) id else "-$id" })
+    }
+
+    fun reset(prefs: Prefs, section: Section) = prefs.remove("rows.${section.key}")
+
+    /** Every section back to ValFlix's default rows. */
+    fun resetAll(prefs: Prefs) {
+        val had = Section.entries.filter { prefs.str("rows.${it.key}").isNotBlank() }.map { it.label }
+        Section.entries.forEach { reset(prefs, it) }
+        com.adamsbuilds.valflix.core.AppLog.i("rows", "all rows restored to ValFlix's defaults (" +
+            (if (had.isEmpty()) "every section was already on its defaults" else "custom layouts dropped: ${had.joinToString()}") + ")")
+        UiCache.clear()
+        invalidatePersonal()
+    }
+
+    /** Loads a section's shown rows in order (empty rows are left out). */
+    suspend fun load(graph: AppGraph, section: Section): List<Shelf> = loadEach(graph, section) {}
+
+    /**
+     * Loads a section's shown rows all at once, handing over the rows that are in so far (in their
+     * order) as each one finishes, once the first row is in, so a slow row doesn't hold up the page.
+     * Returns the full set at the end, and logs how long the slowest rows took.
+     */
+    suspend fun loadEach(graph: AppGraph, section: Section, onUpdate: (List<Shelf>) -> Unit): List<Shelf> = coroutineScope {
+        val ids = layout(graph, section).filter { it.second }.map { it.first }
+        val started = System.currentTimeMillis()
+        val done = arrayOfNulls<List<Shelf>>(ids.size)
+        val took = LongArray(ids.size)
+        val lock = Any()
+        fun shown(): List<Shelf> = done.filterNotNull().flatten()
+            .filter { it.items.isNotEmpty() || !it.lists.isNullOrEmpty() }
+            .distinctBy { it.title }
+        ids.mapIndexed { i, id ->
+            async {
+                val t0 = System.currentTimeMillis()
+                val rows = runCatching { loadRow(graph, id, section) }.getOrDefault(emptyList())
+                val update = synchronized(lock) {
+                    done[i] = rows
+                    took[i] = System.currentTimeMillis() - t0
+                    // Wait for the first row (the one focus lands on), then show what's in as it comes.
+                    if (done[0] != null) shown() else null
+                }
+                if (update != null) onUpdate(update)
+            }
+        }.forEach { it.await() }
+        val total = System.currentTimeMillis() - started
+        if (total >= 400) {
+            val slowest = ids.indices.sortedByDescending { took[it] }.take(3)
+                .joinToString { i -> "${rowTitle(graph, ids[i], section)} %.1f s".format(java.util.Locale.US, took[i] / 1000.0) }
+            com.adamsbuilds.valflix.core.AppLog.i("rows", "${section.label}: ${ids.size} rows in %.1f s · slowest: %s".format(java.util.Locale.US, total / 1000.0, slowest))
+        }
+        shown()
+    }
+
+    /** A row's name for the log. */
+    private fun rowTitle(graph: AppGraph, id: String, section: Section): String =
+        runCatching { title(graph, id, section) }.getOrNull() ?: id
+
+    /** Keeps the anime (or leaves it out) as [keep] says; null keeps everything. */
+    private fun filterFor(graph: AppGraph, keep: Boolean?): (suspend (List<MediaItem>) -> List<MediaItem>)? {
+        if (keep == null) return null
+        return { items -> AnimeRule.filter(graph.tmdb, items, keep) }
+    }
+
+    /** [keep], without the titles you hid with Hide from Home (browse and recommendation rows). */
+    private fun withoutHidden(graph: AppGraph, keep: (suspend (List<MediaItem>) -> List<MediaItem>)?): (suspend (List<MediaItem>) -> List<MediaItem>)? {
+        val hidden = graph.prefs.hiddenTitles.toSet()
+        if (hidden.isEmpty()) return keep
+        return { items ->
+            val shown = items.filter { "${it.type.path}:${it.id}" !in hidden }
+            if (keep == null) shown else keep(shown)
+        }
+    }
+
+    /** [keep], narrowed further to the cards whose title fits [match] (when there is one). */
+    private fun withTitleMatch(
+        keep: (suspend (List<MediaItem>) -> List<MediaItem>)?,
+        match: Regex?,
+    ): (suspend (List<MediaItem>) -> List<MediaItem>)? {
+        if (match == null) return keep
+        return { items ->
+            val fits = items.filter { match.containsMatchIn(it.title) }
+            if (keep == null) fits else keep(fits)
+        }
+    }
+
+    /** A row of cards from entries, which keeps loading as it's scrolled. */
+    private suspend fun entryShelf(
+        title: String,
+        entries: List<RowEntry>,
+        loadAll: (suspend () -> List<RowEntry>)?,
+        toCards: suspend (List<RowEntry>) -> List<MediaItem>,
+        keep: (suspend (List<MediaItem>) -> List<MediaItem>)?,
+        landscape: Boolean = false,
+        direct: Boolean = false,
+        /** How long fetching the row's list took (for the log). */
+        listMs: Long = 0L,
+    ): Shelf {
+        val pager = EntryPager(entries, loadAll, toCards, keep)
+        // A filtered row (anime only, or no anime) looks a little further for its first cards, then fills in as you scroll.
+        val t0 = System.currentTimeMillis()
+        val first = pager.next(want = if (keep == null) 40 else 24, scanLimit = if (keep == null) 40 else 80, firstBatch = true)
+        // Where a slow row's time went (fetching its list, looking up titles, sorting out anime).
+        if (listMs + System.currentTimeMillis() - t0 >= 500) {
+            com.adamsbuilds.valflix.core.AppLog.i("rows", "$title: list ${"%.1f".format(java.util.Locale.US, listMs / 1000.0)} s · ${pager.stats}")
+        }
+        return Shelf(title, first, landscape = landscape, direct = direct, feed = RowFeed(first) { pager.next() })
+    }
+
+    /** Several personal rows as one (movies and shows together), newest first. */
+    private fun merged(lists: List<List<RowEntry>>): List<RowEntry> =
+        if (lists.size == 1) lists[0] else lists.flatten().sortedByDescending { it.at }
+
+    private fun cardsFor(graph: AppGraph, id: String): suspend (List<RowEntry>) -> List<MediaItem> =
+        if (id in showLevelRows) { es -> toItems(graph, es, stills = false).map { if (it.type == MediaType.TV) it.copy(subtitle = "", progress = null) else it } }
+        else { es -> toItems(graph, es) }
+
+    private suspend fun loadRow(graph: AppGraph, id: String, section: Section): List<Shelf> {
+        val title = title(graph, id, section)
+        val keep = filterFor(graph, animeKeep(graph, section))
+        kindsOf(id)?.let { kinds ->
+            // Personal rows go stale quickly (you just watched something), so they're cached briefly.
+            val key = "p:$id@${section.key}"
+            UiCache.get(key, maxAgeMs = 2 * 60_000L)?.let { return it }
+            val t0 = System.currentTimeMillis()
+            val entries = merged(kinds.map { graph.personal.load(it) })
+            val listMs = System.currentTimeMillis() - t0
+            val loadAll = if (kinds.any { it in growingKinds }) suspend { merged(kinds.map { graph.personal.loadAll(it) }) } else null
+            val rowKeep = if (id in setOf("recs_movies", "recs_shows", "anime_recs")) withoutHidden(graph, keep) else keep
+            val shelf = entryShelf(title, entries, loadAll, cardsFor(graph, id), rowKeep, landscape = id in episodeRows, direct = id in directRows, listMs = listMs)
+            return listOf(shelf).also { UiCache.put(key, it) }
+        }
+        serviceRow(graph, id)?.let { (tracker, row) ->
+            val kinds = kindsOf(row) ?: return emptyList()
+            if (!tracker.linked) return emptyList()
+            val key = "p:$id@${section.key}"
+            UiCache.get(key, maxAgeMs = 2 * 60_000L)?.let { return it }
+            val entries = merged(kinds.map { graph.personal.loadFrom(tracker, it) })
+            val loadAll = if (kinds.any { it in growingKinds }) suspend { merged(kinds.map { graph.personal.loadAllFrom(tracker, it) }) } else null
+            val shelf = entryShelf(title, entries, loadAll, cardsFor(graph, row), keep, landscape = row in episodeRows, direct = row in directRows)
+            return listOf(shelf).also { UiCache.put(key, it) }
+        }
+        if (id.startsWith("cloud:")) {
+            val d = graph.sources.cloud.active().firstOrNull { it.id == id.removePrefix("cloud:") } ?: return emptyList()
+            val cards = graph.sources.cloud.catalog(graph.tmdb, d)
+            return if (cards.isEmpty()) emptyList() else listOf(Shelf(title, cards, cloud = d.id))
+        }
+        if (id in favoriteRows) {
+            val favs = graph.favorites.all().filter {
+                when (id) {
+                    "fav_movies" -> it.type == MediaType.MOVIE && !it.anime
+                    "fav_shows" -> it.type == MediaType.TV && !it.anime
+                    else -> it.anime
+                }
+            }
+            if (favs.isEmpty()) return emptyList()
+            val entries = favs.map { RowEntry(it.type, it.id, at = it.at) }
+            return listOf(entryShelf(title, entries, null, { es -> toItems(graph, es, stills = false) }, null))
+        }
+        if (id.startsWith("lists:")) {
+            val service = graph.listService(id.removePrefix("lists:"))?.takeIf { it.linked } ?: return emptyList()
+            val key = "p:$id"
+            UiCache.get(key, maxAgeMs = 10 * 60_000L)?.let { return it }
+            val shelves = listOf(Shelf(title, emptyList(), lists = service.myLists()))
+            UiCache.put(key, shelves)
+            return shelves
+        }
+        if (id == "trakt_lists" || id == "trakt_liked") {
+            if (!graph.trakt.linked) return emptyList()
+            val key = "p:$id"
+            UiCache.get(key, maxAgeMs = 10 * 60_000L)?.let { return it }
+            val lists = if (id == "trakt_lists") graph.trakt.myLists() else graph.trakt.likedLists()
+            val shelves = listOf(Shelf(title, emptyList(), lists = lists))
+            UiCache.put(key, shelves)
+            return shelves
+        }
+        if (id.startsWith("tl:")) {
+            if (!graph.trakt.linked) return emptyList()
+            val key = "p:$id@${section.key}"
+            UiCache.get(key, maxAgeMs = 10 * 60_000L)?.let { return it }
+            val (user, listId) = id.removePrefix("tl:").split("/", limit = 2).let { it[0] to it.getOrElse(1) { "" } }
+            val refs = runCatching { graph.trakt.listItems(user, listId) }.getOrDefault(emptyList())
+            val shelf = entryShelf(title, refs.map { RowEntry(it.first, it.second) }, null, { es -> toItems(graph, es, stills = false) }, keep)
+            return listOf(shelf).also { UiCache.put(key, it) }
+        }
+        if (id == "mdblist") {
+            if (!graph.mdblist.linked) return emptyList()
+            val key = "mdblist@${section.key}"
+            UiCache.get(key)?.let { return it }
+            val shelves = graph.mdblist.shelves().map { (name, refs) ->
+                entryShelf(name, refs.map { RowEntry(it.first, it.second) }, null, { es -> toItems(graph, es, stills = false) }, keep)
+            }.filter { it.items.isNotEmpty() }
+            return shelves.also { UiCache.put(key, it) }
+        }
+        tmdbRows(graph, section).firstOrNull { it.id == id }?.let { def ->
+            val key = "$id@${section.key}"
+            UiCache.get(key)?.let { return it }
+            def.yearSearch?.let { query ->
+                val pager = YearSearchPager(graph.tmdb, query, def.titleMatch, UFC_FIRST_YEAR, title)
+                var first = pager.next()
+                if (first.size in 1..11) first = first + pager.next()
+                val shelf = Shelf(title, first, feed = RowFeed(first) { pager.next() })
+                return listOf(shelf).also { UiCache.put(key, it) }
+            }
+            // Anime's own TMDb rows ask TMDb for anime already; only its trending row needs picking through.
+            val rowKeep = when {
+                id == ANIME_TRENDING -> filterFor(graph, true)
+                section == Section.ANIME -> null
+                else -> keep
+            }
+            // Movies/TV Shows: TMDb leaves out what it tags anime; the Japanese animation is picked out after.
+            val cutTagged = section != Section.ANIME && animeKeep(graph, section) == false
+            val paths = def.paths.map { p -> resolve(p) + if (cutTagged && p.startsWith("discover/")) "&without_keywords=${AnimeRule.KEYWORD}" else "" }
+            // A row picked out by title (UFC Events, UFC Fight Night) keeps only the cards whose title fits.
+            val pageKeep = withoutHidden(graph, withTitleMatch(rowKeep, def.titleMatch))
+            // Trending Anime keeps only a few cards a page, so it asks for 4 pages of each list at a time.
+            val pager = if (id == ANIME_TRENDING) TmdbPager(graph.tmdb, paths, pageKeep, maxPagesPerStep = 2, pagesAtOnce = 4)
+            else TmdbPager(graph.tmdb, paths, pageKeep, maxPagesPerStep = if (def.titleMatch != null) 8 else 4)
+            var first = pager.next()
+            // A row that came up short after filtering gets a second batch straight away.
+            if (first.size in 1..11) first = first + pager.next()
+            val shelf = Shelf(title, first, def.paths.first(), feed = RowFeed(first) { pager.next() })
+            return listOf(shelf).also { UiCache.put(key, it) }
+        }
+        return emptyList()
+    }
+
+    /** Dates in a path: {today}, the current anime season ({seasonStart}..{seasonEnd}) and {tz}. */
+    private fun resolve(path: String): String {
+        if ('{' !in path) return path
+        val today = java.time.LocalDate.now()
+        val seasonStart = today.withDayOfMonth(1).withMonth((today.monthValue - 1) / 3 * 3 + 1)
+        val seasonEnd = seasonStart.plusMonths(3).minusDays(1)
+        return path.replace("{today}", today.toString())
+            .replace("{seasonStart}", seasonStart.toString())
+            .replace("{seasonEnd}", seasonEnd.toString())
+            .replace("{tz}", java.util.TimeZone.getDefault().id.urlEncodeTz())
+    }
+
+    private fun String.urlEncodeTz(): String = java.net.URLEncoder.encode(this, "UTF-8")
+
+    /**
+     * Artwork-ready cards, with "S2 E4", a progress bar and that episode's own picture where the row
+     * is about an episode.
+     */
+    private suspend fun toItems(graph: AppGraph, entries: List<RowEntry>, stills: Boolean = true): List<MediaItem> {
+        val byKey = entries.associateBy { it.type to it.tmdbId }
+        val items = graph.tmdb.basics(entries.map { it.type to it.tmdbId })
+        // One season lookup per show and season (cached), all at once.
+        val stillOf: Map<Triple<Int, Int, Int>, String> = if (!stills) emptyMap() else coroutineScope {
+            entries.filter { it.type == MediaType.TV && it.season != null && it.episode != null }
+                .map { it.tmdbId to it.season!! }.distinct()
+                .map { (id, season) ->
+                    async {
+                        runCatching { graph.tmdb.season(id, season) }.getOrDefault(emptyList())
+                            .mapNotNull { ep -> ep.stillPath?.let { Triple(id, ep.season, ep.number) to it } }
+                    }
+                }.flatMap { it.await() }.toMap()
+        }
+        return items.map { item ->
+            val e = byKey[item.type to item.id] ?: return@map item
+            val episode = item.type == MediaType.TV && e.season != null && e.episode != null
+            item.copy(
+                subtitle = if (episode) "S${e.season} E${e.episode}" else "",
+                progress = e.progress?.let { it / 100f },
+                stillPath = if (episode) stillOf[Triple(item.id, e.season!!, e.episode!!)] else null,
+            )
+        }
+    }
+
+    /** Ticks whenever personal rows were dropped, so open pages reload them. */
+    var version by androidx.compose.runtime.mutableIntStateOf(0)
+        private set
+
+    /** Drops cached personal rows (after something was played, or the account changed). */
+    fun invalidatePersonal() {
+        com.adamsbuilds.valflix.accounts.Trakt.dropNextCache()
+        UiCache.clearPrefix("p:")
+        version++
+    }
+
+    /** Favorites changed: Library's favorite rows reload. */
+    fun invalidateFavorites() {
+        version++
+    }
+}

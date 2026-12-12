@@ -1,0 +1,156 @@
+package com.adamsbuilds.valflix.player
+
+import android.content.Context
+import android.os.Handler
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.audio.AudioRendererEventListener
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.ForwardingAudioSink
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Audio sync: the video follows the audio clock, so reporting that clock a little ahead or
+ * behind moves the picture against the sound. Positive = sound later (picture earlier).
+ * Works with passthrough to a receiver too, since it doesn't touch the audio itself.
+ */
+object AudioSync {
+    @Volatile var offsetMs: Int = 0
+}
+
+/**
+ * Which audio decoders play the current video. Settings › Audio decoders picks the start:
+ *  - "device" (default): the TV's own decoders and passthrough to a receiver first, ValFlix's
+ *    FFmpeg decoder for what the TV can't play (DTS, TrueHD, ...). FLAC always goes to FFmpeg:
+ *    some TVs' FLAC decoders choke on large frames and stop playback.
+ *  - "app": FFmpeg first for everything it decodes (no passthrough).
+ *  - "device_only": the TV's decoders only, no FFmpeg.
+ * When audio fails mid-play, the player moves a format to FFmpeg, then turns passthrough off
+ * ([avoidDevice], [pcmOnly]) and carries on from the same point.
+ */
+@UnstableApi
+object AudioDecoders {
+    /** Audio formats the TV's own decoders are skipped for, so FFmpeg takes them. */
+    val avoidDevice: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** Send plain PCM only: no passthrough of Dolby/DTS to a receiver. */
+    @Volatile var pcmOnly = false
+
+    /**
+     * Dolby Atmos in Dolby Digital Plus ("E-AC3 JOC") is passed through as ordinary Dolby Digital Plus.
+     * The Atmos part travels inside the same stream, so a soundbar or receiver still gets Atmos; but some
+     * TVs (Sony's on Android 9) say they take the separate Atmos format and then play silence.
+     * MP4 files are labelled this way; MKVs already came through as plain Dolby Digital Plus.
+     */
+    fun plainEac3(format: Format): Format =
+        if (format.sampleMimeType == MimeTypes.AUDIO_E_AC3_JOC) format.buildUpon().setSampleMimeType(MimeTypes.AUDIO_E_AC3).build() else format
+
+    fun reset(mode: String) {
+        avoidDevice.clear()
+        pcmOnly = false
+        if (mode != "device_only" && ffmpegDecodes(MimeTypes.AUDIO_FLAC)) avoidDevice += MimeTypes.AUDIO_FLAC
+    }
+
+    fun extensionMode(mode: String): Int = when (mode) {
+        "app" -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+        "device_only" -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
+        else -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+    }
+
+    /** True when ValFlix's FFmpeg decoder handles this audio format. */
+    fun ffmpegDecodes(mime: String): Boolean = runCatching {
+        androidx.media3.decoder.ffmpeg.FfmpegLibrary.isAvailable() &&
+            androidx.media3.decoder.ffmpeg.FfmpegLibrary.supportsFormat(mime)
+    }.getOrDefault(false)
+
+    /**
+     * The format of the audio that failed, when [error] came from the audio decoder or output ("" when
+     * it's audio but the format isn't known), else null. [playing] is the audio format playing now.
+     * Errors thrown outside a renderer (a FLAC frame too big for the TV's decoder, say) name no
+     * format, but their stack shows the audio code.
+     */
+    fun failedAudio(error: androidx.media3.common.PlaybackException, playing: String?): String? {
+        if (error.errorCode in 2000..2999) return null // network/file errors are handled elsewhere
+        val ex = error as? androidx.media3.exoplayer.ExoPlaybackException
+        if (ex?.type == androidx.media3.exoplayer.ExoPlaybackException.TYPE_RENDERER) {
+            ex.rendererFormat?.sampleMimeType?.let { return it.takeIf { m -> MimeTypes.isAudio(m) } }
+        }
+        if (error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
+            error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED
+        ) return playing.orEmpty()
+        var t: Throwable? = error.cause
+        var depth = 0
+        while (t != null && depth++ < 8) {
+            if (t.stackTrace.take(12).any { it.className.startsWith("androidx.media3.exoplayer.audio.") }) return playing.orEmpty()
+            t = t.cause
+        }
+        return null
+    }
+
+    val selector = MediaCodecSelector { mime, secure, tunneling ->
+        if (mime in avoidDevice) emptyList() else MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
+    }
+}
+
+/**
+ * The player's renderers: audio sync on the audio clock, [AudioDecoders] for which audio decoders
+ * are used. Video keeps the TV's decoders first, with ValFlix's own (AV1) after them.
+ */
+@UnstableApi
+class SyncedRenderersFactory(context: Context, private val audioMode: String = "device") : DefaultRenderersFactory(context) {
+
+    init {
+        setExtensionRendererMode(EXTENSION_RENDERER_MODE_ON)
+        setEnableDecoderFallback(true)
+        setMediaCodecSelector(AudioDecoders.selector)
+    }
+
+    override fun buildAudioRenderers(
+        context: Context,
+        extensionRendererMode: Int,
+        mediaCodecSelector: MediaCodecSelector,
+        enableDecoderFallback: Boolean,
+        audioSink: AudioSink,
+        eventHandler: Handler,
+        eventListener: AudioRendererEventListener,
+        out: ArrayList<Renderer>,
+    ) = super.buildAudioRenderers(
+        context, AudioDecoders.extensionMode(audioMode), mediaCodecSelector, enableDecoderFallback,
+        audioSink, eventHandler, eventListener, out,
+    )
+
+    override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink? {
+        // Same as the default sink, plus Sound's processor (inactive unless Dialogue boost or Night mode is on).
+        @Suppress("DEPRECATION")
+        val sink = androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+            .setEnableFloatOutput(enableFloatOutput)
+            .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+            .setAudioProcessors(arrayOf(SoundProcessor()))
+            .build()
+        return object : ForwardingAudioSink(sink) {
+            override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
+                val p = super.getCurrentPositionUs(sourceEnded)
+                if (p == AudioSink.CURRENT_POSITION_NOT_SET) return p
+                return (p + AudioSync.offsetMs * 1000L).coerceAtLeast(0L)
+            }
+
+            // With passthrough turned off (or Sound changing the audio), only decoded (PCM) audio is accepted.
+            private fun passthroughBlocked(format: Format) =
+                (AudioDecoders.pcmOnly || Sound.changesSound) && format.sampleMimeType != MimeTypes.AUDIO_RAW
+
+            override fun supportsFormat(format: Format): Boolean =
+                !passthroughBlocked(format) && super.supportsFormat(AudioDecoders.plainEac3(format))
+
+            override fun getFormatSupport(format: Format): Int =
+                if (passthroughBlocked(format)) AudioSink.SINK_FORMAT_UNSUPPORTED else super.getFormatSupport(AudioDecoders.plainEac3(format))
+
+            override fun configure(inputFormat: Format, specifiedBufferSize: Int, outputChannels: IntArray?) {
+                super.configure(AudioDecoders.plainEac3(inputFormat), specifiedBufferSize, outputChannels)
+            }
+        }
+    }
+}

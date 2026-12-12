@@ -1,0 +1,63 @@
+package com.adamsbuilds.valflix.scrape
+
+/**
+ * Sort priorities (Settings › Sources & Playback): within a quality, sources are ordered by your audio
+ * order, then your video codec order, then your HDR order. Each list is off (empty) until you set it.
+ */
+object SortPriority {
+    /** Audio formats, as tagged on sources by [Release.tags], with their names in Settings. */
+    val AUDIO = listOf(
+        "ATMOS" to "Dolby Atmos", "TRUEHD" to "Dolby TrueHD", "DTS-X" to "DTS:X", "DTS-HD MA" to "DTS-HD MA",
+        "DTS-HD" to "DTS-HD", "DTS" to "DTS", "DD+" to "Dolby Digital Plus", "DD" to "Dolby Digital",
+        "AAC" to "AAC", "FLAC" to "FLAC", "OPUS" to "Opus",
+    )
+    val CODEC = listOf("HEVC" to "HEVC (H.265)", "AV1" to "AV1", "AVC" to "H.264 (AVC)")
+    val HDR = listOf("DV" to "Dolby Vision", "HDR10+" to "HDR10+", "HDR" to "HDR10", "SDR" to "SDR")
+
+    fun names(order: List<String>, all: List<Pair<String, String>>): List<String> =
+        order.mapNotNull { id -> all.firstOrNull { it.first == id }?.second }
+
+    /** The best (lowest) place in [order] of any of [tags]; after everything listed when none match. */
+    private fun rank(tags: Collection<String>, order: List<String>): Int =
+        order.indexOfFirst { it in tags }.let { if (it < 0) order.size else it }
+
+    fun audio(s: Source, order: List<String>): Int = if (order.isEmpty()) 0 else rank(s.tags, order)
+    fun codec(s: Source, order: List<String>): Int = if (order.isEmpty()) 0 else rank(s.tags, order)
+
+    /** No HDR tag counts as SDR. */
+    fun hdr(s: Source, order: List<String>): Int {
+        if (order.isEmpty()) return 0
+        val tags = s.tags.toMutableSet()
+        if (tags.none { it == "DV" || it == "HDR" || it == "HDR10+" }) tags += "SDR"
+        return rank(tags, order)
+    }
+
+    /**
+     * The best [n] releases of each quality (counted by torrent, so one shown as a row per debrid
+     * counts once), in list order; the rest are returned second. Cloud files aren't counted or cut.
+     */
+    fun bestPerQuality(sorted: List<Source>, n: Int): Pair<List<Source>, List<Source>> {
+        if (n <= 0) return sorted to emptyList()
+        val seen = HashMap<String, MutableSet<String>>()
+        val keep = ArrayList<Source>()
+        val cut = ArrayList<Source>()
+        for (s in sorted) {
+            if (s.cloud != null) { keep += s; continue }
+            val hashes = seen.getOrPut(s.quality) { LinkedHashSet() }
+            if (s.hash in hashes || hashes.size < n) { hashes += s.hash; keep += s } else cut += s
+        }
+        return keep to cut
+    }
+
+    private val QUALITY = Release.QUALITY_ORDER
+
+    /** Fits Autoplay's own limits: no higher than [maxQuality] ("" = any) and within [maxGb] (0 = any). */
+    fun fitsAutoplay(s: Source, maxQuality: String, maxGb: Double): Boolean {
+        if (maxQuality.isNotBlank()) {
+            val cap = QUALITY.indexOf(maxQuality)
+            val q = QUALITY.indexOf(s.quality)
+            if (cap >= 0 && q in 0 until cap) return false
+        }
+        return maxGb <= 0.0 || s.sizeGb <= 0.0 || s.sizeGb <= maxGb
+    }
+}

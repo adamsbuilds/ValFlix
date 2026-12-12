@@ -1,0 +1,128 @@
+package com.adamsbuilds.valflix.accounts
+
+import com.adamsbuilds.valflix.core.Prefs
+import com.adamsbuilds.valflix.tmdb.MediaType
+import com.adamsbuilds.valflix.tmdb.Tmdb
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+
+/** The personal rows ValFlix knows how to show. Each linked account fills the ones it can. */
+enum class RowKind {
+    CONTINUE,
+    MOVIES_IN_PROGRESS,
+    MOVIES_RECENT,
+    SHOWS_NEXT,
+    SHOWS_RECENT,
+    WATCHLIST_MOVIES,
+    WATCHLIST_SHOWS,
+    RECOMMENDED_MOVIES,
+    RECOMMENDED_SHOWS,
+    COLLECTION_MOVIES,
+    COLLECTION_SHOWS,
+}
+
+/**
+ * One title in a personal row. For shows, [season]/[episode] is the episode the card is about
+ * (the next one to watch, or the last one watched); [progress] is 0..100 when part-watched.
+ */
+data class RowEntry(
+    val type: MediaType,
+    val tmdbId: Int,
+    val season: Int? = null,
+    val episode: Int? = null,
+    val progress: Float? = null,
+    /** When it was last touched (ms), for sorting rows by most recent. */
+    val at: Long = 0L,
+)
+
+/**
+ * Builds personal rows from the watch provider (ValFlix's own resume points when that's ValFlix itself),
+ * so they work with any provider, or none. [loadFrom] gives one service's own rows (offered separately in Appearance › Rows).
+ */
+class PersonalRows(private val prefs: Prefs, private val tmdb: Tmdb, private val provider: () -> WatchTracker) {
+
+    suspend fun load(kind: RowKind): List<RowEntry> = coroutineScope {
+        val p = provider()
+        val fromProvider = async { runCatching { p.row(kind) }.getOrNull().orEmpty() }
+        // ValFlix's own resume points only while it's the watch provider; otherwise the service's rows alone.
+        val local = if (p is LocalTracker) runCatching { local(kind) }.getOrDefault(emptyList()) else emptyList()
+        arrange(kind, fromProvider.await() + local)
+    }
+
+    /** The whole of a row from the watch provider, for scrolling past the first batch. */
+    suspend fun loadAll(kind: RowKind): List<RowEntry> = coroutineScope {
+        val p = provider()
+        val fromProvider = async { runCatching { p.rowAll(kind) }.getOrNull().orEmpty() }
+        val local = if (p is LocalTracker) runCatching { local(kind) }.getOrDefault(emptyList()) else emptyList()
+        arrange(kind, fromProvider.await() + local)
+    }
+
+    /** The whole of one service's own row. */
+    suspend fun loadAllFrom(tracker: WatchTracker, kind: RowKind): List<RowEntry> =
+        arrange(kind, runCatching { tracker.rowAll(kind) }.getOrNull().orEmpty())
+
+    /** One service's own row, without ValFlix's resume points mixed in. */
+    suspend fun loadFrom(tracker: WatchTracker, kind: RowKind): List<RowEntry> =
+        arrange(kind, runCatching { tracker.row(kind) }.getOrNull().orEmpty())
+
+    private fun arrange(kind: RowKind, all: List<RowEntry>): List<RowEntry> =
+        when (kind) {
+            // Lists keep the account's order; everything else is newest first.
+            RowKind.WATCHLIST_MOVIES, RowKind.WATCHLIST_SHOWS,
+            RowKind.RECOMMENDED_MOVIES, RowKind.RECOMMENDED_SHOWS -> all.distinctBy { it.type to it.tmdbId }
+            else -> newestPerTitle(all)
+        }
+
+    /** One card per movie/show: the most recent entry, preferring one with a part-watched episode at equal times. */
+    private fun newestPerTitle(all: List<RowEntry>): List<RowEntry> =
+        all.sortedWith(compareByDescending<RowEntry> { it.at }.thenByDescending { it.progress ?: 0f })
+            .distinctBy { it.type to it.tmdbId }
+
+    private data class Local(val type: MediaType, val id: Int, val season: Int?, val episode: Int?, val fraction: Double, val at: Long)
+
+    private fun localEntries(): List<Local> = prefs.allProgress().mapNotNull { e ->
+        if (e.durationMs <= 0) return@mapNotNull null
+        val p = e.key.split(":")
+        val f = e.positionMs.toDouble() / e.durationMs
+        when (p.getOrNull(0)) {
+            "m" -> p.getOrNull(1)?.toIntOrNull()?.let { Local(MediaType.MOVIE, it, null, null, f, e.updated) }
+            "e" -> {
+                val id = p.getOrNull(1)?.toIntOrNull() ?: return@mapNotNull null
+                Local(MediaType.TV, id, p.getOrNull(2)?.toIntOrNull(), p.getOrNull(3)?.toIntOrNull(), f, e.updated)
+            }
+            else -> null
+        }
+    }
+
+    private suspend fun local(kind: RowKind): List<RowEntry> {
+        val all = localEntries()
+        fun started(l: Local) = l.fraction in 0.02..0.92
+        fun done(l: Local) = l.fraction > 0.92
+        fun entry(l: Local, progress: Boolean) =
+            RowEntry(l.type, l.id, l.season, l.episode, if (progress) (l.fraction * 100).toFloat() else null, l.at)
+        return when (kind) {
+            RowKind.CONTINUE -> all.filter(::started).map { entry(it, true) } + localNext(all)
+            RowKind.MOVIES_IN_PROGRESS -> all.filter { it.type == MediaType.MOVIE && started(it) }.map { entry(it, true) }
+            RowKind.MOVIES_RECENT -> all.filter { it.type == MediaType.MOVIE && done(it) }.map { entry(it, false) }
+            RowKind.SHOWS_RECENT -> all.filter { it.type == MediaType.TV && it.fraction >= 0.02 }.map { entry(it, false) }
+            RowKind.SHOWS_NEXT -> all.filter { it.type == MediaType.TV && started(it) }.map { entry(it, true) } + localNext(all)
+            else -> emptyList()
+        }
+    }
+
+    /** After an episode finished in ValFlix: the one after it, once it has aired (the shared next-episode check). */
+    private suspend fun localNext(all: List<Local>): List<RowEntry> = coroutineScope {
+        all.filter { it.type == MediaType.TV && it.fraction > 0.92 && it.season != null && it.episode != null }
+            .distinctBy { it.id }
+            .take(15)
+            .map { l ->
+                async {
+                    val s = l.season!!
+                    val e = l.episode!!
+                    val d = runCatching { tmdb.details(MediaType.TV, l.id) }.getOrNull() ?: return@async null
+                    val next = runCatching { NextUp.nextAired(d, { n -> tmdb.season(l.id, n) }, s, e) }.getOrNull()
+                    next?.let { RowEntry(MediaType.TV, l.id, it.season, it.number, null, l.at) }
+                }
+            }.mapNotNull { it.await() }
+    }
+}

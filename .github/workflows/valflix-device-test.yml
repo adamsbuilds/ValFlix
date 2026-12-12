@@ -1,0 +1,135 @@
+name: ValFlix playback test (emulator)
+
+# Plays real test files in the ValFlix player on an Android emulator (ARM build, run through the
+# emulator's ARM translation) and saves screenshots and logs to the valflix-devtest branch:
+# 10-bit H.264 (the backup player, mpv, should take over), FLAC audio (ValFlix's FFmpeg decoder),
+# AV1, and normal H.264 + AAC as a control.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/valflix-device-test.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+      TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+      SIMKL_CLIENT_ID: ${{ secrets.SIMKL_CLIENT_ID }}
+      PM_CLIENT_ID: ${{ secrets.PM_CLIENT_ID }}
+      OPENSUBTITLES_API_KEY: ${{ secrets.OPENSUBTITLES_API_KEY }}
+      PUNCHPLAY_CLIENT_ID: ${{ secrets.PUNCHPLAY_CLIENT_ID }}
+      MDBLIST_CLIENT_ID: ${{ secrets.MDBLIST_CLIENT_ID }}
+      LOG_UPLOAD_KEY: ${{ secrets.LOG_UPLOAD_KEY }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Signing key (from the KEYSTORE_BASE64 secret)
+        working-directory: ValFlix
+        run: printf '%s' "$KEYSTORE_BASE64" | tr -d ' \n\r' | base64 -d > app/valflix.keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+
+      - name: Build (ARM64 debug)
+        working-directory: ValFlix
+        run: gradle assembleDebug -Pabi=arm64-v8a --no-daemon -q
+
+      - name: Test files
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          mkdir media && cd media
+          V='-f lavfi -i testsrc2=size=1280x720:rate=24 -t 45'
+          ffmpeg -loglevel error $V -f lavfi -i sine=f=440:sample_rate=48000 -c:v libx264 -preset veryfast -profile:v high10 -pix_fmt yuv420p10le -c:a aac -shortest hi10.mkv
+          ffmpeg -loglevel error $V -f lavfi -i anoisesrc=color=white:sample_rate=48000 -ac 2 -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a flac -sample_fmt s32 -frame_size 32768 -shortest flac.mkv
+          ffmpeg -loglevel error -f lavfi -i testsrc2=size=1920x1080:rate=24 -t 20 -f lavfi -i sine=f=440:sample_rate=48000 -c:v libsvtav1 -preset 12 -pix_fmt yuv420p -c:a libopus -shortest av1.mkv \
+            || ffmpeg -loglevel error -f lavfi -i testsrc2=size=1920x1080:rate=24 -t 20 -f lavfi -i sine=f=440:sample_rate=48000 -c:v libaom-av1 -cpu-used 8 -row-mt 1 -c:a libopus -shortest av1.mkv
+          ffmpeg -loglevel error $V -f lavfi -i sine=f=440:sample_rate=48000 -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -shortest h264.mkv
+          # 10-bit AV1 at 1080p (ValFlix's AV1 decoder can't do 10-bit: the backup player should take it),
+          # and 4K AV1 (too heavy without hardware AV1: should be skipped, not handed over).
+          ffmpeg -loglevel error -f lavfi -i testsrc2=size=1920x1080:rate=24 -t 20 -f lavfi -i sine=f=440:sample_rate=48000 -c:v libsvtav1 -preset 12 -pix_fmt yuv420p10le -c:a libopus -shortest av1_10bit.mkv
+          ffmpeg -loglevel error -f lavfi -i testsrc2=size=3840x2160:rate=24 -t 6 -f lavfi -i sine=f=440:sample_rate=48000 -c:v libsvtav1 -preset 12 -pix_fmt yuv420p -c:a libopus -shortest av1_4k.mkv
+          # 4K60 HEVC at level 5.2 (like the SHIELD file that went to the backup player by mistake).
+          ffmpeg -loglevel error -f lavfi -i testsrc2=size=3840x1600:rate=60 -t 8 -f lavfi -i sine=f=440:sample_rate=48000 -c:v libx265 -preset ultrafast -x265-params level-idc=5.2:log-level=error -tag:v hvc1 -c:a aac -shortest hevc4k60.mkv
+          ls -l
+          for f in *.mkv; do ffprobe -v error -show_entries stream=codec_name,profile,pix_fmt -of compact "$f"; done
+          nohup python3 -m http.server 8000 > ../http.log 2>&1 &
+
+      - name: Test script
+        run: |
+          cat > devtest.sh <<'EOF'
+          set -x
+          mkdir -p out
+          adb install -r ValFlix/app/build/outputs/apk/debug/app-debug.apk || exit 1
+          adb shell getprop ro.product.cpu.abilist > out/abi.txt
+          for name in h264 hi10 hi10https flac av1 av1_10bit av1_4k hevc4k60 h264mpv; do
+            adb logcat -c
+            url="http://10.0.2.2:8000/$name.mkv"
+            extra=""
+            # https through the backup player (its certificate check): a public test file, mpv forced.
+            # The backup player on a file the TV's hardware decodes: it should use the hardware.
+            [ "$name" = h264mpv ] && url="http://10.0.2.2:8000/h264.mkv" && extra="--es engine mpv"
+            [ "$name" = hi10https ] && url="https://storage.googleapis.com/exoplayer-test-media-1/mkv/android-screens-lavf-56.36.100-aac-avc-main-1280x720.mkv" && extra="--es engine mpv"
+            adb shell am start -W -n com.adamsbuilds.valflix/.player.PlayerActivity \
+              --es url "$url" --es title "$name" --es type movie --ei tmdb 1 --ez startOver true $extra
+            sleep 25
+            adb exec-out screencap -p > "out/$name.png"
+            if [ "$name" = hi10 ]; then
+              # The controls over the backup player, a seek forward, then Back (saves the resume point).
+              adb shell input keyevent 23; sleep 3
+              adb exec-out screencap -p > "out/${name}_osd.png"
+              adb shell input keyevent 22; sleep 1; adb shell input keyevent 22; sleep 6
+              adb exec-out screencap -p > "out/${name}_seek.png"
+              adb shell input keyevent 4; sleep 1; adb shell input keyevent 4; sleep 3
+            fi
+            adb shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" > "out/$name.activity.txt"
+            adb logcat -d | grep -E "ValFlix|mpv|ExoPlayer|MediaCodec|Codec2|Ffmpeg|ffmpeg|dav1d|Dav1d|AndroidRuntime|FATAL|libc" > "out/$name.log"
+            adb shell am force-stop com.adamsbuilds.valflix
+            sleep 2
+          done
+          EOF
+          chmod +x devtest.sh
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash devtest.sh
+
+      - name: Publish results to the valflix-devtest branch
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          [ -d out ] || exit 0
+          cd out
+          git init -q
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add -A
+          git commit -qm "Playback test from run ${{ github.run_number }}"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}" HEAD:valflix-devtest
