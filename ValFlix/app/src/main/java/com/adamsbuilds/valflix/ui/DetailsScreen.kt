@@ -63,6 +63,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -134,6 +135,29 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
         all.filter { sourceOn(it.source) }
             .sortedBy { com.adamsbuilds.valflix.accounts.MdbListAccount.RATING_ORDER.indexOf(it.source).let { i -> if (i < 0) 99 else i } }
     }
+    // TV and tablet: the episode focused in the episode row puts its own title, plot and ratings at the top
+    // of the page (in the show's place, until focus leaves the episodes); its card keeps just its picture and
+    // "EPISODE 2 · 50m · DEC 7, 2026". Phones keep the title and plot on the cards: the top has scrolled away.
+    val epAtTop = !l.isPhone && item.type == MediaType.TV
+    var focusedEp by remember(d.item.id) { mutableStateOf<Episode?>(null) }
+    var traktEpRatings by remember(d.item.id) { mutableStateOf<Map<Pair<Int, Int>, Double>?>(null) }
+    val anyEpFocused = focusedEp != null
+    LaunchedEffect(d.item.id, anyEpFocused) {
+        if (anyEpFocused && traktEpRatings == null && ratingsOn && sourceOn("trakt"))
+            traktEpRatings = runCatching { graph.trakt.episodeRatings(d.item.id) }.getOrNull() ?: emptyMap()
+    }
+    // An episode's own ratings: Trakt's and TMDb's (the services that rate single episodes). None: the row is left empty.
+    val epRatings: List<com.adamsbuilds.valflix.accounts.Rating>? = focusedEp?.let { ep ->
+        buildList {
+            traktEpRatings?.get(ep.season to ep.number)?.let { v ->
+                add(com.adamsbuilds.valflix.accounts.Rating("trakt", "Trakt", "${kotlin.math.round(v * 10).toInt()}%", v * 10))
+            }
+            if (ratingsOn && ep.votes > 0 && ep.rating > 0)
+                add(com.adamsbuilds.valflix.accounts.Rating("tmdb", "TMDb", "%.1f".format(java.util.Locale.US, ep.rating), ep.rating))
+        }.filter { sourceOn(it.source) }
+            .sortedBy { com.adamsbuilds.valflix.accounts.MdbListAccount.RATING_ORDER.indexOf(it.source).let { i -> if (i < 0) 99 else i } }
+    }
+    var ratingsHeight by remember(d.item.id) { mutableIntStateOf(0) }
     // Back on the buttons = back at the very top, logo included. Waits for the focus scroll to settle first.
     LaunchedEffect(buttonsFocused) {
         if (buttonsFocused) {
@@ -326,17 +350,34 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                         Text(metaLine(item, d, genres = 2, star = !tmdbIcon), color = VF.TextDim, fontSize = l.meta, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (ratings.isNotEmpty()) {
                             Spacer(Modifier.height(6.dp))
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                ratings.forEach { RatingChip(it) }
+                            // An episode's ratings in the show's place; the row keeps the show's height so nothing below moves.
+                            val minH = with(androidx.compose.ui.platform.LocalDensity.current) { ratingsHeight.toDp() }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.heightIn(min = if (epRatings != null) minH else 0.dp)
+                                    .onSizeChanged { if (epRatings == null) ratingsHeight = it.height },
+                            ) {
+                                (epRatings ?: ratings).forEach { RatingChip(it) }
                             }
                         }
-                        if (d.tagline.isNotBlank()) {
+                        val ep = focusedEp
+                        // The line above the plot: the show's tagline, or the focused episode's "S1 E2 · title".
+                        // A show page on TV keeps that line (blank if there's no tagline) and three lines of plot
+                        // whatever is shown, so moving onto and off the episodes never moves the page.
+                        val heading = if (ep != null) episodeHeading(ep) else d.tagline
+                        if (heading.isNotBlank() || epAtTop) {
                             Spacer(Modifier.height(6.dp))
-                            Text(d.tagline, color = VF.Text, fontSize = l.body, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(heading.ifBlank { " " }, color = VF.Text, fontSize = l.body, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Spacer(Modifier.height(6.dp))
                         // Movies have the room for 5 lines (no episodes below); shorter plots just take less.
-                        AutoScrollText(item.overview, color = VF.TextDim, fontSize = l.body, lineHeight = l.body * 1.35f, maxLines = if (item.type == MediaType.MOVIE) 5 else 3)
+                        // Justified, so the lines reach the same right edge as the line above.
+                        AutoScrollText(
+                            if (ep != null) ep.overview.ifBlank { "No description for this episode yet." } else item.overview,
+                            color = VF.TextDim, fontSize = l.body, lineHeight = l.body * 1.35f,
+                            maxLines = if (item.type == MediaType.MOVIE) 5 else 3, fixedHeight = epAtTop,
+                            textAlign = TextAlign.Justify,
+                        )
                     }
                     Spacer(Modifier.height(12.dp))
                     FlowRow(
@@ -475,7 +516,11 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                         )
                     }
                 } } }
-                item(key = "episodes") { SidewaysRow { Box(Modifier.section("episodes").onFocusChanged { f -> if (tv && f.hasFocus) pageTop() }) {
+                item(key = "episodes") { SidewaysRow { Box(Modifier.section("episodes").onFocusChanged { f ->
+                    if (tv && f.hasFocus) pageTop()
+                    // Off the episodes: the top goes back to the show.
+                    if (!f.hasFocus) focusedEp = null
+                }) {
                     LazyRow(
                         state = episodeRowState,
                         contentPadding = PaddingValues(horizontal = l.edge, vertical = 12.dp),
@@ -521,7 +566,8 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                                 inCloud = graph.prefs.cloudScrape && graph.sources.cloud.version >= 0 && graph.sources.cloud.hasEpisode(item.id, ep.season, ep.number),
                                 onLongClick = { CardMenu.open(item, ep) },
                                 focusRequester = fr,
-                                onFocus = { lastEpisode[ep.season] = ep.number },
+                                onFocus = { lastEpisode[ep.season] = ep.number; if (epAtTop) focusedEp = ep },
+                                compact = epAtTop,
                             ) { start(ep) }
                         }
                     }
@@ -641,6 +687,8 @@ private fun EpisodeCard(
     onLongClick: (() -> Unit)? = null,
     focusRequester: FocusRequester? = null,
     onFocus: (() -> Unit)? = null,
+    /** TV and tablet: just the picture and the EPISODE line; the title and plot show at the top of the page. */
+    compact: Boolean = false,
     onClick: () -> Unit,
 ) {
     val l = LocalLayout.current
@@ -670,9 +718,11 @@ private fun EpisodeCard(
             },
             color = VF.TextFaint, fontSize = l.small, fontWeight = FontWeight.Bold, maxLines = 1,
         )
-        Text(ep.name, color = if (focused) Color.White else VF.TextDim, fontSize = l.cardTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        // The focused episode's description scrolls to show all of it.
-        AutoScrollText(ep.overview, color = VF.TextFaint, fontSize = l.small, lineHeight = l.small * 1.3f, maxLines = 3, active = focused)
+        if (!compact) {
+            Text(ep.name, color = if (focused) Color.White else VF.TextDim, fontSize = l.cardTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // The focused episode's description scrolls to show all of it.
+            AutoScrollText(ep.overview, color = VF.TextFaint, fontSize = l.small, lineHeight = l.small * 1.3f, maxLines = 3, active = focused)
+        }
     }
 }
 
@@ -789,4 +839,12 @@ internal fun seasonTitle(s: com.adamsbuilds.valflix.tmdb.SeasonInfo): String? {
     if (name.isEmpty() || name.equals("Specials", true)) return null
     if (Regex("""^\D*?\s*0*${s.number}\s*$""").matches(name)) return null
     return name
+}
+
+/** The line above a focused episode's plot: "S1 E2 · What Happened to Sam", or just "S1 E2" when its name is only "Episode 2". */
+private fun episodeHeading(ep: Episode): String {
+    val code = "S${ep.season} E${ep.number}"
+    val name = ep.name.trim()
+    val generic = name.isEmpty() || Regex("""(?i)^(episode|ep\.?)\s*0*${ep.number}$""").matches(name)
+    return if (generic) code else "$code  ·  $name"
 }

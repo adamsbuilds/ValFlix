@@ -77,6 +77,9 @@ data class Episode(
     val stillPath: String?,
     val airDate: String,
     val runtime: Int,
+    /** TMDb's score for this episode (0–10), and how many votes it's from (0 = not rated yet). */
+    val rating: Double = 0.0,
+    val votes: Int = 0,
 )
 
 data class Details(
@@ -503,6 +506,8 @@ class Tmdb(private val prefs: Prefs) {
                 stillPath = it.str("still_path"),
                 airDate = it.optString("air_date", ""),
                 runtime = it.optInt("runtime", 0),
+                rating = it.optDouble("vote_average", 0.0).takeIf { v -> !v.isNaN() } ?: 0.0,
+                votes = it.optInt("vote_count", 0),
             )
         }.orEmpty()
     }
