@@ -90,6 +90,24 @@ class WatchState(private val prefs: Prefs, private val providers: WatchProviders
         }
     }
 
+    @Volatile private var seenStamp: String? = null
+    @Volatile private var seenFrom = ""
+
+    /**
+     * True when the watch provider changed since the last look and ValFlix hasn't loaded that change yet
+     * (an edit on its website or another device). The first look only takes note.
+     */
+    suspend fun changedElsewhere(): Boolean {
+        val p = provider()
+        if (p is LocalTracker) return false
+        val stamp = attempt { p.activityStamp() } ?: return false
+        val known = seenStamp.takeIf { seenFrom == p.id }
+        seenStamp = stamp; seenFrom = p.id
+        if (known == null || known == stamp || stamp == lastStamp) return false
+        AppLog.i("watch", "${p.name}: changed elsewhere, reloading your rows")
+        return true
+    }
+
     /**
      * Just the watched movies and resume points (a long-press change on a movie): its check mark
      * updates at once, without re-reading every show.

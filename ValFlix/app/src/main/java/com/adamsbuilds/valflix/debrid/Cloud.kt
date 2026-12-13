@@ -67,7 +67,9 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
         fresh()?.let { return it }
         return locks.getOrPut(d.id) { Mutex() }.withLock {
             fresh() ?: run {
-                val got = runCatching { d.cloudList() }.onFailure { AppLog.w("cloud", "${d.name}: ${it.message}") }.getOrNull()
+                // Leaving the page mid-read cancels it: that's not a failure, so it isn't logged as one.
+                val got = try { d.cloudList() } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: Exception) { AppLog.w("cloud", "${d.name}: ${e.message}"); null }
                 if (got == null) {
                     AppLog.w("cloud", "${d.name}: couldn't read your cloud")
                     lists[d.id]?.second.orEmpty()

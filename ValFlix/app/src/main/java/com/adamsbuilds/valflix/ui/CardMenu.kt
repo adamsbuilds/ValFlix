@@ -511,6 +511,8 @@ private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit, onRate: () ->
                     graph.prefs.saveProgress(key, 1, 1, meta())
                     scope.launch {
                         val ok = sync.markWatched(item.type, item.id, epNumbers?.first, epNumbers?.second)
+                        // Marked watched part-way through: the paused spot goes too, or the card keeps its progress bar.
+                        if (mark.progress != null) sync.clearPlayback(item.type, item.id, epNumbers?.first, epNumbers?.second)
                         done(sync.outcome(ok, "Marked as watched"))
                     }
                 }) else PillButton("Mark $what as unwatched", onClick = {
@@ -525,6 +527,7 @@ private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit, onRate: () ->
                 PillButton("Mark show as watched", onClick = {
                     scope.launch {
                         val ok = sync.markWatched(MediaType.TV, item.id)
+                        clearPausedEpisodes(graph, item.id, null)
                         done(if (ok) "Every aired episode marked as watched" else if (sync.refusedBy.isNotEmpty()) sync.outcome(false, "Marked as watched") else "Couldn't mark every episode. Try again")
                     }
                 })
@@ -796,6 +799,7 @@ private fun SeasonMenu(item: MediaItem, season: Int) {
                     graph.prefs.markWatchedLocally(airedEps.map { graph.prefs.progressKey(item.id, it.season, it.number) }, meta())
                     scope.launch {
                         val ok = sync.markWatched(MediaType.TV, item.id, season, null)
+                        clearPausedEpisodes(graph, item.id, season)
                         done(sync.outcome(ok, "$name marked as watched"))
                     }
                 })
@@ -890,4 +894,10 @@ suspend fun toggleFavorite(graph: AppGraph, item: MediaItem): Boolean {
     graph.favorites.add(item.type, item.id, anime)
     Rows.invalidateFavorites()
     return true
+}
+
+/** After marking a show or season watched: drops the provider's paused spots on its episodes, so none keeps a progress bar. */
+private suspend fun clearPausedEpisodes(graph: com.adamsbuilds.valflix.AppGraph, showId: Int, season: Int?) {
+    graph.watch.showProgress(showId).keys.filter { season == null || it.first == season }
+        .forEach { (s, e) -> graph.providers.clearPlayback(MediaType.TV, showId, s, e) }
 }

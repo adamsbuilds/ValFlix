@@ -67,7 +67,7 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
     private fun log(what: String, r: HttpResult) {
         // Requests skipped because the sign-in is gone aren't logged one by one ([SignIn] says it once).
         if (r.ok || r.body.contains("signin_expired")) return
-        if (r.code == 404 && what.startsWith("GET lists/")) { AppLog.i("punchplay", "$what: that list no longer exists on PunchPlay"); return }
+        if (r.code == 404 && Regex("^GET lists/\\d+$").matches(what)) { AppLog.i("punchplay", "$what: that list no longer exists on PunchPlay"); return }
         AppLog.w("punchplay", "$what -> HTTP ${r.code} ${r.body.take(200)}")
     }
 
@@ -451,34 +451,56 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
 
     override suspend fun myLists(): List<TraktList> {
         if (!linked) return emptyList()
-        return itemsOf(get("me/lists?limit=100")).orEmpty().mapNotNull { o ->
+        // Lists come 100 at a time; nextCursor says there are more.
+        val all = mutableListOf<JSONObject>()
+        var cursor: String? = null
+        var pages = 0
+        do {
+            val r = get("me/lists?limit=100" + (cursor?.let { "&cursor=${it.urlEncode()}" } ?: ""))
+            all += itemsOf(r) ?: break
+            cursor = r.obj()?.str("nextCursor")
+        } while (cursor != null && ++pages < 10)
+        return all.mapNotNull { o ->
             val lid = o.str("id") ?: return@mapNotNull null
             goneLists -= lid
-            val readOnly = o.optBoolean("isDynamic") || o.optBoolean("dynamic") || o.str("externalSource") != null
+            // PunchPlay's own flag is isDynamicList; lists synced from elsewhere carry externalSource.
+            val readOnly = o.optBoolean("isDynamicList") || o.optBoolean("isDynamic") || o.str("externalSource") != null
             TraktList(
                 o.optString("name").ifBlank { "Untitled list" }, "", "", lid,
-                o.int("itemCount", "itemsCount", "count", "items") ?: 0, 0,
+                o.int("itemCount", "itemsCount", "count") ?: 0, 0,
                 if (readOnly) "Read-only list" else "", service = id,
             )
         }
     }
 
-    /** Every item on a list, with PunchPlay's own item id (needed to take one off). */
+    /**
+     * A list's titles. An ordinary list sends them inline with the list itself (GET lists/{id}, "items");
+     * only a dynamic list has an items address of its own (GET lists/{id}/items, paged by offset).
+     * Asking a normal list's items address answers "not found", which is why lists opened empty.
+     */
     private suspend fun listEntries(listId: String): List<Pair<Ref, String?>> {
+        val r = get("lists/$listId")
+        // A list deleted on PunchPlay: remembered, so it isn't asked for again this run.
+        if (r.code == 404) { goneLists += listId; return emptyList() }
+        val detail = r.obj()?.let { it.optJSONObject("data") ?: it.optJSONObject("list") ?: it } ?: return emptyList()
         val out = mutableListOf<Pair<Ref, String?>>()
-        var cursor: String? = null
-        var pages = 0
-        do {
-            val r = get("lists/$listId/items?limit=100" + (cursor?.let { "&cursor=${it.urlEncode()}" } ?: ""))
-            // A list deleted on PunchPlay: remembered, so it isn't asked for again this run.
-            if (r.code == 404) { goneLists += listId; break }
-            val items = itemsOf(r) ?: break
-            items.forEach { o ->
-                val tid = o.int("tmdbId", "sourceId", "tmdb_id") ?: o.optJSONObject("title")?.int("tmdbId", "sourceId") ?: return@forEach
-                out += (kindOf(o) to tid) to o.str("id")
+        fun take(items: List<JSONObject>) = items.forEach { o ->
+            val tid = o.int("tmdbId", "sourceId", "tmdb_id") ?: o.optJSONObject("title")?.int("tmdbId", "sourceId") ?: return@forEach
+            out += (kindOf(o) to tid) to o.str("id")
+        }
+        // A dynamic list (filled by PunchPlay from filters) is read page by page from its items address.
+        if (!detail.optBoolean("isDynamicList")) take(detail.optJSONArray("items")?.objects().orEmpty())
+        else {
+            var offset: Int? = 0
+            var pages = 0
+            while (offset != null && pages++ < 20) {
+                val page = get("lists/$listId/items?limit=500&offset=$offset").obj() ?: break
+                take(page.optJSONArray("items")?.objects().orEmpty())
+                offset = page.int("nextOffset")
             }
-            cursor = r.obj()?.str("nextCursor")
-        } while (cursor != null && ++pages < 40)
+        }
+        val count = detail.int("itemCount")
+        if (count != null && out.size < count) AppLog.i("punchplay", "list $listId: got ${out.size} of $count titles")
         return out
     }
 
