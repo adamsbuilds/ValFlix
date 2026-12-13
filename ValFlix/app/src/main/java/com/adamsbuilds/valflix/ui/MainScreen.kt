@@ -277,24 +277,33 @@ private fun BrowseTab(key: String, grabFocus: Boolean = false, onGrabbed: () -> 
     var focusIndex by remember(key) { mutableStateOf(-1) }
 
     // Changes made elsewhere (the service's website, another device) show up without leaving the page: while
-    // ValFlix is on screen it asks the watch provider "anything changed?" every 5 minutes, and once on coming
-    // back to the app. One small request; the rows reload (quietly, focus kept) only when the answer is yes.
+    // ValFlix is on screen it asks the watch provider "anything changed?" every 5 minutes, and on coming back
+    // after a minute or more away. Not on opening a page: that loads your rows anyway, and a reload landing
+    // while the page is still settling moved focus about. The rows reload (quietly, focus kept) only on a yes.
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(key) {
+        var leftAt = 0L
         lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
-            while (true) {
-                if (graph.watch.changedElsewhere()) Rows.invalidatePersonal()
-                delay(5 * 60_000L)
+            try {
+                if (leftAt > 0 && System.currentTimeMillis() - leftAt >= 60_000L && graph.watch.changedElsewhere()) Rows.invalidatePersonal()
+                while (true) {
+                    delay(5 * 60_000L)
+                    if (graph.watch.changedElsewhere()) Rows.invalidatePersonal()
+                }
+            } finally {
+                leftAt = System.currentTimeMillis()
             }
         }
     }
+    // Set once the page's first load is complete: a reload before then is just a fresh load, not a return to a card.
+    var loadedOnce by remember(key) { mutableStateOf(false) }
 
     LaunchedEffect(key, Rows.version) {
         launch { graph.watch.refresh() }
         // Reloaded while the page is up (something changed, e.g. from a long-press menu): the rows swap in
         // all at once and focus goes back to the card it was on (or the one now in its place), so the page
         // doesn't jump back to the start.
-        val reloading = shelves != null
+        val reloading = loadedOnce && shelves != null
         val midReturn = restoreKey != null && !restoreDone
         if (reloading && tvLayout && !midReturn) {
             hero?.let { h ->
@@ -312,6 +321,7 @@ private fun BrowseTab(key: String, grabFocus: Boolean = false, onGrabbed: () -> 
             }
         }
         shelves = loaded
+        loadedOnce = true
         // Coming back: the info panel and background start on the card you left from (not the first
         // row's first card), so there's no flash of another title's backdrop as the page fades in.
         if (hero == null && returning) hero = returnCard(loaded, restoreKey, restoreRow, restoreIndex)

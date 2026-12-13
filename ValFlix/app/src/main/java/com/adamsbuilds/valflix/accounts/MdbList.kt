@@ -309,13 +309,16 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
         if (activitiesMissing || !linked) return@stamp null
         val r = authed { reads.call { Http.get(url("sync/last_activities"), headers(), timeoutSec = 20) } }
         if (r.code == 404) { activitiesMissing = true; AppLog.i("mdblist", "no last activities here: lists refresh by time") }
-        r.takeIf { it.ok }?.body?.also { logActivityChange(it) }
+        // server_time is MDBList's clock, new on every answer: left out, or every check looks like a change.
+        r.takeIf { it.ok }?.body?.let { body ->
+            logActivityChange(body)
+            runCatching { JSONObject(body).apply { remove("server_time") }.toString() }.getOrDefault(body)
+        }
     }
 
     /**
-     * Which parts of MDBList's last activities changed (the first 5 changes a run). MDBList reported a
-     * change about every minute while nothing was being changed, reloading rows each time: this shows
-     * which field moves on its own, so it can be left out of the check.
+     * Which parts of MDBList's last activities changed (the first 5 real changes a run), for the log.
+     * server_time, its clock, moves on every answer and isn't counted.
      */
     @Volatile private var lastActivities: JSONObject? = null
     @Volatile private var loggedChanges = 0
@@ -329,7 +332,7 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
         }
         val a = flat(before)
         val b = flat(now)
-        val moved = (a.keys + b.keys).filter { a[it] != b[it] }
+        val moved = (a.keys + b.keys).filter { it != "server_time" && a[it] != b[it] }
         if (moved.isEmpty()) return
         loggedChanges++
         AppLog.i("mdblist", "last activities changed: " + moved.take(6).joinToString { "$it ${a[it]} -> ${b[it]}" })
@@ -519,6 +522,7 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
      */
     private val upNext = Cached<List<JSONObject>>(30 * 60_000L, activity)
     @Volatile private var sampledUpNext = false
+    @Volatile private var loggedUpNext = ""
 
     private fun JSONObject.int(vararg keys: String): Int? =
         keys.firstNotNullOfOrNull { k -> if (has(k) && !isNull(k)) optString(k).toIntOrNull() else null }
@@ -575,7 +579,8 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
                 RowEntry(MediaType.TV, show, next.season, next.number, null, at)
             }
         }.mapNotNull { it.await() }.sortedByDescending { it.at }
-        AppLog.i("mdblist", "up next: ${items.size} shows, ${named.get()} with their next episode from MDBList, ${worked.get()} worked out here, ${items.size - out.size} caught up or not found")
+        val line = "up next: ${items.size} shows, ${named.get()} with their next episode from MDBList, ${worked.get()} worked out here, ${items.size - out.size} caught up or not found"
+        if (line != loggedUpNext) { loggedUpNext = line; AppLog.i("mdblist", line) }
         out
     }
 

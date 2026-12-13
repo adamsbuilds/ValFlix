@@ -94,14 +94,15 @@ class WatchState(private val prefs: Prefs, private val providers: WatchProviders
     @Volatile private var seenFrom = ""
 
     /**
-     * True when the watch provider changed since the last look and ValFlix hasn't loaded that change yet
-     * (an edit on its website or another device). The first look only takes note.
+     * True when the watch provider changed since the last look (or, before any, since your rows were last
+     * loaded) and ValFlix hasn't loaded that change yet: an edit on its website or another device.
      */
     suspend fun changedElsewhere(): Boolean {
         val p = provider()
         if (p is LocalTracker) return false
         val stamp = attempt { p.activityStamp() } ?: return false
-        val known = seenStamp.takeIf { seenFrom == p.id }
+        // No look yet: compare with what the last load of your rows saw.
+        val known = seenStamp.takeIf { seenFrom == p.id } ?: lastStamp
         seenStamp = stamp; seenFrom = p.id
         if (known == null || known == stamp || stamp == lastStamp) return false
         AppLog.i("watch", "${p.name}: changed elsewhere, reloading your rows")
