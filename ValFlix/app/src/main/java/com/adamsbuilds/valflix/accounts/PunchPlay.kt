@@ -555,6 +555,8 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
     override val canLike = false
     override val canCreate = true
 
+    override fun isWatchlist(list: TraktList): Boolean = list.id == watchlistId
+
     override suspend fun myLists(): List<TraktList> {
         if (!linked) return emptyList()
         // Lists come 100 at a time; nextCursor says there are more.

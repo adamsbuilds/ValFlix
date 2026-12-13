@@ -670,7 +670,13 @@ private fun AddToListDialog(item: MediaItem, onDone: () -> Unit) {
     var busy by remember { mutableStateOf<String?>(null) }
     fun key(lst: TraktList) = lst.service + ":" + lst.user + "/" + lst.id
     LaunchedEffect(item.id) {
-        val all = graph.listTargets().flatMap { s -> runCatching { s.myLists() }.getOrDefault(emptyList()).map { s to it } }
+        // Left out: a service's watchlist kept as one of its lists (it's offered first already, as "Watchlist"),
+        // and read-only lists (smart or synced from elsewhere), which can't take a title.
+        val all = graph.listTargets().flatMap { s ->
+            runCatching { s.myLists() }.getOrDefault(emptyList())
+                .filter { !s.isWatchlist(it) && it.description != "Read-only list" }
+                .map { s to it }
+        }
         lists = all
         coroutineScope {
             all.map { (s, lst) -> async { onList[key(lst)] = runCatching { ref in ListMembership.of(s, lst) }.getOrDefault(false) } }.awaitAll()
