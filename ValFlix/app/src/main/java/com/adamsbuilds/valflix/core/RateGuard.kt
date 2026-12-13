@@ -127,7 +127,10 @@ object RateGuard {
     /** Reads what the answer says about the service's limits. */
     private fun after(key: String, lane: Lane?, write: Boolean, r: HttpResult): HttpResult {
         val now = System.currentTimeMillis()
-        if (!r.ok) problems[key] = Problem(now, if (r.code == -1) "no answer (${r.body.take(100)})" else "HTTP ${r.code} ${r.body.replace('\n', ' ').take(140)}")
+        // A service-wide trouble (no answer, refused, busy, down) is kept to explain empty rows; a "not found" or
+        // "not allowed" is about one address only, so it isn't pinned on every row of that service.
+        if (!r.ok && r.code !in setOf(400, 404, 405, 409, 422))
+            problems[key] = Problem(now, if (r.code == -1) "no answer (${r.body.take(100)})" else "HTTP ${r.code} ${r.body.replace('\n', ' ').take(140)}")
         // Running low: slow this service down until its window resets.
         val remaining = r.header("x-ratelimit-remaining")?.toLongOrNull()
         val limit = r.header("x-ratelimit-limit")?.toLongOrNull()

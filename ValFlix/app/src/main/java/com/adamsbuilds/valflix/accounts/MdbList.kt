@@ -61,7 +61,7 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
     override fun unlink() {
         prefs.remove("mdblist.key", "mdblist.token", "mdblist.refresh", "mdblist.expires")
         signIn.forget()
-        watched.drop(); playback.drop(); watchlist.drop(); collection.drop(); recs.drop()
+        watched.drop(); playback.drop(); watchlist.drop(); collection.drop(); recs.drop(); upNext.drop()
     }
 
     override val needsRelink: Boolean get() = token.isNotBlank() && signIn.rejected
@@ -398,7 +398,7 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
 
     /**
      * MDBList's recommendations, for the Recommended rows when MDBList is the watch provider. Its sections
-     * come from lists/recommended: supporters get their own ("Recommended", "Because You Watched"), every
+     * come from lists/recommended ({"sections": [{slug, label}]}): supporters get their own ("Recommended", "Because You Watched"), every
      * account gets "Rising Fast" (what's climbing on MDBList, the same for everyone). The first section
      * that answers is used, and kept 6 hours to spare the daily request allowance.
      */
@@ -424,8 +424,8 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
         AppLog.i("mdblist", "recommendation sections: " + slugs.joinToString().ifBlank { "none listed (${listed.code})" })
         val order = listOf("recommended", "because-watched", "rising").filter { it in slugs }.ifEmpty { listOf("rising") }
         for (slug in order) {
-            var r = get("recommended/$slug")
-            if (r.code == 404) r = get("lists/recommended/$slug")
+            // A section's titles are read like a list's: lists/recommended/{section}/items.
+            val r = get("lists/recommended/$slug/items?limit=100")
             val o = r.obj()
             val items = r.arr()?.objects() ?: o?.let {
                 it.optJSONArray("items")?.objects() ?: (it.optJSONArray("movies")?.objects().orEmpty() + it.optJSONArray("shows")?.objects().orEmpty())
@@ -440,7 +440,7 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
         emptyList()
     }.orEmpty()
 
-    private fun changed() { watched.drop(); playback.drop() }
+    private fun changed() { watched.drop(); playback.drop(); upNext.drop() }
 
     override suspend fun watchedMovieIds(): Set<Int>? = watchedLib()?.movies?.keys
 
@@ -488,14 +488,89 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
         }
     }
 
-    /** The next aired episode of the shows watched most recently (MDBList has no "next up" of its own). */
+    /**
+     * MDBList's own Up Next (GET upnext): the shows you're in the middle of, its version of Next Episode.
+     * Where an entry names its next episode, that's used as is; where it doesn't, ValFlix works that one
+     * show's next episode out from your history (after the furthest one you've seen). Kept like the watched
+     * list: until MDBList reports a change. One entry is logged once a run, to see what MDBList sends.
+     */
+    private val upNext = Cached<List<JSONObject>>(30 * 60_000L, activity)
+    @Volatile private var sampledUpNext = false
+
+    private fun JSONObject.int(vararg keys: String): Int? =
+        keys.firstNotNullOfOrNull { k -> if (has(k) && !isNull(k)) optString(k).toIntOrNull() else null }
+
+    private suspend fun upNextItems(): List<JSONObject>? = if (!linked) null else upNext.get {
+        val out = mutableListOf<JSONObject>()
+        var offset = 0
+        var pages = 0
+        while (pages++ < 10) {
+            val res = get("upnext?limit=100&offset=$offset")
+            val o = res.obj()
+            val items = res.arr()?.objects() ?: o?.optJSONArray("items")?.objects()
+            if (items == null) { AppLog.w("mdblist", "up next: couldn't read it (${res.code})"); return@get null }
+            out += items
+            if (o?.optBoolean("has_more") != true || items.isEmpty()) break
+            offset += items.size
+        }
+        if (!sampledUpNext && out.isNotEmpty()) {
+            sampledUpNext = true
+            AppLog.i("mdblist", "up next sample: " + out.first().toString().take(400))
+        }
+        out
+    }
+
+    /** The episode an Up Next entry names as next, if it names one (MDBList's docs don't say how; several shapes are read). */
+    private fun namedNext(o: JSONObject): Pair<Int, Int>? {
+        val ep = o.optJSONObject("next_episode") ?: o.optJSONObject("episode") ?: o.optJSONObject("next")
+        val s = ep?.int("season", "season_number") ?: o.int("next_season_number", "next_season")
+        val e = ep?.int("number", "episode", "episode_number") ?: o.int("next_episode_number")
+        return if (s != null && e != null && s > 0 && e > 0) s to e else null
+    }
+
+    /** Next Episode from MDBList's Up Next, newest watched first; null when Up Next can't be read. */
+    private suspend fun upNextEpisodes(lib: Watched?): List<RowEntry>? = coroutineScope {
+        val items = upNextItems() ?: return@coroutineScope null
+        val named = java.util.concurrent.atomic.AtomicInteger()
+        val worked = java.util.concurrent.atomic.AtomicInteger()
+        val out = items.mapNotNull { o ->
+            val show = tmdbIdOf(o.optJSONObject("show")?.optJSONObject("ids") ?: o.optJSONObject("ids")) ?: return@mapNotNull null
+            val at = timeOf(o, "last_watched_at", "watched_at", "updated_at")
+            async {
+                val seen = lib?.episodes?.get(show).orEmpty()
+                namedNext(o)?.let { (s, e) ->
+                    if ("$s:$e" in seen) return@async null
+                    named.incrementAndGet()
+                    return@async RowEntry(MediaType.TV, show, s, e, null, at)
+                }
+                val furthest = seen.keys.mapNotNull { k -> k.split(":").let { p -> p.getOrNull(0)?.toIntOrNull()?.let { s -> p.getOrNull(1)?.toIntOrNull()?.let { e -> s to e } } } }
+                    .filter { it.first > 0 }.maxWithOrNull(compareBy<Pair<Int, Int>>({ it.first }, { it.second })) ?: return@async null
+                val d = runCatching { tmdb.details(MediaType.TV, show) }.getOrNull() ?: return@async null
+                val next = runCatching { NextUp.nextAired(d, { n -> tmdb.season(show, n) }, furthest.first, furthest.second) }.getOrNull() ?: return@async null
+                if ("${next.season}:${next.number}" in seen) return@async null
+                worked.incrementAndGet()
+                RowEntry(MediaType.TV, show, next.season, next.number, null, at)
+            }
+        }.mapNotNull { it.await() }.sortedByDescending { it.at }
+        AppLog.i("mdblist", "up next: ${items.size} shows, ${named.get()} with their next episode from MDBList, ${worked.get()} worked out here, ${items.size - out.size} caught up or not found")
+        out
+    }
+
+    /**
+     * Used only when Up Next can't be read: the next aired episode of the 40 shows watched most recently,
+     * after the furthest episode you've seen.
+     * (Going by the most recently watched episode went wrong for history brought in from elsewhere: those
+     * episodes share one watched time, so it often picked episode 1, whose next one was already watched,
+     * and the row came up empty.)
+     */
     private suspend fun nextEpisodes(lib: Watched): List<RowEntry> = coroutineScope {
         lib.episodes.mapNotNull { (show, eps) ->
-            val (last, at) = eps.maxByOrNull { it.value } ?: return@mapNotNull null
-            Triple(show, last, at)
-        }.sortedByDescending { it.third }.take(20).map { (show, last, at) ->
+            val furthest = eps.keys.mapNotNull { k -> k.split(":").let { p -> p.getOrNull(0)?.toIntOrNull()?.let { s -> p.getOrNull(1)?.toIntOrNull()?.let { e -> s to e } } } }
+                .filter { it.first > 0 }.maxWithOrNull(compareBy<Pair<Int, Int>>({ it.first }, { it.second })) ?: return@mapNotNull null
+            Triple(show, furthest, eps.values.maxOrNull() ?: 0L)
+        }.sortedByDescending { it.third }.take(40).map { (show, furthest, at) ->
             async {
-                val (s, e) = last.split(":").map { it.toInt() }
+                val (s, e) = furthest
                 val d = runCatching { tmdb.details(MediaType.TV, show) }.getOrNull() ?: return@async null
                 val next = runCatching { NextUp.nextAired(d, { n -> tmdb.season(show, n) }, s, e) }.getOrNull() ?: return@async null
                 if ("${next.season}:${next.number}" in lib.episodes[show].orEmpty()) return@async null
@@ -504,15 +579,23 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
         }.mapNotNull { it.await() }
     }
 
+    /** Next episodes: MDBList's Up Next, or (when that can't be read) ValFlix's own from your history. */
+    private suspend fun nextUp(): List<RowEntry> {
+        val lib = watchedLib()
+        return upNextEpisodes(lib) ?: lib?.let { nextEpisodes(it) }.orEmpty()
+    }
+
     override suspend fun row(kind: RowKind): List<RowEntry>? {
         if (!linked) return null
         return when (kind) {
-            RowKind.CONTINUE -> pausedEntries() + (watchedLib()?.let { nextEpisodes(it) }.orEmpty())
-            RowKind.SHOWS_NEXT -> pausedEntries().filter { it.type == MediaType.TV } + (watchedLib()?.let { nextEpisodes(it) }.orEmpty())
+            RowKind.CONTINUE -> pausedEntries() + nextUp()
+            RowKind.SHOWS_NEXT -> pausedEntries().filter { it.type == MediaType.TV } + nextUp()
             RowKind.MOVIES_IN_PROGRESS -> pausedEntries().filter { it.type == MediaType.MOVIE }
             RowKind.MOVIES_RECENT -> watchedLib()?.movies?.map { (id, at) -> RowEntry(MediaType.MOVIE, id, at = at) }?.sortedByDescending { it.at }
             RowKind.SHOWS_RECENT -> watchedLib()?.episodes?.mapNotNull { (show, eps) ->
-                val (last, at) = eps.maxByOrNull { it.value } ?: return@mapNotNull null
+                // Latest watched; among episodes watched at the same moment (history brought in at once), the furthest.
+                val (last, at) = eps.entries.maxWithOrNull(compareBy<Map.Entry<String, Long>>({ it.value },
+                    { it.key.substringBefore(':').toIntOrNull() ?: 0 }, { it.key.substringAfter(':').toIntOrNull() ?: 0 })) ?: return@mapNotNull null
                 val (s, e) = last.split(":").map { it.toInt() }
                 RowEntry(MediaType.TV, show, s, e, null, at)
             }?.sortedByDescending { it.at }
