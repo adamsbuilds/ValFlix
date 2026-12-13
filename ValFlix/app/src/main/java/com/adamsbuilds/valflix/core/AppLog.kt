@@ -98,6 +98,9 @@ object AppLog {
         sb.appendLine("== Setup")
         runCatching {
             sb.appendLine("Accounts: " + graph.metaAccounts.joinToString { "${it.name} ${if (it.needsRelink) "linked (sign-in refused, needs relinking)" else if (it.linked) "linked" else "-"}" })
+            // The id this install gives PunchPlay when linking (shortened): two devices showing the same one would
+            // share one PunchPlay sign-in and end each other's.
+            graph.prefs.str("punchplay.device_id").takeIf { it.length > 8 }?.let { sb.appendLine("PunchPlay device id: ${it.take(4)}…${it.takeLast(4)}") }
             sb.appendLine("Watch provider: ${graph.providers.current.name}")
             sb.appendLine("Debrid: " + graph.debrids.joinToString { "${it.name} ${if (it.needsRelink) "linked (sign-in refused, needs relinking)" else if (it.linked) "linked" else "-"}" })
             sb.appendLine("Scrapers on: " + graph.scrapers.enabledNames().joinToString().ifBlank { "none" })

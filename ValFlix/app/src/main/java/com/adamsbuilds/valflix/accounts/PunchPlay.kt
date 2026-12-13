@@ -113,7 +113,12 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
             val r = Http.postJsonOnce(base + "auth/device/token", body.toString())
             val err = r.obj()?.str("error").orEmpty()
             when {
-                r.ok && r.obj()?.str("access_token") != null -> { signIn.save(r.obj()!!); PollResult.DONE }
+                r.ok && r.obj()?.str("access_token") != null -> {
+                    signIn.save(r.obj()!!)
+                    // Which device id this link was made with (shortened), so logs from two devices show whether they share one.
+                    SignIn.history(prefs, "PunchPlay", "linked with device id ${deviceId.take(4)}…${deviceId.takeLast(4)} (ValFlix on ${android.os.Build.MODEL})")
+                    PollResult.DONE
+                }
                 err.contains("expired") -> { reason = "The code expired before it was approved. Close this and try again."; PollResult.FAILED }
                 err.contains("denied") -> { reason = "The sign-in was turned down on PunchPlay."; PollResult.FAILED }
                 r.code == 401 && err.contains("client") -> { reason = "PunchPlay rejected ValFlix's app ($err)."; PollResult.FAILED }
