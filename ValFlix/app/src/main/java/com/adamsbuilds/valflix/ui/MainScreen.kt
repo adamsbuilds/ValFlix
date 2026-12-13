@@ -263,8 +263,13 @@ private fun BrowseTab(key: String, grabFocus: Boolean = false, onGrabbed: () -> 
     // Where that card sat in its row, and the row's first card on screen, so the row comes back as it was.
     var restoreIndex by rememberSaveable(key) { mutableStateOf(-1) }
     var restoreFirstVisible by rememberSaveable(key) { mutableStateOf(-1) }
-    val listState = rememberLazyListState()
-    val firstFocus = remember { FocusRequester() }
+    // One scroll position per tab. Movies, TV Shows and Anime are the same page with a different key, so an
+    // unkeyed one carried Movies' scroll over to TV Shows: it opened part-way down, on Trending, with
+    // Next Episode and Recently Watched above the top of the screen, looking as if they weren't there.
+    val listState = rememberSaveable(key, saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
+        androidx.compose.foundation.lazy.LazyListState()
+    }
+    val firstFocus = remember(key) { FocusRequester() }
     val restoreScope = rememberCoroutineScope()
     val tvLayout = LocalLayout.current.isTv
     // The row and place of the card focus is on, kept as you move, so a reload can put focus back there.

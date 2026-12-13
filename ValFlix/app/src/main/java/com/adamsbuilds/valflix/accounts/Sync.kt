@@ -101,6 +101,11 @@ interface ListService {
     suspend fun unlike(list: TraktList): ListResult = ListResult(false, "Not supported")
     /** Public lists matching [query] (empty when the service has no list search). */
     suspend fun searchLists(query: String): List<TraktList> = emptyList()
+    /**
+     * This list is the service's watchlist itself (PunchPlay keeps it as a list). "Add to list…" already
+     * offers the watchlist first, so a list like this would show a second "Watchlist" there.
+     */
+    fun isWatchlist(list: TraktList): Boolean = false
 }
 
 /** The id [WatchlistAsList] gives a service's watchlist, so "Add to list…" can show it beside the real lists. */
