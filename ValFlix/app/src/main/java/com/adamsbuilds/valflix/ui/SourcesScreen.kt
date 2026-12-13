@@ -273,6 +273,12 @@ fun SourcesScreen(
     fun play(source: Source, automatic: Boolean = false, list: List<Source>? = null) {
         val q = query ?: return
         startedAutomatically = automatic
+        // Anything you pick counts as the start: once the search finishes, Remember source and Autoplay
+        // don't start a second player on top. (Picking a cloud file while the search ran did exactly that:
+        // the remembered copy of the same file opened over it, and leaving the second player uncovered the
+        // first one, still paused, whose stop saved an old progress point over the finished movie.)
+        autoplayed = true
+        autoplayWaiting = false
         resolveJob?.cancel()
         autoIndex = -1
         autoLaunchedUrl = null

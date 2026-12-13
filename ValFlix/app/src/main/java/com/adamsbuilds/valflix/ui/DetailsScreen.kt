@@ -423,7 +423,7 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
             }
 
             if (item.type == MediaType.TV && realSeasons.isNotEmpty()) {
-                item(key = "seasons") { SidewaysRow { Box(Modifier.section("seasons").onFocusChanged { f -> if (tv && f.hasFocus) pageTop() }) {
+                item(key = "seasons") { SidewaysRow { Column(Modifier.section("seasons").onFocusChanged { f -> if (tv && f.hasFocus) pageTop() }) {
                     // Coming into the season row from above or below lands on the season showing,
                     // so only Left/Right changes it. Hold OK on a season to mark all of it.
                     LazyRow(
@@ -453,8 +453,10 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                                 shape = RoundedCornerShape(50), scale = 1.05f, ring = false,
                             ) { focused ->
                                 val selected = s.number == seasonNo
+                                // Buttons are numbered ("Season 2"): TMDb's own names can be titles
+                                // ("The Silkworm") or "Series 2", which said nothing about the order.
                                 Text(
-                                    s.name,
+                                    seasonLabel(s.number),
                                     color = if (focused) Color.Black else if (selected) Color.White else VF.TextDim,
                                     fontWeight = FontWeight.SemiBold, fontSize = l.meta, maxLines = 1,
                                     modifier = Modifier
@@ -463,6 +465,14 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                                 )
                             }
                         }
+                    }
+                    // The season's own title, when it has one, just above its episodes.
+                    realSeasons.firstOrNull { it.number == seasonNo }?.let { cur -> seasonTitle(cur) }?.let { title ->
+                        Text(
+                            title, color = VF.TextDim, fontSize = l.meta, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = l.edge, end = l.edge, bottom = 2.dp),
+                        )
                     }
                 } } }
                 item(key = "episodes") { SidewaysRow { Box(Modifier.section("episodes").onFocusChanged { f -> if (tv && f.hasFocus) pageTop() }) {
@@ -765,4 +775,18 @@ private fun RatingChip(r: com.adamsbuilds.valflix.accounts.Rating) {
             Text("${r.label} ${r.text}", color = VF.Text, fontSize = l.meta, fontWeight = FontWeight.SemiBold, maxLines = 1)
         }
     }
+}
+
+/** A season button's label: "Specials" for season 0, otherwise "Season N". */
+private fun seasonLabel(number: Int): String = if (number == 0) "Specials" else "Season $number"
+
+/**
+ * TMDb's name for a season when it's a real title ("The Cuckoo's Calling", "Murder House"): shown above
+ * its episodes. Null when it only repeats the number ("Season 2", "Series 2", "Staffel 2") or is blank.
+ */
+internal fun seasonTitle(s: com.adamsbuilds.valflix.tmdb.SeasonInfo): String? {
+    val name = s.name.trim()
+    if (name.isEmpty() || name.equals("Specials", true)) return null
+    if (Regex("""^\D*?\s*0*${s.number}\s*$""").matches(name)) return null
+    return name
 }
