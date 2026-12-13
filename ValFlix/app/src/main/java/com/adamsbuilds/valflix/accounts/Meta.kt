@@ -438,7 +438,11 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         val o = tGet("${api}sync/last_activities", headers()).obj() ?: return null
         val m = o.optJSONObject("movies") ?: return null
         val e = o.optJSONObject("episodes") ?: return null
-        return listOf(m.str("watched_at"), m.str("paused_at"), e.str("watched_at"), e.str("paused_at")).joinToString("|") { it ?: "-" }
+        val sh = o.optJSONObject("shows")
+        val lists = o.optJSONObject("lists")
+        // Watchlist and list edits count too, so a change made on the website reloads those rows.
+        return listOf(m.str("watched_at"), m.str("paused_at"), e.str("watched_at"), e.str("paused_at"),
+            m.str("watchlisted_at"), sh?.str("watchlisted_at"), lists?.str("updated_at")).joinToString("|") { it ?: "-" }
     }
 
     // ---- Lists: yours, the ones you liked, and anyone's public lists ----

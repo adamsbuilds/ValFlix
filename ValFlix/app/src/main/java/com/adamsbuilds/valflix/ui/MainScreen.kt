@@ -71,6 +71,7 @@ import com.adamsbuilds.valflix.tmdb.MediaType
 import com.adamsbuilds.valflix.tmdb.Shelf
 import com.adamsbuilds.valflix.tmdb.Tmdb
 import kotlinx.coroutines.delay
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.foundation.layout.BoxScope
 import coil.request.ImageRequest
 import coil.imageLoader
@@ -269,6 +270,19 @@ private fun BrowseTab(key: String, grabFocus: Boolean = false, onGrabbed: () -> 
     // The row and place of the card focus is on, kept as you move, so a reload can put focus back there.
     var focusRow by remember(key) { mutableStateOf<String?>(null) }
     var focusIndex by remember(key) { mutableStateOf(-1) }
+
+    // Changes made elsewhere (the service's website, another device) show up without leaving the page: while
+    // ValFlix is on screen it asks the watch provider "anything changed?" every 5 minutes, and once on coming
+    // back to the app. One small request; the rows reload (quietly, focus kept) only when the answer is yes.
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(key) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            while (true) {
+                if (graph.watch.changedElsewhere()) Rows.invalidatePersonal()
+                delay(5 * 60_000L)
+            }
+        }
+    }
 
     LaunchedEffect(key, Rows.version) {
         launch { graph.watch.refresh() }

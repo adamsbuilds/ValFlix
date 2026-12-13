@@ -348,6 +348,9 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                             .focusProperties { enter = { dir -> if (dir == androidx.compose.ui.focus.FocusDirection.Up) playFocus else FocusRequester.Default } }
                             .focusGroup(),
                     ) {
+                        // On a show page, Down from any of these buttons (Play, Trailer, Watchlist, Favorite)
+                        // goes to the season row, landing on the season that's open, never past it to the episodes.
+                        val downToSeason = if (item.type == MediaType.TV) Modifier.focusProperties { down = selectedSeasonFocus() } else Modifier
                         val movieResumePoint = if (item.type == MediaType.MOVIE) remember(prefsVersion, graph.watch.movie(item.id)) { resumePoint(null) } else null
                         val label = when {
                             movieResumePoint != null -> "Resume " + movieResumePoint.label()
@@ -356,7 +359,7 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                         }
                         PillButton(label, Icons.Filled.PlayArrow, onClick = {
                             if (item.type == MediaType.MOVIE) start(null) else playShow()
-                        }, focusRequester = playFocus, primary = true)
+                        }, modifier = downToSeason, focusRequester = playFocus, primary = true)
                         if (d.trailerKeys.isNotEmpty()) {
                             PillButton(if (trailerLoading) "Loading…" else "Trailer", onClick = {
                                 if (!trailerLoading) scope.launch {
@@ -365,7 +368,7 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                                     trailerLoading = false
                                     if (!ok) Toast.makeText(context, "Couldn't play the trailer: " + (Trailers.lastError ?: "unknown error"), Toast.LENGTH_LONG).show()
                                 }
-                            })
+                            }, modifier = downToSeason)
                         }
                         if (provider.hasWatchlist) {
                             val onList = inWatchlist == true
@@ -387,6 +390,7 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                     }
                                 },
+                                modifier = downToSeason,
                             )
                         }
                         // Favorites (this device, Library): a heart, filled once it's a favorite.
@@ -400,6 +404,7 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                                     Toast.makeText(context, if (now) "Added to your favorites" else "Removed from your favorites", Toast.LENGTH_SHORT).show()
                                 }
                             },
+                            modifier = downToSeason,
                         )
                     }
                     // Nothing new to watch: when the next episode airs, or that you're caught up / it's finished.

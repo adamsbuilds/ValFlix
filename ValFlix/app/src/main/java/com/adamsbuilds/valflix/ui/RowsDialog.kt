@@ -71,6 +71,9 @@ fun RowsDialog(section: Section, onDismiss: () -> Unit) {
             val moved = now.count { r -> before.indexOfFirst { it.first == r.first } != now.indexOf(r) }
             val switched = now.count { r -> before.firstOrNull { it.first == r.first }?.second != r.second }
             AppLog.i("rows", "${section.label}: rows saved, ${now.count { it.second }} of ${now.size} shown ($switched switched, $moved moved)")
+            // The rows switched on, top to bottom (the page's next load logs which of them came up empty).
+            AppLog.i("rows", "${section.label} saved order: " + now.filter { it.second }.withIndex()
+                .joinToString(" · ") { (i, r) -> "${i + 1}. ${Rows.title(graph, r.first, section)}" })
         }
     }
     fun move(from: Int, to: Int) {

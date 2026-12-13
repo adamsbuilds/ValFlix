@@ -451,6 +451,21 @@ object Rows {
      * order) as each one finishes, once the first row is in, so a slow row doesn't hold up the page.
      * Returns the full set at the end, and logs how long the slowest rows took.
      */
+    private val loggedOrder = java.util.concurrent.ConcurrentHashMap<Section, String>()
+
+    /**
+     * The page's rows top to bottom, each with its count or "(empty, hidden)", logged when that picture
+     * changes: so a log shows what's at the top of a page and why a row you put there isn't showing.
+     */
+    private fun logOrder(graph: AppGraph, section: Section, ids: List<String>, done: Array<List<Shelf>?>) {
+        val line = ids.indices.joinToString(" · ") { i ->
+            val shelves = done[i].orEmpty()
+            val count = shelves.sumOf { it.items.size + (it.lists?.size ?: 0) }
+            "${i + 1}. ${rowTitle(graph, ids[i], section)} " + if (count == 0) "(empty, hidden)" else "($count)"
+        }
+        if (loggedOrder.put(section, line) != line) com.adamsbuilds.valflix.core.AppLog.i("rows", "${section.label} order: $line")
+    }
+
     suspend fun loadEach(graph: AppGraph, section: Section, onUpdate: (List<Shelf>) -> Unit): List<Shelf> = coroutineScope {
         val ids = layout(graph, section).filter { it.second }.map { it.first }
         val started = System.currentTimeMillis()
@@ -473,6 +488,7 @@ object Rows {
                 if (update != null) onUpdate(update)
             }
         }.forEach { it.await() }
+        logOrder(graph, section, ids, done)
         val total = System.currentTimeMillis() - started
         if (total >= 400) {
             val slowest = ids.indices.sortedByDescending { took[it] }.take(3)
