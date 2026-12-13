@@ -84,5 +84,16 @@ class RelayTest {
         assertFalse(comet, comet.contains("0123456789abcdef"))
         val sealed = com.adamsbuilds.valflix.scrape.AddonLinks.forLog("https://aio.example.com/stremio/a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8")
         assertTrue(sealed, sealed.contains("[config hidden]"))
+        // Base64 with "=" padding: once mistaken for key=value settings and logged whole. Made-up keys.
+        for (extra in listOf("", "x", "xy")) {
+            val padded = """{"api_key":"0000aaaa1111bbbb2222cccc3333dddd","provider":"premiumize","providerKey":"fakekey9999zzzz$extra"}"""
+            for (flags in listOf(android.util.Base64.DEFAULT, android.util.Base64.URL_SAFE)) {
+                val enc = android.util.Base64.encodeToString(padded.toByteArray(), flags or android.util.Base64.NO_WRAP)
+                val out = com.adamsbuilds.valflix.scrape.AddonLinks.forLog("https://addon.example.com/$enc/manifest.json")
+                assertFalse(out, out.contains("fakekey9999"))
+                assertFalse(out, out.contains("0000aaaa1111"))
+                assertFalse(out, out.contains(enc.take(20)))
+            }
+        }
     }
 }

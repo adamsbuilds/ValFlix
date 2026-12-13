@@ -148,11 +148,29 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
+    /** Replaced by a newer player while still open underneath it: closed without saving its spot or reporting it. */
+    @Volatile private var superseded = false
+
+    companion object {
+        /** The player on screen: only one at a time. */
+        private var current: java.lang.ref.WeakReference<PlayerActivity>? = null
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val url = intent.getStringExtra("url") ?: return finish()
+        // Only one player at a time. A second one opening over a player that's still open (not one already
+        // closing, like the last episode's) closes the old one quietly: left underneath, it came back when the
+        // new one was done, and closing it then saved its old spot over what had just been watched.
+        current?.get()?.takeIf { it !== this && !it.isFinishing && !it.isDestroyed }?.let { old ->
+            old.superseded = true
+            old.player?.pause()
+            AppLog.w("player", "a player was still open underneath: closed without saving its spot")
+            old.finish()
+        }
+        current = java.lang.ref.WeakReference(this)
         val title = intent.getStringExtra("title") ?: ""
         val subtitle = intent.getStringExtra("subtitle") ?: ""
         type = MediaType.of(intent.getStringExtra("type")) ?: MediaType.MOVIE
@@ -2412,7 +2430,7 @@ class PlayerActivity : ComponentActivity() {
         dur > 5 * 60_000 && (pos >= creditsAt(dur) || pos >= dur * 0.9)
 
     private fun saveProgress() {
-        if (trailer) return
+        if (trailer || superseded) return
         val (pos, dur) = spot() ?: return
         // An unmatched cloud file keeps its own resume point, apart from your titles' progress.
         if (tmdbId < 0) { graph.prefs.set("cloudpos.$tmdbId", if (isFinished(pos, dur)) "" else "$pos|$dur"); return }
@@ -2434,7 +2452,7 @@ class PlayerActivity : ComponentActivity() {
 
     private fun reportWatch() {
         // Unmatched cloud files (negative ids) aren't a title any service knows.
-        if (reported || trailer || tmdbId < 0) return
+        if (reported || trailer || tmdbId < 0 || superseded) return
         val (pos, dur) = spot() ?: return
         reported = true
         // Stopped at the credits: sent as fully watched, so the watch provider marks it watched too.
@@ -2610,7 +2628,8 @@ class PlayerActivity : ComponentActivity() {
             }
             com.adamsbuilds.valflix.tv.WatchNext.sync(this, graph.prefs)
         }
-        logFrames("end of playback")
+        logFrames(if (superseded) "closed, replaced by a newer player" else "end of playback")
+        if (current?.get() === this) current = null
         runCatching { (getSystemService(AUDIO_SERVICE) as android.media.AudioManager).unregisterAudioDeviceCallback(audioDevices) }
         player?.release()
         player = null

@@ -41,13 +41,15 @@ object AddonLinks {
     private fun maskSegment(raw: String): String {
         if (raw.isEmpty()) return raw
         val seg = runCatching { java.net.URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+        // A block of JSON in base64, checked first: base64 ends in "=" padding, which made padded blocks look
+        // like key=value settings, so they went into the log whole, keys and all.
+        // (Tried as sent too: decoding the address turns base64's "+" into a space.)
+        if (seg.length >= 16) (decodeJson(raw) ?: decodeJson(seg))?.let { return "[config: ${maskJson(it, null).toString().take(400)}]" }
         // key=value settings (Torrentio and friends).
         if ('=' in seg && seg.length > 3) {
             val sep = listOf('|', '&', ',', ';').firstOrNull { it in seg } ?: '|'
             return maskPairs(seg, sep)
         }
-        // A block of JSON in base64.
-        if (seg.length >= 16) decodeJson(seg)?.let { return "[config: ${maskJson(it, null).toString().take(400)}]" }
         // A long run of letters and digits with no words: encrypted settings, or a key on its own.
         if (looksOpaque(seg)) return "[config hidden]"
         return raw
@@ -56,7 +58,8 @@ object AddonLinks {
     private fun maskPairs(text: String, sep: Char): String = text.split(sep).joinToString(sep.toString()) { pair ->
         val k = pair.substringBefore('=', "")
         val v = pair.substringAfter('=', "")
-        if (k.isEmpty() || v.isEmpty()) return@joinToString pair
+        // Not a pair after all (a long block ending in "="): hidden unless it reads as plain words.
+        if (k.isEmpty() || v.trimEnd('=').isEmpty()) return@joinToString if (looksOpaque(pair.trimEnd('='))) "[config hidden]" else pair
         val debrid = DEBRIDS[k.lowercase()]
         when {
             debrid != null -> "$k=[$debrid key]"
