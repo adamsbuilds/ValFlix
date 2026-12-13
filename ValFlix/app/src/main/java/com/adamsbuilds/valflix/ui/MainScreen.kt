@@ -342,10 +342,15 @@ private fun BrowseTab(key: String, grabFocus: Boolean = false, onGrabbed: () -> 
                 }
             }
         }
+        // A card about one episode: that episode's title, plot and score (TMDb's season, kept an hour).
+        val epLoading = episodeOfCard(item)?.let { (s, e) ->
+            async { runCatching { graph.tmdb.season(item.id, s) }.getOrNull()?.firstOrNull { it.number == e } }
+        }
         // Wait a little for the details and logo; a slow answer doesn't hold the panel on the old title.
         val d = withTimeoutOrNull(500) { loading.await() }
-        heroInfo = HeroInfo(item, d)
-        if (d == null) heroInfo = HeroInfo(item, loading.await())
+        val ep = epLoading?.let { withTimeoutOrNull(300) { it.await() } }
+        heroInfo = HeroInfo(item, d, ep)
+        if (d == null || (epLoading != null && ep == null)) heroInfo = HeroInfo(item, d ?: loading.await(), ep ?: epLoading?.await())
     }
     if (grabFocus && shelves != null && restoreKey == null) {
         LaunchedEffect(Unit) {
@@ -564,8 +569,11 @@ internal val noAutoScroll = object : androidx.compose.foundation.gestures.BringI
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = 0f
 }
 
-/** A title for the info panel, with its details once they're in. */
-data class HeroInfo(val item: MediaItem, val details: Details?)
+/**
+ * A title for the info panel, with its details once they're in; for a card about one episode (Continue
+ * Watching, Next Episode), that episode too, so the panel shows its title, plot and TMDb score.
+ */
+data class HeroInfo(val item: MediaItem, val details: Details?, val episode: com.adamsbuilds.valflix.tmdb.Episode? = null)
 
 /** Title area above the rows: logo, info line and description, fading from one title to the next. */
 @Composable
@@ -573,13 +581,13 @@ fun Hero(info: HeroInfo?, modifier: Modifier) {
     val l = LocalLayout.current
     Crossfade(targetState = info, animationSpec = tween(250), label = "heroInfo", modifier = modifier.clipToBounds().padding(horizontal = l.edge)) { shown ->
         Box(Modifier.fillMaxSize()) {
-            if (shown != null) HeroBody(shown.item, shown.details)
+            if (shown != null) HeroBody(shown.item, shown.details, shown.episode)
         }
     }
 }
 
 @Composable
-private fun BoxScope.HeroBody(item: MediaItem, details: Details?) {
+private fun BoxScope.HeroBody(item: MediaItem, details: Details?, episode: com.adamsbuilds.valflix.tmdb.Episode? = null) {
     val l = LocalLayout.current
         Column(
             Modifier
@@ -602,12 +610,25 @@ private fun BoxScope.HeroBody(item: MediaItem, details: Details?) {
                 }
             }
             Spacer(Modifier.height(8.dp))
-            Text(metaLine(item, d), color = VF.TextDim, fontSize = l.meta, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // An episode card: the ★ is the episode's own TMDb score (none yet: no ★).
+            Text(metaLine(item, d, starRating = episode?.let { if (it.votes > 0) it.rating else 0.0 } ?: item.rating),
+                color = VF.TextDim, fontSize = l.meta, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(6.dp))
-            // Always the same height (4 lines on TV), scrolling when there's more.
-            AutoScrollText(
+            // Always the same height (4 lines on TV), scrolling when there's more. An episode card: its
+            // "S2 E4 · title" line, then its plot, in that same space.
+            val lines = if (l.isPhone) 3 else 4
+            if (episode != null) {
+                val lineH = with(androidx.compose.ui.platform.LocalDensity.current) { (l.body * 1.35f).toDp() }
+                Column(Modifier.height(lineH * lines + 2.dp)) {
+                    Text(episodeHeadline(episode), color = VF.Text, fontSize = l.body, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    AutoScrollText(
+                        episode.overview.ifBlank { item.overview }, color = VF.TextDim, fontSize = l.body, lineHeight = l.body * 1.35f,
+                        maxLines = lines - 1, fixedHeight = true,
+                    )
+                }
+            } else AutoScrollText(
                 item.overview, color = VF.TextDim, fontSize = l.body, lineHeight = l.body * 1.35f,
-                maxLines = if (l.isPhone) 3 else 4, fixedHeight = true,
+                maxLines = lines, fixedHeight = true,
             )
         }
 }
@@ -618,7 +639,7 @@ private fun BoxScope.HeroBody(item: MediaItem, details: Details?) {
  * spelled out (runtime or seasons already says which), and the score comes before the genres so a long
  * genre can't push it off.
  */
-fun metaLine(item: MediaItem, d: Details?, genres: Int = 1, star: Boolean = true): String {
+fun metaLine(item: MediaItem, d: Details?, genres: Int = 1, star: Boolean = true, starRating: Double = item.rating): String {
     val parts = mutableListOf<String>()
     val date = d?.item?.releaseDate?.ifBlank { null } ?: item.releaseDate
     val full = runCatching { java.time.LocalDate.parse(date.take(10)).format(java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy")) }.getOrNull()
@@ -631,7 +652,7 @@ fun metaLine(item: MediaItem, d: Details?, genres: Int = 1, star: Boolean = true
             parts += if (n == 1) "1 Season" else "$n Seasons"
         }
     }
-    if (star && item.rating > 0) parts += "★ %.1f".format(item.rating)
+    if (star && starRating > 0) parts += "★ %.1f".format(starRating)
     if (d != null) parts += mainGenres(d, genres)
     return parts.joinToString("  ·  ")
 }
@@ -656,4 +677,12 @@ private val GENRE_SHORT = mapOf(
 /** Notes Home has already shown this run, so coming back to Home doesn't repeat them. */
 object SignInNotes {
     @Volatile var traktTold = false
+}
+
+/** An episode card's line in the info panel: "S2 E4 · title", or just "S2 E4" when its name is only "Episode 4". */
+internal fun episodeHeadline(ep: com.adamsbuilds.valflix.tmdb.Episode): String {
+    val code = "S${ep.season} E${ep.number}"
+    val name = ep.name.trim()
+    val generic = name.isEmpty() || Regex("""(?i)^(episode|ep\.?)\s*0*${ep.number}$""").matches(name)
+    return if (generic) code else "$code  ·  $name"
 }

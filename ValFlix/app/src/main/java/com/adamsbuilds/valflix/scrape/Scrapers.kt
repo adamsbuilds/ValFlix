@@ -125,7 +125,24 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
 
     /** Add-ons the user added (Stremio-compatible manifest links). One URL per line. */
     fun customAddons(): List<String> = prefs.str("scraper.custom_addons").lines().map { it.trim() }.filter { it.isNotBlank() }
-    fun setCustomAddons(list: List<String>) = prefs.set("scraper.custom_addons", list.map { normalizeBase(it) }.filter { it.isNotBlank() }.distinct().joinToString("\n"))
+    fun setCustomAddons(list: List<String>) {
+        val kept = list.map { normalizeBase(it) }.filter { it.isNotBlank() }.distinct()
+        prefs.set("scraper.custom_addons", kept.joinToString("\n"))
+        // A removed add-on doesn't stay on the turned-off list (re-adding it turns it on).
+        val off = offAddons()
+        if (off.any { it !in kept }) prefs.set("scraper.addons_off", off.filter { it in kept }.joinToString("\n"))
+    }
+
+    /** Add-ons turned off: kept in the list and its order, but not searched. One URL per line. */
+    fun offAddons(): Set<String> = prefs.str("scraper.addons_off").lines().map { it.trim() }.filter { it.isNotBlank() }.toSet()
+    fun isAddonOn(base: String): Boolean = base !in offAddons()
+    fun setAddonOn(base: String, on: Boolean) {
+        val off = offAddons().let { if (on) it - base else it + base }
+        prefs.set("scraper.addons_off", off.filter { it in customAddons() }.joinToString("\n"))
+    }
+
+    /** The add-ons that are searched: those added and not turned off. */
+    fun activeAddons(): List<String> = offAddons().let { off -> customAddons().filter { it !in off } }
 
     companion object {
         fun normalizeBase(raw: String): String {
@@ -350,14 +367,15 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
     /** What's set up to search (for the log report); add-ons aren't named, only counted. */
     fun enabledNames(): List<String> =
         listOfNotNull(
-            if (customAddons().isNotEmpty()) "${customAddons().size} add-on(s)" else null,
+            if (customAddons().isNotEmpty()) "${activeAddons().size} add-on(s)" +
+                (offAddons().size.takeIf { it > 0 }?.let { " ($it off)" } ?: "") else null,
             if (torrents.active().isNotEmpty()) "${torrents.active().size} torrent indexer(s)" else null,
             if (easynews.active) "Easynews" else null,
             if (usenet.active().isNotEmpty()) "${usenet.active().size} Usenet indexer(s)" else null,
         )
 
     /** True when nothing at all is set up to find sources. */
-    fun nothingAdded(): Boolean = customAddons().isEmpty() && torrents.active().isEmpty() && !easynews.active && usenet.active().isEmpty()
+    fun nothingAdded(): Boolean = activeAddons().isEmpty() && torrents.active().isEmpty() && !easynews.active && usenet.active().isEmpty()
 
     private fun update(provider: String, count: Int, done: Boolean, failed: Boolean = false) {
         if (done) AppLog.add(if (failed) "W" else "I", "scraper", "$provider: ${if (failed) "failed" else "$count results"}")
@@ -392,7 +410,7 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
             jobs += Job("Usenet", byName = true, direct = { searchUsenet(indexers, queries, q, timeout) })
         }
         val labels = mutableListOf<String>()
-        customAddons().filter { !noId }.forEachIndexed { i, base ->
+        activeAddons().filter { !noId }.forEachIndexed { i, base ->
             // The add-on's own name ("Plexio"), not a piece of its address ("192" for a home server).
             var label = addonName(base) ?: hostLabel(base) ?: "Add-on ${i + 1}"
             if (label in labels) label = "$label ${labels.count { it == label || it.startsWith("$label ") } + 1}"

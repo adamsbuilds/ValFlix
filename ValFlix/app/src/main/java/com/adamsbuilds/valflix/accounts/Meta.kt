@@ -352,8 +352,12 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         }
 
     companion object {
-        /** Next episodes, kept briefly (it's one Trakt call per show). Dropped when something was watched. */
-        @Volatile private var nextCache: Pair<Long, List<RowEntry>>? = null
+        /**
+         * Next episodes (one Trakt call per show, ~5 s for 30 shows at Trakt's request pace), with the
+         * activity stamp they were worked out at. Kept while Trakt reports nothing new watched or hidden,
+         * up to an hour (so episodes that have just aired turn up). Dropped when something was watched here.
+         */
+        @Volatile private var nextCache: Triple<Long, String?, List<RowEntry>>? = null
 
         /** Something was just watched or marked: ask Trakt again next time. */
         fun dropNextCache() { nextCache = null }
@@ -383,9 +387,20 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         return out
     }
 
+    /** Whether anything was watched or hidden on Trakt since: its last activities, asked at most once a minute. */
+    private val nextStamp = ChangeStamp(60_000L) stamp@{
+        val o = tGet("${api}sync/last_activities", headers()).obj() ?: return@stamp null
+        listOf(o.optJSONObject("episodes")?.str("watched_at"), o.optJSONObject("shows")?.str("hidden_at"),
+            o.optJSONObject("seasons")?.str("hidden_at")).joinToString("|") { it ?: "-" }
+    }
+
     /** The next episode of each show you've been watching lately (skipping shows you hid on Trakt). */
     private suspend fun nextEpisodes(): List<RowEntry> {
-        nextCache?.takeIf { System.currentTimeMillis() - it.first < 90_000 }?.let { return it.second }
+        val stamp = nextStamp.current()
+        nextCache?.let { (at, was, list) ->
+            val age = System.currentTimeMillis() - at
+            if (age < 90_000 || (stamp != null && stamp == was && age < 3_600_000L)) return list
+        }
         val hidden = allPages("users/hidden/progress_watched?type=show", perPage = 250)?.objects().orEmpty()
             .mapNotNull { tmdbIdOf(it.optJSONObject("show")?.optJSONObject("ids")) }.toSet()
         val watched = allPages("sync/watched/shows?extended=noseasons")?.objects() ?: return emptyList()
@@ -404,7 +419,7 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
                 }
             }.mapNotNull { it.await() }
         }
-        nextCache = System.currentTimeMillis() to out
+        nextCache = Triple(System.currentTimeMillis(), stamp, out)
         return out
     }
 

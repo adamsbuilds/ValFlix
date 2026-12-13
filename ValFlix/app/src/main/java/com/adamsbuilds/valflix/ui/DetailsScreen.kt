@@ -347,7 +347,9 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                             )
                         } else Text(item.title, color = VF.Text, fontSize = l.heroTitle, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Spacer(Modifier.height(6.dp))
-                        Text(metaLine(item, d, genres = 2, star = !tmdbIcon), color = VF.TextDim, fontSize = l.meta, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(metaLine(item, d, genres = 2, star = !tmdbIcon,
+                            // With an episode focused, the ★ is that episode's TMDb score (none yet: no ★).
+                            starRating = focusedEp?.let { if (it.votes > 0) it.rating else 0.0 } ?: item.rating), color = VF.TextDim, fontSize = l.meta, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (ratings.isNotEmpty()) {
                             Spacer(Modifier.height(6.dp))
                             // An episode's ratings in the show's place; the row keeps the show's height so nothing below moves.
@@ -364,7 +366,7 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                         // The line above the plot: the show's tagline, or the focused episode's "S1 E2 · title".
                         // A show page on TV keeps that line (blank if there's no tagline) and three lines of plot
                         // whatever is shown, so moving onto and off the episodes never moves the page.
-                        val heading = if (ep != null) episodeHeading(ep) else d.tagline
+                        val heading = if (ep != null) episodeHeadline(ep) else d.tagline
                         if (heading.isNotBlank() || epAtTop) {
                             Spacer(Modifier.height(6.dp))
                             Text(heading.ifBlank { " " }, color = VF.Text, fontSize = l.body, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -839,12 +841,4 @@ internal fun seasonTitle(s: com.adamsbuilds.valflix.tmdb.SeasonInfo): String? {
     if (name.isEmpty() || name.equals("Specials", true)) return null
     if (Regex("""^\D*?\s*0*${s.number}\s*$""").matches(name)) return null
     return name
-}
-
-/** The line above a focused episode's plot: "S1 E2 · What Happened to Sam", or just "S1 E2" when its name is only "Episode 2". */
-private fun episodeHeading(ep: Episode): String {
-    val code = "S${ep.season} E${ep.number}"
-    val name = ep.name.trim()
-    val generic = name.isEmpty() || Regex("""(?i)^(episode|ep\.?)\s*0*${ep.number}$""").matches(name)
-    return if (generic) code else "$code  ·  $name"
 }

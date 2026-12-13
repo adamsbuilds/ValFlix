@@ -37,6 +37,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -228,14 +229,15 @@ private fun SectionChip(name: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SettingRow(title: String, value: String = "", detail: String? = null, onClick: () -> Unit) {
+private fun SettingRow(title: String, value: String = "", detail: String? = null, dimmed: Boolean = false, onClick: () -> Unit) {
     val l = LocalLayout.current
     Focusable(onClick = onClick, shape = RoundedCornerShape(12.dp), scale = 1.02f, ring = false, modifier = Modifier.fillMaxWidth()) { focused ->
         Row(
             Modifier.fillMaxWidth().background(if (focused) Color.White else VF.Glass).padding(horizontal = 18.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(Modifier.weight(1f)) {
+            // Dimmed: something turned off (an add-on that isn't searched).
+            Column(Modifier.weight(1f).alpha(if (dimmed && !focused) 0.5f else 1f)) {
                 Text(title, color = if (focused) Color.Black else VF.Text, fontSize = l.body, fontWeight = FontWeight.Medium, maxLines = 1)
                 if (detail != null) Text(detail, color = if (focused) Color.Black.copy(alpha = 0.6f) else VF.TextFaint, fontSize = l.small, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
@@ -358,7 +360,9 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
                     item(key = "addon:$url") {
                         val named by androidx.compose.runtime.produceState<String?>(null, url) { value = s.addonName(url) }
                         val title = named ?: url.removePrefix("https://").removePrefix("http://").substringBefore("/")
-                        SettingRow(title, "Edit", detail = url.take(70)) {
+                        // On or Off, not "Edit": OK opens the add-on's menu (edit, move, turn off, remove).
+                        val on = s.isAddonOn(url)
+                        SettingRow(title, if (on) "On" else "Off", detail = url.take(70), dimmed = !on) {
                             val edit = SettingsDialog.Input("Edit add-on", "Change the add-on's link (ending in manifest.json; stremio:// links work too).", "$url/manifest.json", long = true) { changed ->
                                 if (!changed.startsWith("http") && !changed.startsWith("stremio://")) "That doesn't look like an add-on link."
                                 else {
@@ -374,9 +378,11 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
                                 if (index > 0) add("up" to "Move up")
                                 if (index < addons.lastIndex) add("down" to "Move down")
                             }
-                            open(SettingsDialog.Choice(title, listOf("edit" to "Edit link") + moves + listOf("remove" to "Remove"), "") { pick ->
+                            val toggle = if (on) "off" to "Turn off" else "on" to "Turn on"
+                            open(SettingsDialog.Choice(title, listOf("edit" to "Edit link", toggle) + moves + listOf("remove" to "Remove"), "") { pick ->
                                 when (pick) {
                                     "edit" -> DialogChain.next = edit
+                                    "on", "off" -> s.setAddonOn(url, pick == "on")
                                     "up", "down" -> {
                                         val list = s.customAddons().toMutableList()
                                         val at = list.indexOf(url)
