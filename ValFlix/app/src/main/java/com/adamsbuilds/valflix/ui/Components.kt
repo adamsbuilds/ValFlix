@@ -782,6 +782,7 @@ fun AutoScrollText(
     active: Boolean = true,
     /** Always take [maxLines] of height, so things around it never shift as the text changes. */
     fixedHeight: Boolean = false,
+    textAlign: androidx.compose.ui.text.style.TextAlign = androidx.compose.ui.text.style.TextAlign.Start,
 ) {
     val density = androidx.compose.ui.platform.LocalDensity.current
     val maxHeight = with(density) { (lineHeight * maxLines).toDp() } + 2.dp
@@ -789,7 +790,7 @@ fun AutoScrollText(
     // Not user-scrollable (enabled = false), so it never steals focus or D-pad presses.
     val sized = if (fixedHeight) modifier.height(maxHeight) else modifier.heightIn(max = maxHeight)
     Box(sized.clipToBounds().verticalScroll(scroll, enabled = false)) {
-        Text(text, color = color, fontSize = fontSize, lineHeight = lineHeight)
+        Text(text, color = color, fontSize = fontSize, lineHeight = lineHeight, textAlign = textAlign)
     }
     LaunchedEffect(text, active, scroll.maxValue) {
         scroll.scrollTo(0)

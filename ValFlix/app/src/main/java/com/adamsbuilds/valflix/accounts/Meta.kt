@@ -203,6 +203,32 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         return null
     }
 
+    private val episodeRatingCache = java.util.concurrent.ConcurrentHashMap<Int, Pair<Long, Map<Pair<Int, Int>, Double>>>()
+
+    /**
+     * Trakt's score (0–10) for each rated episode of a show (season to episode), for the show page's ratings
+     * row when an episode is focused. One look-up per show, kept a day. Needs no sign-in, only ValFlix's Client ID.
+     */
+    suspend fun episodeRatings(tmdbId: Int): Map<Pair<Int, Int>, Double>? {
+        episodeRatingCache[tmdbId]?.takeIf { System.currentTimeMillis() - it.first < 24 * 3_600_000L }?.let { return it.second }
+        val found = Http.get("${api}search/tmdb/$tmdbId?type=show", headers(false)).arr() ?: return null
+        val traktId = (0 until found.length()).firstNotNullOfOrNull { i ->
+            found.optJSONObject(i)?.optJSONObject("show")?.optJSONObject("ids")?.optInt("trakt")?.takeIf { it > 0 }
+        } ?: return emptyMap()
+        val seasons = Http.get("${api}shows/$traktId/seasons?extended=full,episodes", headers(false)).arr() ?: return null
+        val out = HashMap<Pair<Int, Int>, Double>()
+        for (i in 0 until seasons.length()) {
+            val eps = seasons.optJSONObject(i)?.optJSONArray("episodes") ?: continue
+            for (j in 0 until eps.length()) {
+                val e = eps.optJSONObject(j) ?: continue
+                val r = e.optDouble("rating", 0.0)
+                if (r > 0 && e.optInt("votes", 0) > 0) out[e.optInt("season") to e.optInt("number")] = r
+            }
+        }
+        episodeRatingCache[tmdbId] = System.currentTimeMillis() to out
+        return out
+    }
+
     /**
      * When each of a show's episodes airs (season to episode -> epoch ms), as Trakt has it: exact times,
      * which TMDb doesn't have. Needs no sign-in, only ValFlix's own Client ID.
