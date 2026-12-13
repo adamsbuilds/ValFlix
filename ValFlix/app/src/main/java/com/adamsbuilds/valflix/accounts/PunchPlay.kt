@@ -33,6 +33,7 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
         signIn.forget()
         history.drop(); inProgress.drop(); planning.drop(); collection.drop()
         watchlistId = null; noWatchlist = false; planned = emptySet()
+        savedHistory = null; historyFile.delete()
     }
 
     override val needsRelink: Boolean get() = linked && signIn.rejected
@@ -170,6 +171,7 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
      */
     @Volatile private var changeCursor: String? = null
     @Volatile private var changeStamp = 0
+    @Volatile private var sampledChange = false
     private val activity = ChangeStamp(60_000L) stamp@{
         if (!linked) return@stamp null
         val known = changeCursor ?: prefs.str("punchplay.changes").ifBlank { null }
@@ -178,6 +180,12 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
         if (!r.ok && known != null && r.code in listOf(400, 404, 410)) r = get("me/sync/changes?limit=1")
         val o = r.obj() ?: return@stamp null
         val changes = o.optJSONArray("changes")?.length() ?: 0
+        // What one change looks like (PunchPlay's docs don't spell it out): a sample for the log, once a run,
+        // so removals made on the website can later be read from the feed instead of a daily full read.
+        if (changes > 0 && !sampledChange) {
+            sampledChange = true
+            AppLog.i("punchplay", "change feed sample: " + o.optJSONArray("changes")?.optJSONObject(0)?.toString()?.take(400))
+        }
         var next = o.str("nextCursor")
         // Something changed (or a fresh start): skip to the end of the feed, so the next check starts there.
         if (changes > 0 || known == null || o.optBoolean("resetRequired")) {
@@ -203,27 +211,73 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
     private val inProgress = Cached<List<JSONObject>>(3 * 60_000L, activity)
     private val planning = Cached<List<RowEntry>>(5 * 60_000L, activity)
 
-    private suspend fun hist(): History? = if (!linked) null else history.get {
+    /**
+     * Your history is kept on the device (punchplay_history.json): PunchPlay sends it 100 entries a page,
+     * which took 25 s for a big library on every start. Now only the newest pages are read, until one
+     * holds an entry already kept; everything is read again once a day, so removals made on the
+     * website are caught. Removals made in ValFlix are applied to the kept copy straight away.
+     */
+    private class SavedHistory(val entries: List<JSONObject>, val fullAt: Long)
+    @Volatile private var savedHistory: SavedHistory? = null
+    private val historyFile get() = java.io.File(prefs.filesDir, "punchplay_history.json")
+
+    private fun loadSavedHistory(): SavedHistory? = runCatching {
+        if (!historyFile.exists()) return null
+        val o = JSONObject(historyFile.readText())
+        SavedHistory(o.optJSONArray("entries")?.objects().orEmpty(), o.optLong("fullAt"))
+    }.getOrNull()
+
+    private fun keepHistory(sv: SavedHistory) {
+        savedHistory = sv
+        runCatching {
+            historyFile.writeText(JSONObject().put("fullAt", sv.fullAt)
+                .put("entries", JSONArray().apply { sv.entries.forEach { put(it) } }).toString())
+        }
+    }
+
+    /** Takes entries off the kept copy after ValFlix removed them on PunchPlay. */
+    private fun forgetHistory(gone: (JSONObject) -> Boolean) {
+        val sv = savedHistory ?: return
+        keepHistory(SavedHistory(sv.entries.filterNot(gone), sv.fullAt))
+    }
+
+    private fun historyKey(e: JSONObject): String =
+        e.str("id") ?: "${titleId(e)}|${sxe(e)}|${at(e)}"
+
+    private fun historyOf(entries: List<JSONObject>): History {
         val movies = HashMap<Int, Long>()
         val episodes = HashMap<Int, HashMap<String, Long>>()
-        val entries = mutableListOf<JSONObject>()
+        entries.forEach { e ->
+            val id = titleId(e) ?: return@forEach
+            if (isEpisode(e)) sxe(e)?.let { (s, n) -> episodes.getOrPut(id) { HashMap() }["$s:$n"] = maxOf(episodes[id]?.get("$s:$n") ?: 0L, at(e)) }
+            else movies[id] = maxOf(movies[id] ?: 0L, at(e))
+        }
+        return History(movies, episodes, entries)
+    }
+
+    private suspend fun hist(): History? = if (!linked) null else history.get {
+        val kept = savedHistory ?: loadSavedHistory()
+        val full = kept == null || System.currentTimeMillis() - kept.fullAt > 24 * 3600_000L
+        val known: Set<String> = if (full) emptySet() else kept!!.entries.mapTo(HashSet()) { historyKey(it) }
+        val fresh = mutableListOf<JSONObject>()
         var cursor: String? = null
         var pages = 0
-        var ok = false
+        var met = false
         do {
             val r = get("me/history?limit=100" + (cursor?.let { "&cursor=${it.urlEncode()}" } ?: ""))
             // Every page or none: a history cut short would take check marks away.
             val o = r.obj() ?: return@get null
-            ok = true
-            o.optJSONArray("items")?.objects()?.forEach { e ->
-                entries += e
-                val id = titleId(e) ?: return@forEach
-                if (isEpisode(e)) sxe(e)?.let { (s, n) -> episodes.getOrPut(id) { HashMap() }["$s:$n"] = at(e) }
-                else movies[id] = maxOf(movies[id] ?: 0L, at(e))
+            for (e in o.optJSONArray("items")?.objects().orEmpty()) {
+                if (historyKey(e) in known) { met = true; break }
+                fresh += e
             }
+            if (met) break
             cursor = o.str("nextCursor")
         } while (cursor != null && ++pages < 40)
-        if (ok) History(movies, episodes, entries) else null
+        val sv = if (met) SavedHistory(fresh + kept!!.entries, kept.fullAt) else SavedHistory(fresh, System.currentTimeMillis())
+        keepHistory(sv)
+        AppLog.i("punchplay", if (met) "history: ${fresh.size} new entries, the rest kept on the device" else "history: read in full, ${fresh.size} entries")
+        historyOf(sv.entries)
     }
 
     private suspend fun progressItems(): List<JSONObject> = if (!linked) emptyList() else inProgress.get {
@@ -417,15 +471,19 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
         if (!linked) return false
         val ok = when {
             type == MediaType.MOVIE -> send("DELETE", "title/movie/$tmdbId/history", null).ok
+                .also { if (it) forgetHistory { e -> titleId(e) == tmdbId && !isEpisode(e) } }
             // One episode: remove its own history entries.
             season != null && episode != null -> {
                 val entries = hist()?.entries.orEmpty().filter { titleId(it) == tmdbId && isEpisode(it) && sxe(it) == (season to episode) }
                 entries.mapNotNull { it.int("id") }.map { send("DELETE", "watch-history/$it", null).ok }.all { it }
+                    .also { if (it) forgetHistory { e -> titleId(e) == tmdbId && isEpisode(e) && sxe(e) == (season to episode) } }
             }
             season != null -> send("DELETE", "title/show/$tmdbId/season/$season/watch", null).ok
+                .also { if (it) forgetHistory { e -> titleId(e) == tmdbId && isEpisode(e) && sxe(e)?.first == season } }
             else -> {
                 val seasons = hist()?.episodes?.get(tmdbId)?.keys?.map { it.substringBefore(':').toInt() }?.distinct().orEmpty()
                 seasons.map { send("DELETE", "title/show/$tmdbId/season/$it/watch", null).ok }.all { it }
+                    .also { if (it) forgetHistory { e -> titleId(e) == tmdbId && isEpisode(e) } }
             }
         }
         changed()

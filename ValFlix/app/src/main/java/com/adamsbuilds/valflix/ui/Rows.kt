@@ -163,7 +163,7 @@ private val ANIME_ROWS = listOf(
 
 /**
  * Every row ValFlix can show, by id: personal rows (from the watch provider and ValFlix's own resume
- * points), "svc:<service>:<row>" (one linked service's own version of a personal row), "lists:<service>"
+ * points), "svc:<service>:<collection row>" (one linked service's collection), "lists:<service>"
  * (a service's lists as tiles), "mdblist" (your MDBList lists), "fav_*" (your favorites), and TMDb rows
  * ("tmdb:<path>" or "tx:<name>").
  */
@@ -195,8 +195,11 @@ object Rows {
 
     private fun kindsOf(id: String): List<RowKind>? = personal[id]?.let { listOf(it) } ?: animePersonal[id]
 
-    /** Rows only Trakt has: offered (switched off) once Trakt is linked. */
-    private val traktOnly = setOf("collection_movies", "collection_shows", "anime_collection", "trakt_lists", "trakt_liked")
+    /**
+     * Collections aren't a watch-provider row: Trakt, PunchPlay and MDBList each keep their own, so each
+     * linked one offers its own ("svc:trakt:collection_movies"), and there's no generic Collection row.
+     */
+    private val collectionRows = setOf("collection_movies", "collection_shows", "anime_collection")
 
     /** Which sections a row belongs in. */
     private fun fits(id: String, section: Section) = when (id) {
@@ -228,15 +231,52 @@ object Rows {
         else graph.trakt.cachedMyLists().map { "tl:${it.user}/${it.id}" }
 
     /**
-     * Each linked service's own rows ("svc:simkl:watchlist_movies"), offered switched off at the end,
-     * so you can show another service's watchlist or history beside the watch provider's.
+     * Each linked service's collection ("svc:trakt:collection_movies"), offered switched off, only while
+     * that service is linked. Every other personal row has one generic version that follows the watch provider.
      */
     private fun serviceRowIds(graph: AppGraph, section: Section): List<String> =
         graph.providers.linkedServices().flatMap { t ->
-            (personal.keys + animePersonal.keys)
-                .filter { id -> fits(id, section) && kindsOf(id).orEmpty().any { it in t.rowKinds } }
+            collectionRows.filter { id -> fits(id, section) && kindsOf(id).orEmpty().any { it in t.rowKinds } }
                 .map { "svc:${t.id}:$it" }
         }
+
+    /** Whose collection an old generic Collection row becomes: the watch provider's if it has one, else the first linked one. */
+    private fun collectionOwner(graph: AppGraph): String? {
+        val has = { t: com.adamsbuilds.valflix.accounts.WatchTracker -> t.linked && com.adamsbuilds.valflix.accounts.RowKind.COLLECTION_MOVIES in t.rowKinds }
+        return graph.providers.current.takeIf(has)?.id ?: graph.providers.linkedServices().firstOrNull(has)?.id
+    }
+
+    /**
+     * Layouts saved before Dec 2026 could hold a named copy of every personal row ("svc:punchplay:watchlist_movies")
+     * and generic Collection rows. A named copy of the watch provider's row, switched on, becomes the generic row in
+     * that spot; named copies of other services' rows go (they weren't kept up to date); a generic Collection row
+     * becomes the watch provider's own (or the first linked service with one). Where a row ends up twice, the
+     * higher one stays, unless only the lower one was switched on. Its Sort By order comes along.
+     */
+    private fun migrate(graph: AppGraph, raw: List<Pair<String, Boolean>>): List<Pair<String, Boolean>> {
+        val provider = graph.providers.current.id
+        val owner = collectionOwner(graph)
+        val out = ArrayList<Pair<String, Boolean>>()
+        for ((id, on) in raw) {
+            val parts = id.split(":")
+            val mapped = when {
+                id in collectionRows -> owner?.let { "svc:$it:$id" }
+                parts.size == 3 && parts[0] == "svc" && parts[2] !in collectionRows -> parts[2].takeIf { parts[1] == provider && on }
+                else -> id
+            } ?: continue
+            if (mapped != id && sortOf(graph.prefs, mapped).isBlank()) sortOf(graph.prefs, id).takeIf { it.isNotBlank() }?.let { graph.prefs.set("rowsort.$mapped", it) }
+            val at = out.indexOfFirst { it.first == mapped }
+            if (at < 0) out += mapped to on
+            else if (!out[at].second && on) { out.removeAt(at); out += mapped to true }
+        }
+        return out
+    }
+
+    private fun isLegacy(id: String): Boolean {
+        if (id in collectionRows) return true
+        val parts = id.split(":")
+        return parts.size == 3 && parts[0] == "svc" && parts[2] !in collectionRows
+    }
 
     /** MDBList and PunchPlay lists as a row of tiles ("lists:mdblist"), Home and Library. */
     private fun listRowIds(graph: AppGraph, section: Section): List<String> =
@@ -275,7 +315,7 @@ object Rows {
     }
 
     fun title(graph: AppGraph, id: String, section: Section): String {
-        serviceRow(graph, id)?.let { (t, row) -> return "${t.name} · ${title(graph, row, if (row.startsWith("anime_")) Section.ANIME else Section.HOME)}" }
+        serviceRow(graph, id)?.let { (t, row) -> return "${t.name} · ${title(graph, row, section)}" }
         if (id.startsWith("lists:")) return "My ${graph.listService(id.removePrefix("lists:"))?.name ?: ""} lists".replace("  ", " ")
         if (id.startsWith("cloud:")) return "${graph.sources.cloud.service(id.removePrefix("cloud:"))?.name ?: "Debrid"} Cloud"
         return baseTitle(graph, id, section)
@@ -314,10 +354,9 @@ object Rows {
         "movies_progress" -> "Movies you stopped part-way through"
         "movies_recent", "shows_recent", "anime_recent" -> "From your watch history"
         "watchlist_movies", "watchlist_shows", "anime_watchlist" -> "From your watch provider"
-        "recs_movies", "recs_shows", "anime_recs" -> "From Trakt, when it's your watch provider"
+        "recs_movies", "recs_shows", "anime_recs" -> "Recommendations from your watch provider"
         "fav_movies", "fav_shows", "fav_anime" -> "Titles you favorited, newest first (kept on this device)"
         "mdblist" -> "Up to four of your MDBList lists"
-        "collection_movies", "collection_shows", "anime_collection" -> "Your Trakt collection, newest first"
         "trakt_lists" -> "All your Trakt lists in one row; pick one to open it"
         "trakt_liked" -> "Lists you liked on Trakt in one row; pick one to open it"
         "tx:movie_dark_fantasy", "tx:tv_dark_fantasy", "tx:anime_dark_fantasy" -> "Fantasy TMDb tags dark fantasy or sword and sorcery"
@@ -329,7 +368,7 @@ object Rows {
         else -> when {
             id.startsWith("tmdb:") || id.startsWith("tx:") -> "From TMDb"
             id.startsWith("tl:") -> "Your Trakt list"
-            id.startsWith("svc:") -> "Straight from this service, whichever is your watch provider"
+            id.startsWith("svc:") -> "Your collection on this service, newest first"
             id.startsWith("lists:") -> "All your lists from this service in one row; pick one to open it"
             id.startsWith("cloud:") -> "Videos in this debrid's cloud (Scrape debrid cloud), matched to titles where they can be"
             else -> null
@@ -339,10 +378,9 @@ object Rows {
     /** Every row a section can show right now (some only once a service is linked). */
     private fun offered(graph: AppGraph, section: Section): List<String> {
         val ids = ArrayList<String>()
-        ids += (personal.keys + animePersonal.keys + favoriteRows)
-            .filter { fits(it, section) && (it !in traktOnly || graph.trakt.linked) }
+        ids += (personal.keys + animePersonal.keys + favoriteRows).filter { fits(it, section) && it !in collectionRows }
         if (graph.trakt.linked) ids += listOf("trakt_lists", "trakt_liked").filter { fits(it, section) }
-        ids += "mdblist"
+        if (graph.mdblist.linked) ids += "mdblist"
         ids += tmdbRows(graph, section).map { it.id }
         ids += ownListIds(graph, section)
         ids += serviceRowIds(graph, section)
@@ -365,7 +403,7 @@ object Rows {
                 t("movie/popular"), t("tv/popular")) +
                 off(t("movie/now_playing"), t("tv/on_the_air")) +
                 on(t("movie/top_rated"), t("tv/top_rated")) +
-                off("movies_progress", "movies_recent", "shows_recent", "collection_movies", "collection_shows", "trakt_lists", "trakt_liked",
+                off("movies_progress", "movies_recent", "shows_recent", "trakt_lists", "trakt_liked",
                     "tl:*", "mdblist", "lists:mdblist", "lists:punchplay", "svc:*", "tx:home_ufc_events", "tx:home_ufc_fight_night")
             Section.MOVIES -> on("movies_progress", "movies_recent", "watchlist_movies", t("trending/movie/week"), t("movie/popular")) +
                 off(t("movie/now_playing"), t("movie/upcoming")) +
@@ -377,7 +415,7 @@ object Rows {
                 off(t(genre("movie", 10402)), t(genre("movie", 9648))) +
                 on(t(genre("movie", 10749)), t(genre("movie", 878)), t(genre("movie", 53))) +
                 off("tx:movie_true_crime", t(genre("movie", 10752)), t(genre("movie", 37))) +
-                on("recs_movies") + off("mdblist", "collection_movies", "svc:*")
+                on("recs_movies") + off("mdblist", "svc:*")
             Section.TV -> on("shows_next", "shows_recent", "watchlist_shows", t("trending/tv/week"), t("tv/popular"), t("tv/airing_today"),
                 t("tv/on_the_air"), t("tv/top_rated")) +
                 off(t(genre("tv", 10759))) + on(t(genre("tv", 16)), t(genre("tv", 35)), t(genre("tv", 80))) +
@@ -385,16 +423,16 @@ object Rows {
                 off("tx:tv_epic_fantasy", t(genre("tv", 10751)), t(genre("tv", 10762)), t(genre("tv", 9648)), t(genre("tv", 10763))) +
                 on(t(genre("tv", 10764)), t(genre("tv", 10765))) +
                 off(t(genre("tv", 10766)), t(genre("tv", 10767)), "tx:tv_true_crime", t(genre("tv", 10768)), t(genre("tv", 37))) +
-                on("recs_shows") + off("mdblist", "collection_shows", "svc:*")
+                on("recs_shows") + off("mdblist", "svc:*")
             Section.ANIME -> off("continue") + on("shows_next", "anime_recent", "anime_watchlist", ANIME_TRENDING, "tx:anime_popular") +
                 off("tx:anime_today", "tx:anime_season") +
                 on("tx:anime_top", "tx:anime_movies_popular", "tx:anime_movies_top", "anime_recs") +
                 off("tx:anime_action", "tx:anime_comedy", "tx:anime_crime", "tx:anime_dark_fantasy", "tx:anime_drama", "tx:anime_epic_fantasy",
                     "tx:anime_family", "tx:anime_fantasy_movies", "tx:anime_horror_movies", "tx:anime_kids", "tx:anime_mystery",
-                    "tx:anime_romance_movies", "tx:anime_scifi", "anime_collection", "mdblist", "svc:*")
+                    "tx:anime_romance_movies", "tx:anime_scifi", "mdblist", "svc:*")
             Section.LIBRARY -> on("fav_movies", "fav_shows", "fav_anime", "cloud:*", "continue", "watchlist_movies", "watchlist_shows") +
-                off("shows_next", "shows_recent", "movies_progress", "movies_recent", "recs_movies", "recs_shows", "collection_movies",
-                    "collection_shows", "svc:*", "trakt_lists", "trakt_liked", "tl:*", "mdblist", "lists:mdblist", "lists:punchplay")
+                off("shows_next", "shows_recent", "movies_progress", "movies_recent", "recs_movies", "recs_shows",
+                    "svc:*", "trakt_lists", "trakt_liked", "tl:*", "mdblist", "lists:mdblist", "lists:punchplay")
         }
     }
 
@@ -418,8 +456,14 @@ object Rows {
     fun layout(graph: AppGraph, section: Section): List<Pair<String, Boolean>> {
         val defaults = defaults(graph, section)
         val known = defaults.map { it.first }.toSet()
-        val saved = graph.prefs.str("rows.${section.key}").split(",").filter { it.isNotBlank() }
+        var raw = graph.prefs.str("rows.${section.key}").split(",").filter { it.isNotBlank() }
             .map { if (it.startsWith("-")) it.drop(1) to false else it to true }
+        if (raw.any { isLegacy(it.first) }) {
+            raw = migrate(graph, raw)
+            save(graph.prefs, section, raw)
+            com.adamsbuilds.valflix.core.AppLog.i("rows", "${section.label}: named service rows folded into the generic ones")
+        }
+        val saved = raw
             .filter { it.first in known }
             .distinctBy { it.first }
         if (saved.isEmpty()) return defaults
@@ -446,11 +490,6 @@ object Rows {
     /** Loads a section's shown rows in order (empty rows are left out). */
     suspend fun load(graph: AppGraph, section: Section): List<Shelf> = loadEach(graph, section) {}
 
-    /**
-     * Loads a section's shown rows all at once, handing over the rows that are in so far (in their
-     * order) as each one finishes, once the first row is in, so a slow row doesn't hold up the page.
-     * Returns the full set at the end, and logs how long the slowest rows took.
-     */
     private val loggedOrder = java.util.concurrent.ConcurrentHashMap<Section, String>()
 
     /**
@@ -466,6 +505,11 @@ object Rows {
         if (loggedOrder.put(section, line) != line) com.adamsbuilds.valflix.core.AppLog.i("rows", "${section.label} order: $line")
     }
 
+    /**
+     * Loads a section's shown rows all at once, handing over the rows that are in so far (in their
+     * order) as each one finishes, once the first row is in, so a slow row doesn't hold up the page.
+     * Returns the full set at the end, and logs how long the slowest rows took.
+     */
     suspend fun loadEach(graph: AppGraph, section: Section, onUpdate: (List<Shelf>) -> Unit): List<Shelf> = coroutineScope {
         val ids = layout(graph, section).filter { it.second }.map { it.first }
         val started = System.currentTimeMillis()
