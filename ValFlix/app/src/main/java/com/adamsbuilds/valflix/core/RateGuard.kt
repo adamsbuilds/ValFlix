@@ -116,6 +116,9 @@ object RateGuard {
         }
     }
 
+    /** The last 50-request step of each daily allowance that was logged. */
+    private val allowanceSeen = ConcurrentHashMap<String, Long>()
+
     /** The last refusal or error each service gave (for saying why a link didn't come). */
     private class Problem(val at: Long, val text: String)
     private val problems = ConcurrentHashMap<String, Problem>()
@@ -134,6 +137,13 @@ object RateGuard {
         // Running low: slow this service down until its window resets.
         val remaining = r.header("x-ratelimit-remaining")?.toLongOrNull()
         val limit = r.header("x-ratelimit-limit")?.toLongOrNull()
+        // Daily allowances (Simkl, MDBList): logged every 50 used, and on each new run, so a log shows how
+        // fast it goes and when something else (another device or app on the same account) used some.
+        if (lane != null && remaining != null && limit != null && limit in 1..100_000 && lane.service in setOf("Simkl", "MDBList")) {
+            val step = remaining / 50
+            val was = allowanceSeen.put(lane.service, step)
+            if (was == null || was != step) AppLog.i("limits", "${lane.service}: $remaining of $limit requests left today")
+        }
         if (lane != null && remaining != null && limit != null && limit > 0 && remaining <= maxOf(3L, limit / 20)) {
             val reset = resetAt(r) ?: (now + 60_000)
             if (lane.slowUntil < now) AppLog.w("limits", "${lane.service}: $remaining of $limit requests left, slowing down")

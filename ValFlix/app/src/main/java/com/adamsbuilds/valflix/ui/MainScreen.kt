@@ -330,10 +330,14 @@ private fun BrowseTab(key: String, grabFocus: Boolean = false, onGrabbed: () -> 
         if (reloading && restoreKey != null && !restoreDone) launch { delay(1_500); if (!restoreDone) restoreDone = true }
     }
     // Logo, runtime and genres for the hero once focus rests on an item (TV only; touch screens have no hero).
-    LaunchedEffect(hero?.key(), tvLayout) {
+    // Keyed by the card's episode too: the same show's episode card in another row (Next Episode below
+    // Recently Watched) is a different card for the panel.
+    LaunchedEffect(hero?.let { it.key() + "|" + it.subtitle }, tvLayout) {
         if (!tvLayout) return@LaunchedEffect
         val item = hero ?: return@LaunchedEffect
-        if (heroInfo == null) heroInfo = HeroInfo(item, null)
+        val epCode = episodeOfCard(item)
+        val epKey = epCode?.let { (s, e) -> "${item.id}:$s:$e" }
+        if (heroInfo == null) heroInfo = HeroInfo(item, null, epKey?.let { heroEpisodes[it] })
         delay(200)
         val loading = async {
             graph.tmdb.details(item.type, item.id)?.also { d ->
@@ -343,8 +347,12 @@ private fun BrowseTab(key: String, grabFocus: Boolean = false, onGrabbed: () -> 
             }
         }
         // A card about one episode: that episode's title, plot and score (TMDb's season, kept an hour).
-        val epLoading = episodeOfCard(item)?.let { (s, e) ->
-            async { runCatching { graph.tmdb.season(item.id, s) }.getOrNull()?.firstOrNull { it.number == e } }
+        val epLoading = epCode?.let { (s, e) ->
+            async {
+                epKey?.let { heroEpisodes[it] }
+                    ?: runCatching { graph.tmdb.season(item.id, s) }.getOrNull()?.firstOrNull { it.number == e }
+                        ?.also { ep -> epKey?.let { heroEpisodes[it] = ep } }
+            }
         }
         // Wait a little for the details and logo; a slow answer doesn't hold the panel on the old title.
         val d = withTimeoutOrNull(500) { loading.await() }
@@ -569,6 +577,9 @@ internal val noAutoScroll = object : androidx.compose.foundation.gestures.BringI
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = 0f
 }
 
+/** Episodes already shown in the info panel, so coming back to a card shows its episode at once. */
+private val heroEpisodes = java.util.concurrent.ConcurrentHashMap<String, com.adamsbuilds.valflix.tmdb.Episode>()
+
 /**
  * A title for the info panel, with its details once they're in; for a card about one episode (Continue
  * Watching, Next Episode), that episode too, so the panel shows its title, plot and TMDb score.
@@ -610,19 +621,21 @@ private fun BoxScope.HeroBody(item: MediaItem, details: Details?, episode: com.a
                 }
             }
             Spacer(Modifier.height(8.dp))
-            // An episode card: the ★ is the episode's own TMDb score (none yet: no ★).
-            Text(metaLine(item, d, starRating = episode?.let { if (it.votes > 0) it.rating else 0.0 } ?: item.rating),
+            // An episode card: the ★ is the episode's own TMDb score (none, or not in yet: no ★). Never the
+            // show's plot or score, even for the moment before the episode is in.
+            val epCode = episodeOfCard(item)
+            Text(metaLine(item, d, starRating = episode?.let { if (it.votes > 0) it.rating else 0.0 } ?: if (epCode != null) 0.0 else item.rating),
                 color = VF.TextDim, fontSize = l.meta, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(6.dp))
             // Always the same height (4 lines on TV), scrolling when there's more. An episode card: its
             // "S2 E4 · title" line, then its plot, in that same space.
             val lines = if (l.isPhone) 3 else 4
-            if (episode != null) {
+            if (episode != null || epCode != null) {
                 val lineH = with(androidx.compose.ui.platform.LocalDensity.current) { (l.body * 1.35f).toDp() }
                 Column(Modifier.height(lineH * lines + 2.dp)) {
-                    Text(episodeHeadline(episode), color = VF.Text, fontSize = l.body, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(episode?.let { episodeHeadline(it) } ?: "S${epCode!!.first} E${epCode.second}", color = VF.Text, fontSize = l.body, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     AutoScrollText(
-                        episode.overview.ifBlank { item.overview }, color = VF.TextDim, fontSize = l.body, lineHeight = l.body * 1.35f,
+                        episode?.overview?.ifBlank { item.overview }.orEmpty(), color = VF.TextDim, fontSize = l.body, lineHeight = l.body * 1.35f,
                         maxLines = lines - 1, fixedHeight = true,
                     )
                 }

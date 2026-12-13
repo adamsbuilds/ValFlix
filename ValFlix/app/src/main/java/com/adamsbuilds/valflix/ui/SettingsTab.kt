@@ -254,6 +254,9 @@ private fun LazyListScope.header(text: String) {
     }
 }
 
+/** Account names shown on the Accounts page, with when they were asked (cleared when unlinked). */
+private val accountStatuses = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, String>>()
+
 private fun mask(s: String) = if (s.isBlank()) "Not set" else if (s.length <= 8) "••••" else s.take(4) + "••••" + s.takeLast(4)
 
 @Composable
@@ -272,7 +275,12 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
             else -> emptyList()
         }
         targets.forEach { t ->
-            val st = if (!t.linked) "Not linked" else (runCatching { t.status() }.getOrNull() ?: "Linked")
+            val st = if (!t.linked) { accountStatuses.remove(t.id); "Not linked" } else {
+                // Asked again only after 10 minutes: any setting changed (even by ValFlix itself) refreshes
+                // this page, and each ask is a request from the service's daily allowance (Simkl: 500).
+                val held = accountStatuses[t.id]?.takeIf { System.currentTimeMillis() - it.first < 10 * 60_000L }?.second
+                held ?: (runCatching { t.status() }.getOrNull()?.also { accountStatuses[t.id] = System.currentTimeMillis() to it } ?: "Linked")
+            }
             statuses[t.id] = if (t.needsRelink) "Sign-in expired" else st
         }
     }

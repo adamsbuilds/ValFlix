@@ -52,22 +52,40 @@ fun SendLogDialog(onDismiss: () -> Unit) {
     val fieldFocus = remember { FocusRequester() }
     val okFocus = remember { FocusRequester() }
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val view = androidx.compose.ui.platform.LocalView.current
+    var sending by remember { mutableStateOf(false) }
+
+    /**
+     * Closes the keyboard while the text box is still there. On the Shield the keyboard stayed up once
+     * the box went away (until Send or Back was pressed on it again), so the box loses focus first, the
+     * keyboard is told to close every way Android offers, and the box only goes a moment later.
+     */
+    fun closeKeyboard() {
+        focusManager.clearFocus(force = true)
+        keyboard?.hide()
+        runCatching { androidx.core.view.ViewCompat.getWindowInsetsController(view)?.hide(androidx.core.view.WindowInsetsCompat.Type.ime()) }
+        runCatching {
+            val imm = context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+            imm.hideSoftInputFromWindow(view.windowToken, 0)
+            (context as? android.app.Activity)?.window?.decorView?.windowToken?.let { imm.hideSoftInputFromWindow(it, 0) }
+        }
+    }
 
     fun send() {
         if (issue.isBlank()) { needText = true; return }
-        // Close the keyboard first: on the Shield it stayed up after the text box went away, until Send
-        // or Back was pressed on it again. Asked twice, as some TV keyboards only listen to the second.
-        keyboard?.hide()
-        runCatching {
-            (context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
-                .hideSoftInputFromWindow(view.windowToken, 0)
-        }
-        stage = SendStage.SENDING
+        // Send pressed again on a keyboard that stayed up: don't send the log twice.
+        if (sending) return
+        sending = true
+        closeKeyboard()
         scope.launch {
+            kotlinx.coroutines.delay(250)
+            stage = SendStage.SENDING
+            closeKeyboard()
             val report = withContext(Dispatchers.IO) { AppLog.report(context, graph) }
             val sent = runCatching { AppLog.send(issue, report) }.getOrNull()
             if (sent != null) { code = sent; stage = SendStage.SENT } else stage = SendStage.FAILED
+            sending = false
         }
     }
 

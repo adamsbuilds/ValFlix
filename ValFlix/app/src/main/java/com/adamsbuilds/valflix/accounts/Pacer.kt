@@ -77,9 +77,14 @@ class ChangeStamp(private val gapMs: Long = 60_000L, private val fetch: suspend 
     @Volatile private var at = 0L
     @Volatile private var value: String? = null
 
-    /** The current stamp, or null when the service didn't answer (then nothing counts as unchanged). */
+    /**
+     * The current stamp, or null when the service didn't answer (then nothing counts as unchanged). No
+     * answer is kept for 30 seconds too, so a page of rows doesn't ask a busy or paused service once per row.
+     */
     suspend fun current(): String? = lock.withLock {
-        if (value != null && System.currentTimeMillis() - at < gapMs) return@withLock value
+        val age = System.currentTimeMillis() - at
+        if (value != null && age < gapMs) return@withLock value
+        if (value == null && at != 0L && age < minOf(gapMs, 30_000L)) return@withLock null
         val fresh = runCatching { fetch() }.getOrNull()
         at = System.currentTimeMillis()
         value = fresh
