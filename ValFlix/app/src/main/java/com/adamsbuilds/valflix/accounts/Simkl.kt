@@ -212,8 +212,12 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
      * library, read nothing when it says nothing changed, and after the first full read ask only for
      * what changed since then (date_from). One request at a time. The library is kept on the device, so
      * restarting ValFlix doesn't read it all again.
+     *
+     * Asked at most every 15 minutes (Simkl's own advice for TV and phone apps): a free account has 500
+     * requests a day, shared by every device and every app linked to it. A change made in ValFlix asks
+     * again straight away; one made elsewhere (the website, another app) shows within 15 minutes.
      */
-    private val activity = ChangeStamp(2 * 60_000L) stamp@{
+    private val activity = ChangeStamp(15 * 60_000L) stamp@{
         if (!linked) return@stamp null
         get("sync/activities").takeIf { it.ok }?.body
     }
@@ -221,8 +225,26 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
     override suspend fun activityStamp(): String? =
         activity.current()?.let { runCatching { JSONObject(it).str("all") }.getOrNull() ?: it }
 
-    /** The saved library: per type ("movies", "shows", "anime") its items and the activity times they're from. */
-    private class Saved(val items: MutableMap<String, List<JSONObject>>, val stamps: MutableMap<String, String>, val removed: MutableMap<String, String>)
+    /**
+     * The saved library: per type ("movies", "shows", "anime") its items, the list times they're from
+     * ([stamps]: Plan to Watch, Watching, Completed, On Hold, Dropped), when something was last taken off
+     * ([removed]), and the time to ask for changes from next ([since]).
+     */
+    private class Saved(
+        val items: MutableMap<String, List<JSONObject>>,
+        val stamps: MutableMap<String, String>,
+        val removed: MutableMap<String, String>,
+        val since: MutableMap<String, String>,
+    )
+
+    /**
+     * What a type's lists look like in Simkl's activities: the times of its watchlists. Not its "all",
+     * which also moves on resume points and ratings (neither is in the library), and never Simkl's
+     * overall "all" in its place: for a type you haven't used Simkl says null, and falling back to the
+     * overall time made every change anywhere read movies, shows and anime again (3 requests, not 1).
+     */
+    private fun listsStamp(a: JSONObject?): String =
+        listOf("plantowatch", "watching", "completed", "hold", "dropped").joinToString("|") { a?.str(it) ?: "-" }
 
     private val libLock = kotlinx.coroutines.sync.Mutex()
     @Volatile private var saved: Saved? = null
@@ -240,12 +262,15 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
         val items = HashMap<String, List<JSONObject>>()
         val stamps = HashMap<String, String>()
         val removed = HashMap<String, String>()
+        val since = HashMap<String, String>()
         types.forEach { (t, _) ->
             items[t] = o.optJSONArray(t)?.objects().orEmpty()
             o.optJSONObject("stamps")?.str(t)?.let { stamps[t] = it }
             o.optJSONObject("removed")?.str(t)?.let { removed[t] = it }
+            // Saved by an earlier version: its stamp was the time to ask from.
+            (o.optJSONObject("since")?.str(t) ?: stamps[t]?.takeIf { '|' !in it })?.let { since[t] = it }
         }
-        Saved(items, stamps, removed)
+        Saved(items, stamps, removed, since)
     }.getOrNull()
 
     private fun writeSaved(sv: Saved) {
@@ -254,6 +279,7 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
             types.forEach { (t, _) -> o.put(t, JSONArray().apply { sv.items[t].orEmpty().forEach { put(it) } }) }
             o.put("stamps", JSONObject().apply { sv.stamps.forEach { (k, v) -> put(k, v) } })
             o.put("removed", JSONObject().apply { sv.removed.forEach { (k, v) -> put(k, v) } })
+            o.put("since", JSONObject().apply { sv.since.forEach { (k, v) -> put(k, v) } })
             val tmp = java.io.File(store.path + ".tmp")
             tmp.writeText(o.toString())
             tmp.renameTo(store)
@@ -289,19 +315,24 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
             if (actBody == null) return@withLock sv?.let { asLibrary(it) }
             if (sv != null && actBody == checkedStamp) return@withLock asLibrary(sv)
             val act = runCatching { JSONObject(actBody) }.getOrNull() ?: return@withLock sv?.let { asLibrary(it) }
-            val next = sv ?: Saved(HashMap(), HashMap(), HashMap())
+            val next = sv ?: Saved(HashMap(), HashMap(), HashMap(), HashMap())
             var complete = true
-            var reads = 0
+            val read = mutableListOf<String>()
             for ((t, actKey) in types) {
                 val a = act.optJSONObject(actKey)
-                val all = a?.str("all") ?: act.str("all") ?: continue
+                val lists = listsStamp(a)
                 val removedAt = a?.str("removed_from_list").orEmpty()
                 val had = sv != null && next.items.containsKey(t) && next.stamps[t] != null
-                if (had && next.stamps[t] == all) continue
+                if (had && next.stamps[t] == lists && next.removed[t].orEmpty() == removedAt) continue
+                // A type never used on Simkl (all its times null): nothing to read.
+                if (lists == listsStamp(null) && removedAt.isEmpty()) {
+                    next.items[t] = emptyList(); next.stamps[t] = lists; next.removed[t] = ""
+                    continue
+                }
                 // Something was taken off the library, or nothing's saved yet: read this type in full.
-                val full = !had || removedAt != next.removed[t].orEmpty()
-                val got = pull(t, if (full) null else next.stamps[t])
-                reads++
+                val full = !had || removedAt != next.removed[t].orEmpty() || next.since[t] == null
+                val got = pull(t, if (full) null else next.since[t])
+                read += if (full) "$t in full" else t
                 if (got == null) { complete = false; continue }
                 if (full) next.items[t] = got
                 else if (got.isNotEmpty()) {
@@ -310,13 +341,15 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
                     got.forEach { o -> byId[simklIdOf(o) ?: o.toString()] = o }
                     next.items[t] = byId.values.toList()
                 }
-                next.stamps[t] = all
+                next.stamps[t] = lists
                 next.removed[t] = removedAt
+                (a?.str("all") ?: act.str("all"))?.let { next.since[t] = it }
             }
             saved = next
-            if (reads > 0) {
+            if (read.isNotEmpty() || sv == null) {
                 writeSaved(next)
-                AppLog.i("simkl", "library: ${if (sv == null) "read in full" else "read what changed"} ($reads of 3 types" + if (complete) ")" else ", some didn't answer)")
+                AppLog.i("simkl", "library: ${if (sv == null) "first read" else "read what changed"}: ${read.joinToString().ifEmpty { "nothing on Simkl yet" }}" +
+                    if (complete) "" else " (some didn't answer)")
             }
             if (complete) checkedStamp = actBody
             asLibrary(next)
@@ -337,8 +370,12 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
         get("sync/playback").arr()?.objects()
     }.orEmpty()
 
-    /** Something changed on Simkl (ValFlix just wrote to it): ask its activities again next time. */
-    private fun changed() { checkedStamp = null; activity.drop(); playback.drop() }
+    /**
+     * Something changed on Simkl (ValFlix just wrote to it): ask its activities again next time. Resume
+     * points are read again too only when the change could touch them ([playbackToo]); a watchlist edit
+     * can't, and Simkl's activities say anyway if they moved.
+     */
+    private fun changed(playbackToo: Boolean = true) { checkedStamp = null; activity.drop(); if (playbackToo) playback.drop() }
 
     private fun movieId(o: JSONObject) = tmdbIdOf(o.optJSONObject("movie")?.optJSONObject("ids"))
     private fun showId(o: JSONObject) = tmdbIdOf(o.optJSONObject("show")?.optJSONObject("ids"))
@@ -458,12 +495,45 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
         return items.any { (if (type == MediaType.MOVIE) movieId(it) else showId(it)) == tmdbId && it.optString("status") == "plantowatch" }
     }
 
-    private fun item(type: MediaType, tmdbId: Int): Pair<String, JSONObject> =
-        (if (type == MediaType.MOVIE) "movies" else "shows") to JSONObject().put("ids", JSONObject().put("tmdb", tmdbId))
+    private suspend fun item(type: MediaType, tmdbId: Int): Pair<String, JSONObject> =
+        (if (type == MediaType.MOVIE) "movies" else "shows") to JSONObject().put("ids", idsFor(type, tmdbId))
+
+    /**
+     * The ids to send Simkl for a title: its own Simkl id as well as the TMDb one. A TMDb number alone
+     * can be a movie or a show on Simkl ("for TV, specify type", its docs say), so a show could be
+     * matched to a movie with the same number, or not at all. The Simkl id comes from /redirect, which
+     * doesn't count against the daily allowance.
+     */
+    private suspend fun idsFor(type: MediaType, tmdbId: Int): JSONObject {
+        val ids = JSONObject().put("tmdb", tmdbId)
+        runCatching { simklIdFor(type == MediaType.MOVIE, tmdbId) }.getOrNull()?.let { ids.put("simkl", it) }
+        return ids
+    }
+
+    /**
+     * Whether Simkl took a write. It answers 201 even when it couldn't match the title (listed under
+     * "not_found"), so that's checked and logged: a mark that "didn't stick" shows up in the log.
+     */
+    private fun took(what: String, r: HttpResult): Boolean {
+        if (!r.ok) return false
+        val o = r.obj() ?: return true
+        val nf = o.optJSONObject("not_found")
+        val missed = nf?.keys()?.asSequence()?.sumOf { nf.optJSONArray(it)?.length() ?: 0 } ?: 0
+        val added = o.optJSONObject("added")
+        val kinds = added?.optJSONArray("statuses")?.objects()?.mapNotNull { it.optJSONObject("response")?.let { x -> listOfNotNull(x.str("simkl_type"), x.str("status")).joinToString(" ") } }.orEmpty()
+        if (missed > 0) {
+            AppLog.w("simkl", "$what: Simkl didn't find it (${nf.toString().take(200)})")
+            return false
+        }
+        AppLog.i("simkl", "$what: done" + (added?.let { a ->
+            listOf("movies", "shows", "episodes").mapNotNull { k -> a.optInt(k, 0).takeIf { it > 0 }?.let { "$it $k" } }.joinToString(prefix = " · ").takeIf { it != " · " }.orEmpty()
+        } ?: "") + if (kinds.isNotEmpty()) " · as ${kinds.distinct().joinToString()}" else "")
+        return true
+    }
 
     override suspend fun addToWatchlist(type: MediaType, tmdbId: Int): Boolean {
         val (key, o) = item(type, tmdbId)
-        return post("sync/add-to-list", JSONObject().put(key, JSONArray().put(o.put("to", "plantowatch")))).ok.also { changed() }
+        return took("add $key $tmdbId to Plan to Watch", post("sync/add-to-list", JSONObject().put(key, JSONArray().put(o.put("to", "plantowatch"))))).also { changed(playbackToo = false) }
     }
 
     override suspend fun rate(type: MediaType, tmdbId: Int, rating: Int?): Boolean =
@@ -473,14 +543,14 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
     override suspend fun removeFromWatchlist(type: MediaType, tmdbId: Int): Boolean {
         if (inWatchlist(type, tmdbId) != true) return false
         val (key, o) = item(type, tmdbId)
-        return post("sync/history/remove", JSONObject().put(key, JSONArray().put(o))).ok.also { changed() }
+        return took("take $key $tmdbId off Plan to Watch", post("sync/history/remove", JSONObject().put(key, JSONArray().put(o)))).also { changed(playbackToo = false) }
     }
 
     // ---- Watched / unwatched / progress ----
 
     /** A movie, or a show with the episodes given (season by season). */
-    private fun historyBody(type: MediaType, tmdbId: Int, episodes: List<Pair<Int, Int>>?): JSONObject {
-        val ids = JSONObject().put("tmdb", tmdbId)
+    private suspend fun historyBody(type: MediaType, tmdbId: Int, episodes: List<Pair<Int, Int>>?): JSONObject {
+        val ids = idsFor(type, tmdbId)
         if (type == MediaType.MOVIE) return JSONObject().put("movies", JSONArray().put(JSONObject().put("ids", ids)))
         // Simkl numbers anime by AniDB; this tells it our season/episode numbers are TV-style and to map them.
         val show = JSONObject().put("ids", ids).put("use_tvdb_anime_seasons", true)
@@ -501,14 +571,16 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
     override suspend fun markWatched(type: MediaType, tmdbId: Int, season: Int?, episode: Int?): Boolean {
         if (!linked) return false
         val eps = if (type == MediaType.MOVIE) null else episodesFor(tmdbId, season, episode).ifEmpty { return false }
-        return post("sync/history", historyBody(type, tmdbId, eps)).ok.also { changed() }
+        val what = "mark ${if (type == MediaType.MOVIE) "movie" else "show"} $tmdbId watched" + (eps?.let { " (${it.size} episode${if (it.size == 1) "" else "s"})" } ?: "")
+        return took(what, post("sync/history", historyBody(type, tmdbId, eps))).also { changed() }
     }
 
     override suspend fun markUnwatched(type: MediaType, tmdbId: Int, season: Int?, episode: Int?): Boolean {
         if (!linked) return false
         // A whole show with no episodes listed takes it off Simkl entirely, which is what "unwatched" means there.
         val eps = if (type == MediaType.MOVIE || season == null) null else episodesFor(tmdbId, season, episode)
-        return post("sync/history/remove", historyBody(type, tmdbId, eps)).ok.also { changed() }
+        val what = "mark ${if (type == MediaType.MOVIE) "movie" else "show"} $tmdbId unwatched" + (eps?.let { " (${it.size} episode${if (it.size == 1) "" else "s"})" } ?: "")
+        return took(what, post("sync/history/remove", historyBody(type, tmdbId, eps))).also { changed() }
     }
 
     override suspend fun clearPlayback(type: MediaType, tmdbId: Int, season: Int?, episode: Int?) {
@@ -533,12 +605,12 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
         if (!linked) return false
         val ok = if (event.progressPct >= 80) {
             val eps = if (event.type == MediaType.MOVIE) null else listOfNotNull(event.season?.let { s -> event.episode?.let { s to it } })
-            post("sync/history", historyBody(event.type, event.tmdbId, eps)).ok
+            took("watched ${if (event.type == MediaType.MOVIE) "movie" else "show"} ${event.tmdbId}", post("sync/history", historyBody(event.type, event.tmdbId, eps)))
         } else if (event.progressPct >= 2) {
             val body = JSONObject().put("progress", Math.round(event.progressPct * 100) / 100.0)
-            if (event.type == MediaType.MOVIE) body.put("movie", JSONObject().put("ids", JSONObject().put("tmdb", event.tmdbId)))
+            if (event.type == MediaType.MOVIE) body.put("movie", JSONObject().put("ids", idsFor(event.type, event.tmdbId)))
             else {
-                body.put("show", JSONObject().put("ids", JSONObject().put("tmdb", event.tmdbId)).put("use_tvdb_anime_seasons", true))
+                body.put("show", JSONObject().put("ids", idsFor(event.type, event.tmdbId)).put("use_tvdb_anime_seasons", true))
                 body.put("episode", JSONObject().put("season", event.season).put("number", event.episode))
             }
             post("scrobble/pause", body).ok
