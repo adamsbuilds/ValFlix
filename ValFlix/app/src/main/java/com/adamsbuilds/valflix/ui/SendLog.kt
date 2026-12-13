@@ -51,9 +51,18 @@ fun SendLogDialog(onDismiss: () -> Unit) {
     var needText by remember { mutableStateOf(false) }
     val fieldFocus = remember { FocusRequester() }
     val okFocus = remember { FocusRequester() }
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val view = androidx.compose.ui.platform.LocalView.current
 
     fun send() {
         if (issue.isBlank()) { needText = true; return }
+        // Close the keyboard first: on the Shield it stayed up after the text box went away, until Send
+        // or Back was pressed on it again. Asked twice, as some TV keyboards only listen to the second.
+        keyboard?.hide()
+        runCatching {
+            (context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                .hideSoftInputFromWindow(view.windowToken, 0)
+        }
         stage = SendStage.SENDING
         scope.launch {
             val report = withContext(Dispatchers.IO) { AppLog.report(context, graph) }
