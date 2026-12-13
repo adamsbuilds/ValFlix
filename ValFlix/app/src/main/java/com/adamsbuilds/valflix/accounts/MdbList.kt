@@ -309,7 +309,30 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
         if (activitiesMissing || !linked) return@stamp null
         val r = authed { reads.call { Http.get(url("sync/last_activities"), headers(), timeoutSec = 20) } }
         if (r.code == 404) { activitiesMissing = true; AppLog.i("mdblist", "no last activities here: lists refresh by time") }
-        r.takeIf { it.ok }?.body
+        r.takeIf { it.ok }?.body?.also { logActivityChange(it) }
+    }
+
+    /**
+     * Which parts of MDBList's last activities changed (the first 5 changes a run). MDBList reported a
+     * change about every minute while nothing was being changed, reloading rows each time: this shows
+     * which field moves on its own, so it can be left out of the check.
+     */
+    @Volatile private var lastActivities: JSONObject? = null
+    @Volatile private var loggedChanges = 0
+    private fun logActivityChange(body: String) {
+        val now = runCatching { JSONObject(body) }.getOrNull() ?: return
+        val before = lastActivities
+        lastActivities = now
+        if (before == null || loggedChanges >= 5) return
+        fun flat(o: JSONObject, prefix: String = ""): Map<String, String> = buildMap {
+            o.keys().forEach { k -> o.optJSONObject(k)?.let { putAll(flat(it, "$prefix$k.")) } ?: put("$prefix$k", o.opt(k).toString()) }
+        }
+        val a = flat(before)
+        val b = flat(now)
+        val moved = (a.keys + b.keys).filter { a[it] != b[it] }
+        if (moved.isEmpty()) return
+        loggedChanges++
+        AppLog.i("mdblist", "last activities changed: " + moved.take(6).joinToString { "$it ${a[it]} -> ${b[it]}" })
     }
 
     override suspend fun activityStamp(): String? = if (linked) activity.current() else null
