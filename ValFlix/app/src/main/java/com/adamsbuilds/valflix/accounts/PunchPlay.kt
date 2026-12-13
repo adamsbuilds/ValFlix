@@ -392,7 +392,9 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
             RowKind.MOVIES_IN_PROGRESS -> pausedEntries().filter { it.type == MediaType.MOVIE }
             RowKind.MOVIES_RECENT -> hist()?.movies?.map { (id, t) -> RowEntry(MediaType.MOVIE, id, at = t) }?.sortedByDescending { it.at }
             RowKind.SHOWS_RECENT -> hist()?.episodes?.mapNotNull { (show, eps) ->
-                val (last, t) = eps.maxByOrNull { it.value } ?: return@mapNotNull null
+                // Latest watched; among episodes watched at the same moment (history brought in at once), the furthest.
+                val (last, t) = eps.entries.maxWithOrNull(compareBy<Map.Entry<String, Long>>({ it.value },
+                    { it.key.substringBefore(':').toIntOrNull() ?: 0 }, { it.key.substringAfter(':').toIntOrNull() ?: 0 })) ?: return@mapNotNull null
                 val (s, e) = last.split(":").map { it.toInt() }
                 RowEntry(MediaType.TV, show, s, e, null, t)
             }?.sortedByDescending { it.at }
