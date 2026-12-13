@@ -14,7 +14,7 @@ import org.json.JSONObject
 
 /**
  * PunchPlay.tv, signed in with a device code: history, resume points, Continue Watching, the
- * watchlist ("Planning") and lists, all by TMDb id. Refresh tokens rotate on every use and an old one
+ * Watchlist (PunchPlay's own Watchlist list, plus titles marked "Planning") and lists, all by TMDb id. Refresh tokens rotate on every use and an old one
  * ends the whole connection, so renewals go through [SignIn]. Some response shapes aren't spelled out
  * in PunchPlay's docs, so they're read leniently and anything unexpected is written to the log.
  */
@@ -32,6 +32,7 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
         changeCursor = null
         signIn.forget()
         history.drop(); inProgress.drop(); planning.drop(); collection.drop()
+        watchlistId = null; noWatchlist = false; planned = emptySet()
     }
 
     override val needsRelink: Boolean get() = linked && signIn.rejected
@@ -286,18 +287,46 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
         RowEntry(MediaType.TV, show, s, e, null, at(o))
     }
 
+    /** PunchPlay's Watchlist is a list of its own, flagged isWatchlist in your lists; its id, once found. */
+    @Volatile private var watchlistId: String? = null
+    /** Set once your lists have been read and none was the Watchlist, so they aren't read again for it. */
+    @Volatile private var noWatchlist = false
+    private suspend fun watchlistListId(): String? = watchlistId ?: if (noWatchlist) null else run {
+        if (myLists().isNotEmpty() && watchlistId == null) noWatchlist = true
+        watchlistId
+    }
+
+    /** Titles marked "Planning" (how ValFlix kept the watchlist before it read PunchPlay's own Watchlist). */
+    @Volatile private var planned: Set<Ref> = emptySet()
+
+    /**
+     * Your watchlist: the titles on PunchPlay's Watchlist (the one its website shows), plus any marked
+     * "Planning", so nothing added by an older ValFlix drops out of sight. All or nothing, like history.
+     */
     private suspend fun planningEntries(): List<RowEntry> = if (!linked) emptyList() else planning.get {
         val out = mutableListOf<RowEntry>()
+        watchlistListId()?.let { wid ->
+            val r = get("lists/$wid")
+            val detail = r.obj()?.let { it.optJSONObject("data") ?: it.optJSONObject("list") ?: it } ?: return@get null
+            detail.optJSONArray("items")?.objects()?.forEach { o ->
+                val tid = o.int("tmdbId", "sourceId") ?: return@forEach
+                out += RowEntry(kindOf(o), tid, at = timeOf(o, "addedAt", "createdAt"))
+            }
+        }
+        val plan = mutableSetOf<Ref>()
         var page = 1
         while (page <= 10) {
             val o = get("me/watch-status?status=PLANNING&pageSize=100&page=$page").obj() ?: return@get null
             o.optJSONArray("items")?.objects()?.forEach { e ->
                 val tid = e.int("tmdbId") ?: return@forEach
-                out += RowEntry(kindOf(e), tid, at = timeOf(e, "updatedAt"))
+                val ref = kindOf(e) to tid
+                plan += ref
+                if (out.none { it.type == ref.first && it.tmdbId == tid }) out += RowEntry(ref.first, tid, at = timeOf(e, "updatedAt"))
             }
             if (!o.optBoolean("hasMore")) break
             page++
         }
+        planned = plan
         out
     }.orEmpty()
 
@@ -329,11 +358,30 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
     override suspend fun inWatchlist(type: MediaType, tmdbId: Int): Boolean? =
         if (!linked) null else planningEntries().any { it.type == type && it.tmdbId == tmdbId }
 
-    override suspend fun addToWatchlist(type: MediaType, tmdbId: Int): Boolean =
-        send("PATCH", "title/${typePath(type)}/$tmdbId/interact", JSONObject().put("showStatus", "PLANNING")).ok.also { planning.drop() }
+    /** Adds to PunchPlay's Watchlist (the list its website shows); "Planning" only if that list can't be found. */
+    override suspend fun addToWatchlist(type: MediaType, tmdbId: Int): Boolean {
+        if (!linked) return false
+        val wid = watchlistListId()
+            ?: return send("PATCH", "title/${typePath(type)}/$tmdbId/interact", JSONObject().put("showStatus", "PLANNING")).ok.also { planning.drop() }
+        val body = JSONObject().put("kind", typePath(type)).put("sourceId", tmdbId).put("title", titleInfo(type, tmdbId).first)
+        return send("POST", "lists/$wid/items", body).ok.also { planning.drop() }
+    }
 
-    override suspend fun removeFromWatchlist(type: MediaType, tmdbId: Int): Boolean =
-        send("PATCH", "title/${typePath(type)}/$tmdbId/interact", JSONObject().put("showStatus", JSONObject.NULL)).ok.also { planning.drop() }
+    /** Takes the title off PunchPlay's Watchlist, and clears a "Planning" mark on it if it has one. */
+    override suspend fun removeFromWatchlist(type: MediaType, tmdbId: Int): Boolean {
+        if (!linked) return false
+        planningEntries()
+        var ok = true
+        watchlistListId()?.let { wid ->
+            listEntries(wid).firstOrNull { it.first == (type to tmdbId) }?.second?.let { itemId ->
+                ok = send("DELETE", "lists/$wid/items/$itemId", null).ok
+            }
+        }
+        if ((type to tmdbId) in planned)
+            ok = send("PATCH", "title/${typePath(type)}/$tmdbId/interact", JSONObject().put("showStatus", JSONObject.NULL)).ok && ok
+        planning.drop()
+        return ok
+    }
 
     // ---- Watched / unwatched / progress ----
 
@@ -464,6 +512,7 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
             val lid = o.str("id") ?: return@mapNotNull null
             goneLists -= lid
             // PunchPlay's own flag is isDynamicList; lists synced from elsewhere carry externalSource.
+            if (o.optBoolean("isWatchlist")) watchlistId = lid
             val readOnly = o.optBoolean("isDynamicList") || o.optBoolean("isDynamic") || o.str("externalSource") != null
             TraktList(
                 o.optString("name").ifBlank { "Untitled list" }, "", "", lid,
