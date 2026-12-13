@@ -61,7 +61,7 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
     override fun unlink() {
         prefs.remove("mdblist.key", "mdblist.token", "mdblist.refresh", "mdblist.expires")
         signIn.forget()
-        watched.drop(); playback.drop(); watchlist.drop()
+        watched.drop(); playback.drop(); watchlist.drop(); collection.drop(); recs.drop()
     }
 
     override val needsRelink: Boolean get() = token.isNotBlank() && signIn.rejected
@@ -368,6 +368,78 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
         if (ok) out else null
     }.orEmpty()
 
+    private val collection = Cached<List<RowEntry>>(30 * 60_000L, activity)
+
+    /** The movies and shows you collected on MDBList (sync/collection, read like Trakt's): a show once, dated by its newest item. */
+    private suspend fun collectionEntries(): List<RowEntry> = if (!linked) emptyList() else collection.get {
+        val movies = LinkedHashMap<Int, Long>()
+        val shows = LinkedHashMap<Int, Long>()
+        var cursor: String? = null
+        var pages = 0
+        do {
+            val res = get("sync/collection?limit=1000" + (cursor?.let { "&cursor=${it.urlEncode()}" } ?: ""))
+            // Every page or none, like the watched list.
+            val o = res.obj() ?: run { AppLog.w("mdblist", "collection: couldn't read it (${res.code})"); return@get null }
+            o.optJSONArray("movies")?.objects()?.forEach { e ->
+                tmdbIdOf(e.optJSONObject("movie")?.optJSONObject("ids"))?.let { movies[it] = maxOf(movies[it] ?: 0L, timeOf(e, "collected_at", "last_collected_at", "added_at")) }
+            }
+            o.optJSONArray("shows")?.objects()?.forEach { e ->
+                tmdbIdOf(e.optJSONObject("show")?.optJSONObject("ids"))?.let { shows[it] = maxOf(shows[it] ?: 0L, timeOf(e, "last_collected_at", "collected_at", "added_at")) }
+            }
+            o.optJSONArray("episodes")?.objects()?.forEach { e ->
+                val ids = e.optJSONObject("episode")?.optJSONObject("show")?.optJSONObject("ids") ?: e.optJSONObject("show")?.optJSONObject("ids")
+                tmdbIdOf(ids)?.let { shows[it] = maxOf(shows[it] ?: 0L, timeOf(e, "collected_at", "last_collected_at", "added_at")) }
+            }
+            cursor = o.optJSONObject("pagination")?.str("next_cursor")
+        } while (cursor != null && ++pages < 20)
+        AppLog.i("mdblist", "collection: ${movies.size} movies, ${shows.size} shows")
+        movies.map { (id, at) -> RowEntry(MediaType.MOVIE, id, at = at) } + shows.map { (id, at) -> RowEntry(MediaType.TV, id, at = at) }
+    }.orEmpty()
+
+    /**
+     * MDBList's recommendations, for the Recommended rows when MDBList is the watch provider. Its sections
+     * come from lists/recommended: supporters get their own ("Recommended", "Because You Watched"), every
+     * account gets "Rising Fast" (what's climbing on MDBList, the same for everyone). The first section
+     * that answers is used, and kept 6 hours to spare the daily request allowance.
+     */
+    private val recs = Cached<List<RowEntry>>(6 * 3600_000L)
+
+    private fun entryOf(o: JSONObject): RowEntry? {
+        val type = when ((o.str("mediatype") ?: o.str("media_type") ?: o.str("type")).orEmpty().lowercase()) {
+            "show", "tv", "series" -> MediaType.TV
+            else -> MediaType.MOVIE
+        }
+        val inner = o.optJSONObject("movie") ?: o.optJSONObject("show")
+        val tid = (o.optJSONObject("ids") ?: inner?.optJSONObject("ids"))?.let { tmdbIdOf(it) }
+            ?: o.optString("tmdb_id").toIntOrNull() ?: o.optString("id").toIntOrNull() ?: return null
+        return RowEntry(if (o.has("show")) MediaType.TV else type, tid)
+    }
+
+    private suspend fun recommendations(): List<RowEntry> = if (!linked) emptyList() else recs.get {
+        val listed = get("lists/recommended")
+        val sections = listed.arr()?.objects() ?: listed.obj()?.let { o ->
+            (o.optJSONArray("sections") ?: o.optJSONArray("lists") ?: o.optJSONArray("items"))?.objects()
+        }.orEmpty()
+        val slugs = sections.mapNotNull { it.str("slug") ?: it.str("section") ?: it.str("id") }
+        AppLog.i("mdblist", "recommendation sections: " + slugs.joinToString().ifBlank { "none listed (${listed.code})" })
+        val order = listOf("recommended", "because-watched", "rising").filter { it in slugs }.ifEmpty { listOf("rising") }
+        for (slug in order) {
+            var r = get("recommended/$slug")
+            if (r.code == 404) r = get("lists/recommended/$slug")
+            val o = r.obj()
+            val items = r.arr()?.objects() ?: o?.let {
+                it.optJSONArray("items")?.objects() ?: (it.optJSONArray("movies")?.objects().orEmpty() + it.optJSONArray("shows")?.objects().orEmpty())
+            }.orEmpty()
+            val out = items.mapNotNull { entryOf(it) }.distinctBy { it.type to it.tmdbId }
+            if (out.isNotEmpty()) {
+                AppLog.i("mdblist", "recommendations: ${out.size} from \"$slug\"")
+                return@get out
+            }
+            AppLog.i("mdblist", "recommendations \"$slug\": nothing (${r.code}${o?.str("error")?.let { ", $it" } ?: ""})")
+        }
+        emptyList()
+    }.orEmpty()
+
     private fun changed() { watched.drop(); playback.drop() }
 
     override suspend fun watchedMovieIds(): Set<Int>? = watchedLib()?.movies?.keys
@@ -401,6 +473,7 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
     override val rowKinds = setOf(
         RowKind.CONTINUE, RowKind.SHOWS_NEXT, RowKind.MOVIES_IN_PROGRESS, RowKind.MOVIES_RECENT,
         RowKind.SHOWS_RECENT, RowKind.WATCHLIST_MOVIES, RowKind.WATCHLIST_SHOWS,
+        RowKind.RECOMMENDED_MOVIES, RowKind.RECOMMENDED_SHOWS, RowKind.COLLECTION_MOVIES, RowKind.COLLECTION_SHOWS,
     )
 
     private suspend fun pausedEntries(): List<RowEntry> = paused().mapNotNull { o ->
@@ -445,6 +518,10 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
             }?.sortedByDescending { it.at }
             RowKind.WATCHLIST_MOVIES -> watchlistEntries().filter { it.type == MediaType.MOVIE }
             RowKind.WATCHLIST_SHOWS -> watchlistEntries().filter { it.type == MediaType.TV }
+            RowKind.RECOMMENDED_MOVIES -> recommendations().filter { it.type == MediaType.MOVIE }
+            RowKind.RECOMMENDED_SHOWS -> recommendations().filter { it.type == MediaType.TV }
+            RowKind.COLLECTION_MOVIES -> collectionEntries().filter { it.type == MediaType.MOVIE }.sortedByDescending { it.at }
+            RowKind.COLLECTION_SHOWS -> collectionEntries().filter { it.type == MediaType.TV }.sortedByDescending { it.at }
             else -> null
         }
     }
