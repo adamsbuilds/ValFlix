@@ -56,20 +56,29 @@ fun SendLogDialog(onDismiss: () -> Unit) {
     val view = androidx.compose.ui.platform.LocalView.current
     var sending by remember { mutableStateOf(false) }
 
+    /** Whether Android says the keyboard is showing over this dialog. */
+    fun keyboardUp(): Boolean = runCatching {
+        androidx.core.view.ViewCompat.getRootWindowInsets(view)?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true
+    }.getOrDefault(false)
+
     /**
-     * Closes the keyboard while the text box is still there. On the Shield the keyboard stayed up once
-     * the box went away (until Send or Back was pressed on it again), so the box loses focus first, the
-     * keyboard is told to close every way Android offers, and the box only goes a moment later.
+     * Closes the keyboard while the text box still has focus: Android only closes it for the box it's
+     * typing into, so asking after the box lost focus (or was gone) did nothing, and on the Shield it stayed
+     * up until Send or Back was pressed on it again. Asked every way Android offers, up to 4 times while it
+     * still shows (the Shield's keyboard is still finishing its Send key the first time).
      */
-    fun closeKeyboard() {
-        focusManager.clearFocus(force = true)
-        keyboard?.hide()
-        runCatching { androidx.core.view.ViewCompat.getWindowInsetsController(view)?.hide(androidx.core.view.WindowInsetsCompat.Type.ime()) }
-        runCatching {
-            val imm = context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
-            imm.hideSoftInputFromWindow(view.windowToken, 0)
-            (context as? android.app.Activity)?.window?.decorView?.windowToken?.let { imm.hideSoftInputFromWindow(it, 0) }
+    suspend fun closeKeyboard(): Boolean {
+        repeat(4) {
+            keyboard?.hide()
+            runCatching { androidx.core.view.ViewCompat.getWindowInsetsController(view)?.hide(androidx.core.view.WindowInsetsCompat.Type.ime()) }
+            runCatching {
+                val imm = context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+                imm.hideSoftInputFromWindow(view.windowToken, 0)
+            }
+            kotlinx.coroutines.delay(150)
+            if (!keyboardUp()) return true
         }
+        return false
     }
 
     fun send() {
@@ -77,11 +86,12 @@ fun SendLogDialog(onDismiss: () -> Unit) {
         // Send pressed again on a keyboard that stayed up: don't send the log twice.
         if (sending) return
         sending = true
-        closeKeyboard()
         scope.launch {
-            kotlinx.coroutines.delay(250)
+            val wasUp = keyboardUp()
+            val closed = closeKeyboard()
+            AppLog.i("sendlog", "keyboard " + when { !wasUp -> "wasn't showing"; closed -> "closed"; else -> "still showing after asking 4 times" })
+            focusManager.clearFocus(force = true)
             stage = SendStage.SENDING
-            closeKeyboard()
             val report = withContext(Dispatchers.IO) { AppLog.report(context, graph) }
             val sent = runCatching { AppLog.send(issue, report) }.getOrNull()
             if (sent != null) { code = sent; stage = SendStage.SENT } else stage = SendStage.FAILED

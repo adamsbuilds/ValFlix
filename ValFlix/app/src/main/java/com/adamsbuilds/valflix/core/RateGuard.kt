@@ -119,6 +119,15 @@ object RateGuard {
     /** The last 50-request step of each daily allowance that was logged. */
     private val allowanceSeen = ConcurrentHashMap<String, Long>()
 
+    /** Each daily allowance as last seen: requests left, of how many, when (for the log report). */
+    private val allowanceNow = ConcurrentHashMap<String, Triple<Long, Long, Long>>()
+
+    /** "Simkl 412 of 500 left (2 min ago)" for each daily allowance seen this run. */
+    fun allowances(): List<String> = allowanceNow.entries.sortedBy { it.key }.map { (k, v) ->
+        val mins = (System.currentTimeMillis() - v.third) / 60_000L
+        "$k ${v.first} of ${v.second} left (${if (mins < 1) "just now" else "$mins min ago"})"
+    }
+
     /** The last refusal or error each service gave (for saying why a link didn't come). */
     private class Problem(val at: Long, val text: String)
     private val problems = ConcurrentHashMap<String, Problem>()
@@ -140,6 +149,7 @@ object RateGuard {
         // Daily allowances (Simkl, MDBList): logged every 50 used, and on each new run, so a log shows how
         // fast it goes and when something else (another device or app on the same account) used some.
         if (lane != null && remaining != null && limit != null && limit in 1..100_000 && lane.service in setOf("Simkl", "MDBList")) {
+            allowanceNow[lane.service] = Triple(remaining, limit, System.currentTimeMillis())
             val step = remaining / 50
             val was = allowanceSeen.put(lane.service, step)
             if (was == null || was != step) AppLog.i("limits", "${lane.service}: $remaining of $limit requests left today")
