@@ -119,7 +119,8 @@ object AppLog {
                     "qualities shown ${com.adamsbuilds.valflix.scrape.Release.QUALITY_ORDER.filter { p.qualityEnabled(it) }.joinToString(",")} · " +
                     "best of each ${if (p.perQuality == 0) "off" else p.perQuality} · sort ${p.sortMode} · priorities audio ${p.audioPriority.ifEmpty { listOf("off") }.joinToString(">")}, " +
                     "codec ${p.codecPriority.ifEmpty { listOf("off") }.joinToString(">")}, hdr ${p.hdrPriority.ifEmpty { listOf("off") }.joinToString(">")} · " +
-                    "hide uncached ${p.hideUncached} · cloud ${if (p.cloudScrape) "on" else "off"}${if (p.cloudAddPacks) " + packs" else ""}",
+                    "hide uncached ${p.hideUncached} · cloud ${if (p.cloudScrape) "on" else "off"}${if (p.cloudAddPacks) " + packs" else ""} · " +
+                    "anime audio ${p.animeAudio.ifBlank { "no preference" }}",
             )
             sb.appendLine("Subtitles ${p.subtitleMode} · foreign ${p.foreignSubs.ifBlank { "off" }} · auto-fetch ${p.subsAuto} · sound ${p.soundMode} · picture ${p.aspectMode} · DV ${p.dolbyVision} · OpenSubtitles ${if (graph.subtitles.signedIn) "signed in" else "anonymous"}")
         }
