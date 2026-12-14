@@ -103,6 +103,7 @@ object AppLog {
             graph.prefs.str("punchplay.device_id").takeIf { it.length > 8 }?.let { sb.appendLine("PunchPlay device id: ${it.take(4)}…${it.takeLast(4)}") }
             sb.appendLine("Watch provider: ${graph.providers.current.name}")
             sb.appendLine("Debrid: " + graph.debrids.joinToString { "${it.name} ${if (it.needsRelink) "linked (sign-in refused, needs relinking)" else if (it.linked) "linked" else "-"}" })
+            RateGuard.allowances().takeIf { it.isNotEmpty() }?.let { sb.appendLine("Daily allowances: " + it.joinToString(" · ")) }
             sb.appendLine("Scrapers on: " + graph.scrapers.enabledNames().joinToString().ifBlank { "none" })
             // Each add-on in its order: its name and link, with any debrid keys swapped for the debrid's name.
             graph.scrapers.customAddons().forEachIndexed { i, base ->
