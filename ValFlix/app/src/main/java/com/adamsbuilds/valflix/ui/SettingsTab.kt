@@ -674,7 +674,7 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
                 item(key = "p:anime_audio") {
                     val opts = listOf("" to "No preference", "dub" to "Prefer dub", "sub" to "Prefer sub")
                     val cur = prefs.animeAudio
-                    SettingRow("Anime audio", opts.firstOrNull { it.first == cur }?.second ?: "No preference", detail = "Dub: your audio language, with DUB / DUAL sources first. Sub: original audio with subtitles. Nothing is hidden") {
+                    SettingRow("Anime audio", opts.firstOrNull { it.first == cur }?.second ?: "No preference", detail = "Dub: your audio language, with DUB / DUAL sources first within each quality. Sub: original audio with subtitles. Nothing is hidden") {
                         open(SettingsDialog.Choice("Anime audio", opts, cur) { prefs.set("play.anime_audio", it) })
                     }
                 }
