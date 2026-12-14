@@ -197,12 +197,14 @@ class SourceEngine(
 
     fun sort(list: List<Source>, anime: Boolean = false): List<Source> {
         val playableFirst = compareByDescending<Source> { it.isDirect || it.cachedOn.isNotEmpty() }
-        // Anime with a dub/sub preference: those releases move up (nothing is hidden).
+        // Anime with a dub/sub preference: those releases move up (nothing is hidden). Sorting by
+        // quality, only within their quality: a 480p "DUAL Audio" no longer goes above every 1080p.
         val preference = if (anime) prefs.animeAudio else ""
         // Video this device can't decode smoothly (AV1 beyond its decoders, 10-bit H.264 on most TVs)
         // goes below everything else that plays.
         val playable = playableFirst.thenBy { if (Codecs.unsupportedReason(it.name) != null) 1 else 0 }
         val cachedFirst = if (preference.isBlank()) playable else playable.thenBy { AnimeAudio.rank(it.name, preference) }
+        val dubWithinQuality = compareBy<Source> { if (preference.isBlank()) 0 else AnimeAudio.rank(it.name, preference) }
         // Your audio, then video codec, then HDR order (each only once set), within a quality.
         val audio = prefs.audioPriority
         val codec = prefs.codecPriority
@@ -216,11 +218,11 @@ class SourceEngine(
         val byMode = if (order.isEmpty()) when (prefs.sortMode) {
             1 -> cachedFirst.thenByDescending { it.sizeGb }
             2 -> cachedFirst.thenByDescending { it.seeders }
-            else -> cachedFirst.thenBy { it.qualityRank }.then(priorities).thenByDescending { it.sizeGb }
+            else -> playable.thenBy { it.qualityRank }.then(dubWithinQuality).then(priorities).thenByDescending { it.sizeGb }
         } else when (prefs.sortMode) {
             1 -> cachedFirst.thenByDescending { it.sizeGb }.then(rank)
             2 -> cachedFirst.thenByDescending { it.seeders }.then(rank)
-            else -> cachedFirst.thenBy { it.qualityRank }.then(priorities).then(rank).thenByDescending { it.sizeGb }
+            else -> playable.thenBy { it.qualityRank }.then(dubWithinQuality).then(priorities).then(rank).thenByDescending { it.sizeGb }
         }
         // Files from your own debrid cloud always come first.
         return list.sortedWith(compareBy<Source> { if (it.cloud != null) 0 else 1 }.then(byMode))
