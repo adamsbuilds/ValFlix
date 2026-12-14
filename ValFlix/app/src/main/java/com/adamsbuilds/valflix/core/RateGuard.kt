@@ -91,6 +91,7 @@ object RateGuard {
             pauses.remove(key, p)
         }
         if (lane == null) return after(key, null, write, send())
+        if (key in counted) count(key, url, write)
         return lane.permits.withPermit {
             val gap = if (write) lane.writeGapMs else lane.readGapMs
             val slow = if (System.currentTimeMillis() < lane.slowUntil) 1_000L else 0L
@@ -118,6 +119,26 @@ object RateGuard {
 
     /** The last 50-request step of each daily allowance that was logged. */
     private val allowanceSeen = ConcurrentHashMap<String, Long>()
+
+    /** Services with a daily allowance, whose requests are counted by address for the log report. */
+    private val counted = setOf("Simkl", "MDBList")
+    private val requestCounts = ConcurrentHashMap<String, ConcurrentHashMap<String, Int>>()
+
+    private fun count(service: String, url: String, write: Boolean) {
+        val path = runCatching { java.net.URI(url).path }.getOrNull().orEmpty().trim('/')
+            .split('/').filter { it.isNotBlank() }.take(3)
+            .joinToString("/") { if (it.any(Char::isDigit)) "#" else it }
+        val name = (if (write) "send " else "") + path.ifBlank { "/" }
+        requestCounts.getOrPut(service) { ConcurrentHashMap() }.merge(name, 1, Int::plus)
+    }
+
+    /**
+     * "Simkl: 14 this run (sync/activities 5, sync/all-items/movies 3, …)" for each counted service. Simkl
+     * doesn't count /redirect or the title and episode lookups against the allowance; they're listed anyway.
+     */
+    fun requestSummary(): List<String> = requestCounts.entries.sortedBy { it.key }.map { (svc, m) ->
+        "$svc: ${m.values.sum()} this run (" + m.entries.sortedByDescending { it.value }.joinToString { "${it.key} ${it.value}" } + ")"
+    }
 
     /** Each daily allowance as last seen: requests left, of how many, when (for the log report). */
     private val allowanceNow = ConcurrentHashMap<String, Triple<Long, Long, Long>>()

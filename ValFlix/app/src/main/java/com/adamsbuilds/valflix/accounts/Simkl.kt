@@ -358,12 +358,16 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
 
     private fun asLibrary(sv: Saved) = Library(sv.items["movies"].orEmpty(), sv.items["shows"].orEmpty() + sv.items["anime"].orEmpty())
 
-    /** Resume points: read again only when Simkl's playback times changed (or every 3 minutes if it doesn't say). */
-    private val playback = Cached<List<JSONObject>>(3 * 60_000L, ChangeStamp(60_000L) stamp@{
+    /**
+     * Resume points: read again only when Simkl's playback times changed. The stamp is taken from the
+     * activities already asked (no request of its own), so after a change ValFlix made it's checked at
+     * once, and resume points are only read again if Simkl says they moved (a mark or a watchlist edit
+     * usually doesn't move them: no extra request).
+     */
+    private val playback = Cached<List<JSONObject>>(3 * 60_000L, ChangeStamp(0L) stamp@{
         val body = activity.current() ?: return@stamp null
         val act = runCatching { JSONObject(body) }.getOrNull() ?: return@stamp null
-        val parts = types.map { (_, k) -> act.optJSONObject(k)?.str("playback") }
-        if (parts.all { it == null }) null else parts.joinToString("|") { it ?: "-" }
+        types.joinToString("|") { (_, k) -> act.optJSONObject(k)?.str("playback") ?: "-" }
     })
 
     private suspend fun paused(): List<JSONObject> = if (!linked) emptyList() else playback.get {
@@ -371,11 +375,10 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
     }.orEmpty()
 
     /**
-     * Something changed on Simkl (ValFlix just wrote to it): ask its activities again next time. Resume
-     * points are read again too only when the change could touch them ([playbackToo]); a watchlist edit
-     * can't, and Simkl's activities say anyway if they moved.
+     * Something changed on Simkl (ValFlix just wrote to it): ask its activities again next time, and let
+     * them say whether the resume points moved before reading those again.
      */
-    private fun changed(playbackToo: Boolean = true) { checkedStamp = null; activity.drop(); if (playbackToo) playback.drop() }
+    private fun changed() { checkedStamp = null; activity.drop(); playback.recheck() }
 
     private fun movieId(o: JSONObject) = tmdbIdOf(o.optJSONObject("movie")?.optJSONObject("ids"))
     private fun showId(o: JSONObject) = tmdbIdOf(o.optJSONObject("show")?.optJSONObject("ids"))
@@ -533,7 +536,7 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
 
     override suspend fun addToWatchlist(type: MediaType, tmdbId: Int): Boolean {
         val (key, o) = item(type, tmdbId)
-        return took("add $key $tmdbId to Plan to Watch", post("sync/add-to-list", JSONObject().put(key, JSONArray().put(o.put("to", "plantowatch"))))).also { changed(playbackToo = false) }
+        return took("add $key $tmdbId to Plan to Watch", post("sync/add-to-list", JSONObject().put(key, JSONArray().put(o.put("to", "plantowatch"))))).also { changed() }
     }
 
     override suspend fun rate(type: MediaType, tmdbId: Int, rating: Int?): Boolean =
@@ -543,7 +546,7 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
     override suspend fun removeFromWatchlist(type: MediaType, tmdbId: Int): Boolean {
         if (inWatchlist(type, tmdbId) != true) return false
         val (key, o) = item(type, tmdbId)
-        return took("take $key $tmdbId off Plan to Watch", post("sync/history/remove", JSONObject().put(key, JSONArray().put(o)))).also { changed(playbackToo = false) }
+        return took("take $key $tmdbId off Plan to Watch", post("sync/history/remove", JSONObject().put(key, JSONArray().put(o)))).also { changed() }
     }
 
     // ---- Watched / unwatched / progress ----

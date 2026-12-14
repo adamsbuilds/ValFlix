@@ -104,6 +104,7 @@ object AppLog {
             sb.appendLine("Watch provider: ${graph.providers.current.name}")
             sb.appendLine("Debrid: " + graph.debrids.joinToString { "${it.name} ${if (it.needsRelink) "linked (sign-in refused, needs relinking)" else if (it.linked) "linked" else "-"}" })
             RateGuard.allowances().takeIf { it.isNotEmpty() }?.let { sb.appendLine("Daily allowances: " + it.joinToString(" · ")) }
+            RateGuard.requestSummary().forEach { sb.appendLine("Requests · $it") }
             sb.appendLine("Scrapers on: " + graph.scrapers.enabledNames().joinToString().ifBlank { "none" })
             // Each add-on in its order: its name and link, with any debrid keys swapped for the debrid's name.
             graph.scrapers.customAddons().forEachIndexed { i, base ->

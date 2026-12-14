@@ -65,6 +65,12 @@ class Cached<T>(private val maxAgeMs: Long, private val stamp: ChangeStamp? = nu
 
     /** Read it again next time (after a change ValFlix made itself). */
     fun drop() { value = null; valueStamp = null; stamp?.drop() }
+
+    /**
+     * Ask the stamp next time instead of trusting the value's age: something may have changed, so the
+     * value is read again only if the stamp says it did.
+     */
+    fun recheck() { value = value?.let { 0L to it.second } }
 }
 
 /**

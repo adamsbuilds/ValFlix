@@ -51,58 +51,17 @@ fun SendLogDialog(onDismiss: () -> Unit) {
     var needText by remember { mutableStateOf(false) }
     val fieldFocus = remember { FocusRequester() }
     val okFocus = remember { FocusRequester() }
-    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
-    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
-    val view = androidx.compose.ui.platform.LocalView.current
-    var sending by remember { mutableStateOf(false) }
-
-    /** Whether Android says the keyboard is showing over this dialog. */
-    fun keyboardUp(): Boolean = runCatching {
-        androidx.core.view.ViewCompat.getRootWindowInsets(view)?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true
-    }.getOrDefault(false)
-
-    /**
-     * Closes the keyboard while the text box still has focus: Android only closes it for the box it's
-     * typing into, so asking after the box lost focus (or was gone) did nothing, and on the Shield it stayed
-     * up until Send or Back was pressed on it again. Asked every way Android offers, up to 4 times while it
-     * still shows. (On the Shield it never closes this way; see the dialog windows below.)
-     */
-    suspend fun closeKeyboard(): Boolean {
-        repeat(2) {
-            keyboard?.hide()
-            runCatching { androidx.core.view.ViewCompat.getWindowInsetsController(view)?.hide(androidx.core.view.WindowInsetsCompat.Type.ime()) }
-            runCatching {
-                val imm = context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
-                imm.hideSoftInputFromWindow(view.windowToken, 0)
-            }
-            kotlinx.coroutines.delay(150)
-            if (!keyboardUp()) return true
-        }
-        return false
-    }
 
     fun send() {
         if (issue.isBlank()) { needText = true; return }
-        // Send pressed again on a keyboard that stayed up: don't send the log twice.
-        if (sending) return
-        sending = true
+        stage = SendStage.SENDING
         scope.launch {
-            val wasUp = keyboardUp()
-            val closed = closeKeyboard()
-            AppLog.i("sendlog", "keyboard " + when { !wasUp -> "wasn't showing"; closed -> "closed"; else -> "still showing after asking twice (a new dialog window clears it)" })
-            focusManager.clearFocus(force = true)
-            stage = SendStage.SENDING
             val report = withContext(Dispatchers.IO) { AppLog.report(context, graph) }
             val sent = runCatching { AppLog.send(issue, report) }.getOrNull()
             if (sent != null) { code = sent; stage = SendStage.SENT } else stage = SendStage.FAILED
-            sending = false
         }
     }
 
-    // The question and the "sending / sent" answer are two dialog windows, not one. On the Shield the
-    // keyboard's picture stayed on screen (frozen, not taking keys) after the text box went, for as long
-    // as that dialog's window stayed open, whatever was asked of Android: closing that window clears it.
-    androidx.compose.runtime.key(stage == SendStage.ASK) {
     VfDialog(onDismiss = { if (stage != SendStage.SENDING) onDismiss() }) {
         Text("Send log", color = VF.Text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -163,6 +122,5 @@ fun SendLogDialog(onDismiss: () -> Unit) {
                 RequestFocusOnce(okFocus, stage)
             }
         }
-    }
     }
 }
