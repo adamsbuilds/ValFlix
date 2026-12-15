@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -128,6 +129,7 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
     var mdbRatings by remember(d.item.id) { mutableStateOf<List<com.adamsbuilds.valflix.accounts.Rating>>(emptyList()) }
     LaunchedEffect(d.item.id) {
         if (ratingsOn) mdbRatings = runCatching { graph.mdblist.ratings(d.item.type, d.item.id) }.getOrDefault(emptyList())
+        InfoRatings.put(d.item.type, d.item.id, mdbRatings)
     }
     val ratings = remember(mdbRatings, tmdbIcon, prefsVersion) {
         val all = mdbRatings.filter { it.source != "tmdb" } +
@@ -451,6 +453,8 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                             },
                             modifier = downToSeason,
                         )
+                        // Everything else about the title: release by country, people, production, ratings…
+                        PillButton("Info", Icons.Outlined.Info, onClick = { nav.push(Screen.Info(item.type, item.id)) }, modifier = downToSeason)
                     }
                     // Nothing new to watch: when the next episode airs, or that you're caught up / it's finished.
                     plan?.note?.takeIf { item.type == MediaType.TV }?.let { note ->
@@ -608,16 +612,25 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
 
             if (d.recommendations.isNotEmpty()) {
                 item(key = "more") {
-                    // The last row: scroll all the way down so whole cards (posters too) and their names show.
+                    // The last row before Details: scrolled to the top so whole cards (posters too) and their names show.
                     Column(Modifier.onFocusChanged { f ->
                         if (f.hasFocus) pageTo {
                             if (!tv) delay(60)
-                            listState.smoothScrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
+                            listState.smoothScrollToItem((listState.layoutInfo.totalItemsCount - 2).coerceAtLeast(0))
                         }
                     }) {
                         Spacer(Modifier.height(6.dp))
                         SidewaysRow { ShelfRow("More Like This", d.recommendations, onClick = { nav.open(it) }) }
                     }
+                }
+            }
+            // The facts people ask about most (country, language, release, rating…), and More info for the rest.
+            item(key = "details") {
+                Column {
+                    Spacer(Modifier.height(18.dp))
+                    DetailsBlock(d, onMore = { nav.push(Screen.Info(item.type, item.id)) }, onFocus = {
+                        pageTo { listState.smoothScrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)) }
+                    })
                 }
             }
         }

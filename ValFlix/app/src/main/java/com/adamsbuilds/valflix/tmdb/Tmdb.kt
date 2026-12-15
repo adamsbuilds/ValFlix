@@ -104,10 +104,54 @@ data class Details(
     /** A show's newest aired episode and its next scheduled one, as TMDb has them. */
     val lastAired: AirMark? = null,
     val nextAiring: AirMark? = null,
+    /** Everything else TMDb knows, for the Details block and the Info page. */
+    val info: TitleInfo = TitleInfo(),
 ) {
     /** Japanese animation (anime-only searches and anime numbering apply). */
     val isAnime: Boolean get() = "Animation" in genres && originalLanguage in setOf("ja", "zh", "ko")
 }
+
+/** One release in one country: when, how (in theaters, digital, disc…), its age rating there and a note. */
+data class ReleaseLine(val country: String, val countryCode: String, val date: String, val kind: String, val rating: String, val note: String)
+
+/** One crew job and who did it ("Director" → Denis Villeneuve). */
+data class CrewJob(val job: String, val names: List<String>)
+
+/**
+ * The facts on a title's Info page, read from the same TMDb answer as the rest of its page (no
+ * extra request). Names, not codes: countries and languages as people say them.
+ */
+data class TitleInfo(
+    val originCountries: List<String> = emptyList(),
+    val originalLanguage: String = "",
+    val spokenLanguages: List<String> = emptyList(),
+    /** Movie: release date. Show: first air date (yyyy-mm-dd). */
+    val released: String = "",
+    val lastAirDate: String = "",
+    val releases: List<ReleaseLine> = emptyList(),
+    val studios: List<String> = emptyList(),
+    val networks: List<String> = emptyList(),
+    val productionCountries: List<String> = emptyList(),
+    val budget: Long = 0,
+    val revenue: Long = 0,
+    val collection: String = "",
+    val crew: List<CrewJob> = emptyList(),
+    val createdBy: List<String> = emptyList(),
+    val keywords: List<String> = emptyList(),
+    val seasons: Int = 0,
+    val episodes: Int = 0,
+    /** A show's kind: Scripted, Miniseries, Reality, Documentary… */
+    val showType: String = "",
+    val voteAverage: Double = 0.0,
+    val voteCount: Int = 0,
+    val homepage: String = "",
+    val tmdbId: Int = 0,
+    val imdbId: String = "",
+    val tvdbId: String = "",
+    val wikidataId: String = "",
+    /** Other names it's known by, with the country ("Japan · デューン 砂の惑星 PART2"). */
+    val otherTitles: List<String> = emptyList(),
+)
 
 /** A titled row of items, with the TMDb path it came from so it can load more pages. */
 data class Shelf(
@@ -413,7 +457,7 @@ class Tmdb(private val prefs: Prefs) {
         val extra = if (type == MediaType.MOVIE) "release_dates" else "content_ratings"
         val json = call(
             "${type.path}/$id",
-            "append_to_response=external_ids,images,credits,recommendations,videos,alternative_titles,$extra&include_image_language=en,null",
+            "append_to_response=external_ids,images,credits,recommendations,videos,alternative_titles,keywords,$extra&include_image_language=en,null",
             ttlMs = 60 * 60_000L,
         ) ?: return null
         val item = parseItem(json, type) ?: return null
@@ -485,6 +529,84 @@ class Tmdb(private val prefs: Prefs) {
             },
             lastAired = airMark(json.optJSONObject("last_episode_to_air")),
             nextAiring = airMark(json.optJSONObject("next_episode_to_air")),
+            info = runCatching { titleInfo(json, type, id) }.getOrElse { TitleInfo(tmdbId = id) },
+        )
+    }
+
+    /** Info page facts from a title's TMDb answer (see [TitleInfo]). */
+    private fun titleInfo(json: JSONObject, type: MediaType, id: Int): TitleInfo {
+        fun countryName(code: String): String =
+            java.util.Locale("", code).getDisplayCountry(java.util.Locale.ENGLISH).ifBlank { code }
+        fun names(arr: org.json.JSONArray?, key: String = "name") = arr?.objects()?.mapNotNull { it.str(key) }.orEmpty()
+        val movie = type == MediaType.MOVIE
+        val origin = json.optJSONArray("origin_country")?.let { a -> (0 until a.length()).mapNotNull { a.optString(it).takeIf { c -> c.isNotBlank() } } }.orEmpty()
+        val prodCountries = names(json.optJSONArray("production_countries"))
+        val originLanguage = json.optString("original_language", "").let { code ->
+            if (code.isBlank()) "" else json.optJSONArray("spoken_languages")?.objects()?.firstOrNull { it.str("iso_639_1") == code }?.str("english_name")
+                ?: java.util.Locale(code).getDisplayLanguage(java.util.Locale.ENGLISH).ifBlank { code }
+        }
+        // Every release, the device's country first, then the US, then the rest by name.
+        val home = java.util.Locale.getDefault().country.uppercase()
+        val releases = if (movie) {
+            val kinds = mapOf(1 to "Premiere", 2 to "In theaters (limited)", 3 to "In theaters", 4 to "Digital", 5 to "Disc", 6 to "TV")
+            json.optJSONObject("release_dates")?.optJSONArray("results")?.objects().orEmpty().flatMap { c ->
+                val code = c.optString("iso_3166_1")
+                c.optJSONArray("release_dates")?.objects().orEmpty().map { r ->
+                    ReleaseLine(countryName(code), code, r.optString("release_date").take(10), kinds[r.optInt("type")] ?: "Release",
+                        r.optString("certification"), r.optString("note"))
+                }
+            }
+        } else {
+            json.optJSONObject("content_ratings")?.optJSONArray("results")?.objects().orEmpty().map { c ->
+                val code = c.optString("iso_3166_1")
+                ReleaseLine(countryName(code), code, "", "Rated", c.optString("rating"), "")
+            }
+        }.sortedWith(compareBy<ReleaseLine>({ if (it.countryCode == home) 0 else if (it.countryCode == "US") 1 else 2 }, { it.country }, { it.date }))
+        // Crew by job, in the order people look for them; each name once per job.
+        val jobs = listOf(
+            "Director", "Screenplay", "Writer", "Story", "Novel", "Characters", "Teleplay",
+            "Producer", "Executive Producer", "Original Music Composer", "Music", "Director of Photography",
+            "Editor", "Casting", "Production Design", "Costume Design", "Visual Effects Supervisor",
+        )
+        val crewAll = json.optJSONObject("credits")?.optJSONArray("crew")?.objects().orEmpty()
+        val crew = jobs.mapNotNull { job ->
+            crewAll.filter { it.optString("job") == job }.mapNotNull { it.str("name") }.distinct().takeIf { it.isNotEmpty() }
+                ?.let { CrewJob(if (job == "Novel") "Based on the novel by" else job, it.take(8)) }
+        }
+        val kw = json.optJSONObject("keywords")?.let { k -> k.optJSONArray("keywords") ?: k.optJSONArray("results") }
+        val ext = json.optJSONObject("external_ids")
+        val alt = json.optJSONObject("alternative_titles")?.let { a -> a.optJSONArray("titles") ?: a.optJSONArray("results") }?.objects().orEmpty()
+        return TitleInfo(
+            originCountries = (if (origin.isNotEmpty()) origin.map(::countryName) else prodCountries).distinct(),
+            originalLanguage = originLanguage,
+            spokenLanguages = names(json.optJSONArray("spoken_languages"), "english_name").distinct(),
+            released = json.str(if (movie) "release_date" else "first_air_date").orEmpty(),
+            lastAirDate = json.str("last_air_date").orEmpty(),
+            releases = releases,
+            studios = names(json.optJSONArray("production_companies")).distinct(),
+            networks = names(json.optJSONArray("networks")).distinct(),
+            productionCountries = prodCountries.distinct(),
+            budget = json.optLong("budget", 0),
+            revenue = json.optLong("revenue", 0),
+            collection = json.optJSONObject("belongs_to_collection")?.str("name").orEmpty(),
+            crew = crew,
+            createdBy = names(json.optJSONArray("created_by")),
+            keywords = names(kw).take(20),
+            seasons = json.optInt("number_of_seasons", 0),
+            episodes = json.optInt("number_of_episodes", 0),
+            showType = json.optString("type", ""),
+            voteAverage = json.optDouble("vote_average", 0.0).takeIf { !it.isNaN() } ?: 0.0,
+            voteCount = json.optInt("vote_count", 0),
+            homepage = json.str("homepage").orEmpty(),
+            tmdbId = id,
+            imdbId = (json.str("imdb_id") ?: ext?.str("imdb_id")).orEmpty(),
+            tvdbId = ext?.opt("tvdb_id")?.toString()?.takeIf { it.isNotBlank() && it != "null" && it != "0" }.orEmpty(),
+            wikidataId = ext?.str("wikidata_id").orEmpty(),
+            otherTitles = alt.mapNotNull { a ->
+                val t = a.str("title") ?: return@mapNotNull null
+                val c = a.optString("iso_3166_1")
+                (if (c.isNotBlank()) countryName(c) + " · " else "") + t
+            }.distinct().take(30),
         )
     }
 

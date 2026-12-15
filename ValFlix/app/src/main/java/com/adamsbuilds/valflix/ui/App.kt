@@ -57,6 +57,11 @@ sealed interface Screen {
         override val key = "sources:${details.item.id}:${episode?.season}:${episode?.number}"
     }
 
+    /** A title's Info page: release by country, people, production, ratings and more. */
+    data class Info(val type: MediaType, val id: Int) : Screen {
+        override val key = "info:${type.path}:$id"
+    }
+
     /** A cast member's page. */
     data class Person(val id: Int, val name: String) : Screen {
         override val key = "person:$id"
@@ -138,6 +143,7 @@ fun App() {
                     is Screen.CloudFile -> CloudFileScreen(top.id)
                     is Screen.RowGrid -> RowGridScreen(top.rowKey)
                     is Screen.Person -> PersonScreen(top.id, top.name)
+                    is Screen.Info -> InfoScreen(top.type, top.id)
                 }
             }
             UpdatePrompt()
