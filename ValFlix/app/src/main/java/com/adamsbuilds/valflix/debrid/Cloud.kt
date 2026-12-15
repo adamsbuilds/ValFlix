@@ -155,7 +155,7 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
         }
         val ok = runCatching { d.keepInCloud(source) }.getOrDefault(false)
         AppLog.i("cloud", "${d.name}: $why ${if (ok) "kept in your cloud" else "couldn't be added"}: ${source.name.take(100)}")
-        if (ok) invalidate(d.id)
+        if (ok) changedNow(d)
         return ok
     }
 
@@ -213,11 +213,25 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
         shown().any { m -> m.shows[id]?.let { "*" in it || "$season:*" in it || "$season:$episode" in it } == true }
     fun has(item: MediaItem): Boolean = if (item.type == MediaType.MOVIE) hasMovie(item.id) else hasShow(item.id)
 
+    /** For reading a cloud again on its own after something ValFlix added or removed (set on start). */
+    @Volatile private var marksTmdb: Tmdb? = null
+
+    /**
+     * Something was just added to or removed from [d]'s cloud from a menu: forget its lists and read it
+     * again now, so the cloud marks on cards, pages and episodes change straight away.
+     */
+    private fun changedNow(d: DebridService) {
+        invalidate(d.id)
+        val tmdb = marksTmdb ?: return
+        if (prefs.cloudScrape) scope.launch { runCatching { catalog(tmdb, d) } }
+    }
+
     /**
      * Reads every active cloud for the cloud marks: on start, when the setting's turned on, on opening a
      * show, and with the 5-minute change check. Each cloud is read at most every 5 minutes.
      */
     fun refreshMarks(tmdb: Tmdb) {
+        marksTmdb = tmdb
         if (!prefs.cloudScrape) return
         scope.launch { active().forEach { d -> runCatching { catalog(tmdb, d) } } }
     }
@@ -335,7 +349,7 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
         if (items.isEmpty()) return false
         val ok = items.all { item -> runCatching { d.removeFromCloud(item) }.getOrDefault(false) }
         AppLog.i("cloud", "${d.name}: ${if (ok) "removed" else "couldn't remove"} " + items.joinToString(" · ") { it.name.take(80) })
-        invalidate(d.id)
+        changedNow(d)
         return ok
     }
 
