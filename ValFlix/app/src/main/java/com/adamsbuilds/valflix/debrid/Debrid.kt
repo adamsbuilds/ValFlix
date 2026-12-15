@@ -34,6 +34,16 @@ abstract class DebridService : Linkable {
 
     /** Deletes one item from your account (Remove from cloud in Library). */
     open suspend fun removeFromCloud(item: CloudItem): Boolean = false
+
+    /**
+     * Which of [hashes] have finished downloading into your account (null when it couldn't be asked).
+     * The cloud list holds only finished torrents on most services; Premiumize asks its transfers.
+     */
+    open suspend fun readyHashes(hashes: List<String>): Set<String>? {
+        val items = cloudList() ?: return null
+        val have = items.mapNotNull { it.hash?.lowercase() }.toSet()
+        return hashes.map { it.lowercase() }.filter { it in have }.toSet()
+    }
 }
 
 object FilePick {

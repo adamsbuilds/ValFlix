@@ -741,6 +741,17 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
                         ) { prefs.cloudAddPacks = !prefs.cloudAddPacks }
                     }
                 }
+                item(key = "p:cloud_notify") {
+                    val on = prefs.bool(com.adamsbuilds.valflix.debrid.CloudWatch.SETTING, true)
+                    SettingRow(
+                        "Tell me when cloud downloads finish", if (on) "On" else "Off",
+                        detail = "Something sent to a debrid cloud before it was cached: a window in ValFlix when it's ready to play " +
+                            "(after playback, never during it), or a notification when ValFlix is closed",
+                    ) {
+                        prefs.set(com.adamsbuilds.valflix.debrid.CloudWatch.SETTING, !on)
+                        if (on) com.adamsbuilds.valflix.debrid.CloudWatch.clear(context, prefs)
+                    }
+                }
                 item(key = "p:best") {
                     val opts = listOf(0, 3, 5, 10)
                     val cur = prefs.perQuality

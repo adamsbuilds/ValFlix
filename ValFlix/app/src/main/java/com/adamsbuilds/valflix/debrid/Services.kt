@@ -282,6 +282,16 @@ class Premiumize(private val prefs: Prefs) : DebridService(), DeviceLinkable, Ke
         return o.optString("status") == "success"
     }
 
+    /** Premiumize's cloud has files, not torrents: a torrent is ready when its transfer has finished. */
+    override suspend fun readyHashes(hashes: List<String>): Set<String>? {
+        val o = Http.get(url("transfer/list"), auth(), timeoutSec = 30).obj() ?: return null
+        if (o.optString("status") != "success") return null
+        val done = o.optJSONArray("transfers")?.objects().orEmpty()
+            .filter { it.optString("status") in setOf("finished", "seeding") }
+            .map { (it.optString("src") + " " + it.optString("name")).lowercase() }
+        return hashes.map { it.lowercase() }.filter { h -> done.any { h in it } }.toSet()
+    }
+
     /** A top-level file by its id; a transfer's folder by its name in your root folder. */
     override suspend fun removeFromCloud(item: CloudItem): Boolean {
         if (!item.id.startsWith("folder:")) {
