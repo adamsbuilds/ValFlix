@@ -23,6 +23,16 @@ class MainActivity : ComponentActivity() {
         Thread { com.adamsbuilds.valflix.core.AppLog.saveSystemLog() }.start()
     }
 
+    override fun onDestroy() {
+        super.onDestroy()
+        if (com.adamsbuilds.valflix.ui.ExitPrompt.exiting && isFinishing) {
+            // Exit chosen: settings were saved as the screen stopped. Keep this session's system log, give
+            // file saves already under way a moment to finish, then end the process.
+            com.adamsbuilds.valflix.core.AppLog.saveSystemLog()
+            android.os.Handler(mainLooper).postDelayed({ android.os.Process.killProcess(android.os.Process.myPid()) }, 400)
+        }
+    }
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         com.adamsbuilds.valflix.tv.Launch.handle(intent)
