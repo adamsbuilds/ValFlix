@@ -177,7 +177,7 @@ class SourceEngine(
                 else -> linked.isNotEmpty()
             }
         }
-        if (everything) AppLog.i("search", "show everything: no size, quality, uncached or best-of limits this time")
+        if (everything) AppLog.i("search", "show everything: no size, quality or best-of limits this time")
         AppLog.i(
             "search", "found ${found.size}, cached ${withCache.count { it.cachedOn.isNotEmpty() }}, shown ${filtered.size}, hidden ${couldPlay.size} · " +
                 cacheMaps.entries.joinToString { "${it.key} ${it.value.size}" },
