@@ -1241,10 +1241,15 @@ class PlayerActivity : ComponentActivity() {
 
     // ---------------------------------------------------------------- sources
 
-    private fun sourceDetail(src: com.adamsbuilds.valflix.scrape.Source): String {
+    /**
+     * A source's line in the player's sources list. The one playing names the debrid it's actually
+     * coming from ("playing via TorBox"); the others list every debrid that has it ready.
+     */
+    private fun sourceDetail(src: com.adamsbuilds.valflix.scrape.Source, playing: Boolean = false): String {
         val names = PlaybackSession.debridNames
         val via = when {
             src.directUrl != null -> src.provider
+            playing && playingVia != null -> "playing via $playingVia"
             src.cachedOn.isNotEmpty() -> src.cachedOn.joinToString(" / ") { names[it] ?: it.uppercase() }
             else -> src.provider
         }
@@ -1256,7 +1261,7 @@ class PlayerActivity : ComponentActivity() {
         val list = PlaybackSession.sources
         if (list.isEmpty()) return
         val playing = PlaybackSession.playingHash
-        osd.srcList = list.map { com.adamsbuilds.valflix.player.SourceOption(it.name, sourceDetail(it), it.key == playing) }
+        osd.srcList = list.map { com.adamsbuilds.valflix.player.SourceOption(it.name, sourceDetail(it, it.key == playing), it.key == playing) }
         osd.srcIndex = list.indexOfFirst { it.key == playing }.coerceAtLeast(0)
         osd.srcBusy = -1
         osd.sourcesOpen = true
