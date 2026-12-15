@@ -106,7 +106,7 @@ object AppLog {
             RateGuard.allowances().takeIf { it.isNotEmpty() }?.let { sb.appendLine("Daily allowances: " + it.joinToString(" · ")) }
             RateGuard.requestSummary().forEach { sb.appendLine("Requests · $it") }
             sb.appendLine("Scrapers on: " + graph.scrapers.enabledNames().joinToString().ifBlank { "none" })
-            // Each add-on in its order: its name and link, with any debrid keys swapped for the debrid's name.
+            // Each add-on in its order: its name and the site it is on, nothing else of its address (no settings or keys).
             graph.scrapers.customAddons().forEachIndexed { i, base ->
                 val off = if (graph.scrapers.isAddonOn(base)) "" else " (turned off)"
                 sb.appendLine("  ${i + 1}. ${graph.scrapers.knownAddonName(base) ?: "Add-on"}$off · ${com.adamsbuilds.valflix.scrape.AddonLinks.forLog(base)}")

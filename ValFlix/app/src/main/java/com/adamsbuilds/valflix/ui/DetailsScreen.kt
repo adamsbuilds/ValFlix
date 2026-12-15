@@ -186,6 +186,8 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
         seasonFocus[seasonNo]?.takeIf { seasonsOnScreen[seasonNo] == true } ?: FocusRequester.Default
     var episodes by remember { mutableStateOf(initialEpisodes) }
     LaunchedEffect(item.id) {
+        // The cloud marks (on the page and its episodes), read again if more than 5 minutes old.
+        graph.sources.cloud.refreshMarks(graph.tmdb)
         graph.watch.refresh()
         if (item.type == MediaType.TV) runCatching { graph.watch.loadShow(item.id, d.imdbId) }
         showLoaded = true
