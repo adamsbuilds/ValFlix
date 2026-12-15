@@ -213,7 +213,10 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
         shown().any { m -> m.shows[id]?.let { "*" in it || "$season:*" in it || "$season:$episode" in it } == true }
     fun has(item: MediaItem): Boolean = if (item.type == MediaType.MOVIE) hasMovie(item.id) else hasShow(item.id)
 
-    /** Reads every active cloud (on start, and when the setting's turned on), for the cloud marks. */
+    /**
+     * Reads every active cloud for the cloud marks: on start, when the setting's turned on, on opening a
+     * show, and with the 5-minute change check. Each cloud is read at most every 5 minutes.
+     */
     fun refreshMarks(tmdb: Tmdb) {
         if (!prefs.cloudScrape) return
         scope.launch { active().forEach { d -> runCatching { catalog(tmdb, d) } } }
@@ -290,8 +293,9 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
             }
         }
         titleItems[d.id] = byTitle
-        marks[d.id] = Marks(movies, shows)
-        version++
+        val before = marks.put(d.id, Marks(movies, shows))
+        // Cards redraw only when a mark actually changed.
+        if (before == null || before.movies != movies || before.shows != shows) version++
         val skipped = items(d).size - entries.size
         AppLog.i("cloud", "${d.name}: ${byTitle.size} titles and ${cards.count { it.id < 0 }} other videos in your cloud" +
             if (skipped > 0) " ($skipped non-video items left out)" else "")

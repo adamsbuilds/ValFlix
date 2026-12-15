@@ -70,37 +70,15 @@ class RelayTest {
     }
 
     @Test
-    fun addonLinksLoseTheirKeysInTheLog() {
-        val torrentio = com.adamsbuilds.valflix.scrape.AddonLinks.forLog(
-            "https://torrentio.strem.fun/providers=yts,eztv|realdebrid=ABCDEFGHIJKLMNOPQRSTUVWX12345|qualityfilter=480p"
+    fun addonLinksShowOnlyTheirSiteInTheLog() {
+        // Made-up keys, in the ways add-ons keep them in their addresses.
+        val links = mapOf(
+            "https://torrentio.strem.fun/providers=yts|realdebrid=ABCDEFGHIJKLMNOPQRSTUVWX12345/manifest.json" to "torrentio.strem.fun",
+            "https://comet.example.com/eyJkZWJyaWRBcGlLZXkiOiIwMTIzIn0=/manifest.json" to "comet.example.com",
+            "https://stremthru.example.com/stremio/torz/eyJzdG9yZXMiOltdfQ/manifest.json?token=zz11yy22" to "stremthru.example.com",
+            "https://user:secret@addon.example.com/abc" to "addon.example.com",
+            "addon.example.com/key=0000aaaa1111" to "addon.example.com",
         )
-        assertTrue(torrentio, torrentio.contains("realdebrid=[Real-Debrid key]"))
-        assertTrue(torrentio, torrentio.contains("providers=yts,eztv"))
-        assertFalse(torrentio, torrentio.contains("ABCDEFGHIJ"))
-        val json = """{"debridService":"torbox","debridApiKey":"0123456789abcdef0123456789abcdef","indexers":["x"]}"""
-        val b64 = android.util.Base64.encodeToString(json.toByteArray(), android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP)
-        val comet = com.adamsbuilds.valflix.scrape.AddonLinks.forLog("https://comet.example.com/$b64")
-        assertTrue(comet, comet.contains("[TorBox key]"))
-        assertFalse(comet, comet.contains("0123456789abcdef"))
-        val sealed = com.adamsbuilds.valflix.scrape.AddonLinks.forLog("https://aio.example.com/stremio/a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8")
-        assertTrue(sealed, sealed.contains("[config hidden]"))
-        // Base64 with "=" padding: once mistaken for key=value settings and logged whole. Made-up keys.
-        for (extra in listOf("", "x", "xy")) {
-            val padded = """{"api_key":"0000aaaa1111bbbb2222cccc3333dddd","provider":"premiumize","providerKey":"fakekey9999zzzz$extra"}"""
-            for (flags in listOf(android.util.Base64.DEFAULT, android.util.Base64.URL_SAFE)) {
-                val enc = android.util.Base64.encodeToString(padded.toByteArray(), flags or android.util.Base64.NO_WRAP)
-                val out = com.adamsbuilds.valflix.scrape.AddonLinks.forLog("https://addon.example.com/$enc/manifest.json")
-                assertFalse(out, out.contains("fakekey9999"))
-                assertFalse(out, out.contains("0000aaaa1111"))
-                assertFalse(out, out.contains(enc.take(20)))
-            }
-        }
-        // StremThru's stores: a store code and a short key ({"c":"pm","t":…}). Made-up keys.
-        val stores = """{"indexers":null,"stores":[{"c":"oc","t":"zz11yy22xx33ww44"},{"c":"pm","t":"qq55pp66oo77nn88"}],"cached":true}"""
-        val st = android.util.Base64.encodeToString(stores.toByteArray(), android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP)
-        val torz = com.adamsbuilds.valflix.scrape.AddonLinks.forLog("https://stremthru.example.com/stremio/torz/$st/manifest.json")
-        assertFalse(torz, torz.contains("zz11yy22"))
-        assertFalse(torz, torz.contains("qq55pp66"))
-        assertTrue(torz, torz.contains("[Premiumize key]"))
+        links.forEach { (url, site) -> assertEquals(url, site, com.adamsbuilds.valflix.scrape.AddonLinks.forLog(url)) }
     }
 }

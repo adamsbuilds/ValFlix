@@ -280,14 +280,20 @@ private fun BrowseTab(key: String, grabFocus: Boolean = false, onGrabbed: () -> 
     // ValFlix is on screen it asks the watch provider "anything changed?" every 5 minutes, and on coming back
     // after a minute or more away. Not on opening a page: that loads your rows anyway, and a reload landing
     // while the page is still settling moved focus about. The rows reload (quietly, focus kept) only on a yes.
+    // The cloud marks on cards are read again at the same times (each debrid's cloud at most every 5
+    // minutes), so something deleted on the debrid's site loses its mark without restarting ValFlix.
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(key) {
         var leftAt = 0L
         lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
             try {
-                if (leftAt > 0 && System.currentTimeMillis() - leftAt >= 60_000L && graph.watch.changedElsewhere()) Rows.invalidatePersonal()
+                if (leftAt > 0 && System.currentTimeMillis() - leftAt >= 60_000L) {
+                    graph.sources.cloud.refreshMarks(graph.tmdb)
+                    if (graph.watch.changedElsewhere()) Rows.invalidatePersonal()
+                }
                 while (true) {
                     delay(5 * 60_000L)
+                    graph.sources.cloud.refreshMarks(graph.tmdb)
                     if (graph.watch.changedElsewhere()) Rows.invalidatePersonal()
                 }
             } finally {
