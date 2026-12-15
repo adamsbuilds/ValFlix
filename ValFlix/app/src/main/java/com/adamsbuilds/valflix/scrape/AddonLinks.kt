@@ -72,7 +72,8 @@ object AddonLinks {
     /** Keys inside decoded settings: named after the debrid when the settings say which one. */
     private fun maskJson(any: Any?, service: String?): Any? = when (any) {
         is JSONObject -> {
-            val here = listOf("debridService", "service", "provider", "debrid", "id", "name")
+            // "c": StremThru's stores ({"c":"pm","t":"<key>"}).
+            val here = listOf("debridService", "service", "provider", "debrid", "store", "c", "id", "name")
                 .firstNotNullOfOrNull { k -> any.optString(k).lowercase().let { DEBRIDS[it] } } ?: service
             val out = JSONObject()
             any.keys().forEach { k ->
@@ -81,6 +82,9 @@ object AddonLinks {
                 out.put(k, when {
                     v is String && (SECRET.containsMatchIn(k) || debrid != null) && v.isNotBlank() -> "[${debrid ?: here ?: "a"} key]"
                     v is String && looksOpaque(v) -> "[hidden]"
+                    // Inside settings for one debrid, a shorter key-like value is that debrid's key too
+                    // (Premiumize's are 16 characters, under the 24 needed elsewhere).
+                    v is String && here != null && looksOpaque(v, minLength = 10) -> "[$here key]"
                     else -> maskJson(v, debrid ?: here)
                 })
             }
@@ -106,8 +110,8 @@ object AddonLinks {
     }
 
     /** Long and made of letters and digits only (with no spaces or dots): a key, token or encrypted block. */
-    private fun looksOpaque(s: String): Boolean {
-        if (s.length < 24 || s.contains(' ') || s.contains('.')) return false
+    private fun looksOpaque(s: String, minLength: Int = 24): Boolean {
+        if (s.length < minLength || s.contains(' ') || s.contains('.')) return false
         val alnum = s.count { it.isLetterOrDigit() }
         val digits = s.count { it.isDigit() }
         return alnum >= s.length * 0.85 && digits >= 3

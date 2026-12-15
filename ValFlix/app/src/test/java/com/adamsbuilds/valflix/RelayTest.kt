@@ -95,5 +95,12 @@ class RelayTest {
                 assertFalse(out, out.contains(enc.take(20)))
             }
         }
+        // StremThru's stores: a store code and a short key ({"c":"pm","t":…}). Made-up keys.
+        val stores = """{"indexers":null,"stores":[{"c":"oc","t":"zz11yy22xx33ww44"},{"c":"pm","t":"qq55pp66oo77nn88"}],"cached":true}"""
+        val st = android.util.Base64.encodeToString(stores.toByteArray(), android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP)
+        val torz = com.adamsbuilds.valflix.scrape.AddonLinks.forLog("https://stremthru.example.com/stremio/torz/$st/manifest.json")
+        assertFalse(torz, torz.contains("zz11yy22"))
+        assertFalse(torz, torz.contains("qq55pp66"))
+        assertTrue(torz, torz.contains("[Premiumize key]"))
     }
 }
