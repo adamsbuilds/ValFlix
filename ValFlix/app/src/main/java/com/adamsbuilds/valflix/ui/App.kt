@@ -148,7 +148,7 @@ fun App() {
                 val activity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
                 ConfirmDialog(
                     "Exit ValFlix?", "You held Back. Exit the app?", "Exit",
-                    onConfirm = { ExitPrompt.visible = false; activity?.finish() },
+                    onConfirm = { ExitPrompt.visible = false; activity?.let { ExitPrompt.closeCompletely(it) } },
                     onDismiss = { ExitPrompt.visible = false },
                 )
             }
@@ -218,4 +218,19 @@ private fun CrashNotice() {
 /** Holding Back anywhere asks whether to exit (a normal press never exits). */
 object ExitPrompt {
     var visible by mutableStateOf(false)
+
+    /** Set when Exit was chosen: the app's process ends once its screen has closed. */
+    @Volatile var exiting = false
+        private set
+
+    /**
+     * Exit: a full close, not just the screen. The screen closes and leaves recent apps (Android saves
+     * settings waiting to be written as it closes), then the main screen ends the app's process, so the
+     * next open is a fresh start rather than the old session, still in memory, coming back.
+     */
+    fun closeCompletely(activity: android.app.Activity) {
+        com.adamsbuilds.valflix.core.AppLog.i("app", "exit: closing ValFlix completely")
+        exiting = true
+        activity.finishAndRemoveTask()
+    }
 }
