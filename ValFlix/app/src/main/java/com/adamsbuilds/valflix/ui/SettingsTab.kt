@@ -238,13 +238,21 @@ private fun SettingRow(title: String, value: String = "", detail: String? = null
         ) {
             // Dimmed: something turned off (an add-on that isn't searched).
             Column(Modifier.weight(1f).alpha(if (dimmed && !focused) 0.5f else 1f)) {
-                Text(title, color = if (focused) Color.Black else VF.Text, fontSize = l.body, fontWeight = FontWeight.Medium, maxLines = 1)
-                if (detail != null) Text(detail, color = if (focused) Color.Black.copy(alpha = 0.6f) else VF.TextFaint, fontSize = l.small, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                // Title and description in full, however many lines they take (descriptions were cut at two).
+                Text(title, color = if (focused) Color.Black else VF.Text, fontSize = l.body, fontWeight = FontWeight.Medium)
+                if (detail != null) Text(detail, color = if (focused) Color.Black.copy(alpha = 0.6f) else VF.TextFaint, fontSize = l.small)
             }
             Spacer(Modifier.width(16.dp))
             Text(value, color = if (focused) Color.Black.copy(alpha = 0.7f) else VF.TextDim, fontSize = l.meta, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(0.8f, fill = false))
         }
+    }
+}
+
+/** A short note under a section's name, in the description style (not a setting: focus passes it by). */
+private fun LazyListScope.note(key: String, text: String) {
+    item(key = "n:$key") {
+        Text(text, color = VF.TextFaint, fontSize = LocalLayout.current.small, modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 4.dp))
     }
 }
 
@@ -686,6 +694,12 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
                     }
                 }
                 header("Size limits")
+                note(
+                    "addon_filters",
+                    "Add-ons set up with their own filters (quality, size, a few results each) filter first, then these " +
+                        "settings filter what's left, so the stricter of the two wins. Filter in one place: set the add-ons " +
+                        "up loosely and use these, or the other way round.",
+                )
                 item(key = "p:size_movie") {
                     val opts = listOf("" to "No limit") + listOf("2", "4", "6", "8", "10", "15", "20", "30", "40", "60", "80").map { it to "$it GB" }
                     val cur = prefs.str("size.movie_max")
