@@ -38,7 +38,29 @@ class ValFlixApp : Application() {
         graph = AppGraph(this)
         // Settle the watch provider now (an existing install keeps Trakt), not part-way through loading a screen.
         runCatching { graph.providers.selectedId }
+        registerActivityLifecycleCallbacks(AppVisibility)
+        com.adamsbuilds.valflix.debrid.CloudWatch.load(graph.prefs)
     }
+}
+
+/**
+ * Whether ValFlix is on screen, and whether something is playing (the player open): background work
+ * (the cloud download check) waits while playing and only posts a notification when ValFlix is off screen.
+ */
+object AppVisibility : android.app.Application.ActivityLifecycleCallbacks {
+    @Volatile private var started = 0
+    @Volatile private var players = 0
+    val onScreen: Boolean get() = started > 0
+    val playing: Boolean get() = players > 0
+
+    private fun isPlayer(a: android.app.Activity) = a is com.adamsbuilds.valflix.player.PlayerActivity
+    override fun onActivityCreated(a: android.app.Activity, b: android.os.Bundle?) { if (isPlayer(a)) players++ }
+    override fun onActivityDestroyed(a: android.app.Activity) { if (isPlayer(a)) players = (players - 1).coerceAtLeast(0) }
+    override fun onActivityStarted(a: android.app.Activity) { started++ }
+    override fun onActivityStopped(a: android.app.Activity) { started = (started - 1).coerceAtLeast(0) }
+    override fun onActivityResumed(a: android.app.Activity) {}
+    override fun onActivityPaused(a: android.app.Activity) {}
+    override fun onActivitySaveInstanceState(a: android.app.Activity, b: android.os.Bundle) {}
 }
 
 /**

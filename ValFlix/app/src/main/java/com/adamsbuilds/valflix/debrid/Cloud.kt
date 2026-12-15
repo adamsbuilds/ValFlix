@@ -156,6 +156,8 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
         val ok = runCatching { d.keepInCloud(source) }.getOrDefault(false)
         AppLog.i("cloud", "${d.name}: $why ${if (ok) "kept in your cloud" else "couldn't be added"}: ${source.name.take(100)}")
         if (ok) changedNow(d)
+        // Not cached there: it downloads first, and you're told when it's ready (Tell me when cloud downloads finish).
+        if (ok && d.id !in source.cachedOn) CloudWatch.watch(prefs.appContext, prefs, d, source, q)
         return ok
     }
 
@@ -220,6 +222,9 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
      * Something was just added to or removed from [d]'s cloud from a menu: forget its lists and read it
      * again now, so the cloud marks on cards, pages and episodes change straight away.
      */
+    /** [d]'s cloud changed outside a menu (a download finished): read it again now. */
+    fun changed(d: DebridService) = changedNow(d)
+
     private fun changedNow(d: DebridService) {
         invalidate(d.id)
         val tmdb = marksTmdb ?: return

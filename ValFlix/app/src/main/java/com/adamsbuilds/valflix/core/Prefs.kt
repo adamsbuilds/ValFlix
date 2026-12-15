@@ -15,6 +15,8 @@ class Prefs(context: Context) {
     private val sp: SharedPreferences = context.getSharedPreferences("valflix", Context.MODE_PRIVATE)
     /** ValFlix's private files folder (for data too big for settings, like a saved Simkl library). */
     val filesDir: java.io.File = context.filesDir
+    /** The app's context, for things settings-driven code needs to schedule (background checks). */
+    val appContext: Context = context.applicationContext
     private val _version = MutableStateFlow(0)
     val version: StateFlow<Int> = _version
 

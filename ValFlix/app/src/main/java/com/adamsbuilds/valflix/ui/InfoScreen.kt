@@ -258,7 +258,7 @@ private fun overviewLines(d: Details): List<Pair<String, String>> {
         if (!movie && i.seasons > 0) "Seasons and episodes" to "${i.seasons} season" + (if (i.seasons == 1) "" else "s") + " · ${i.episodes} episodes" else null,
         i.showType.takeIf { !movie && it.isNotBlank() }?.let { "Type" to it },
         i.lastAirDate.takeIf { !movie && it.isNotBlank() }?.let { "Last aired" to infoDate(it) },
-        d.nextAiring?.let { "Next episode" to "S${it.season} E${it.episode}" + (it.date.takeIf { t -> t.isNotBlank() }?.let { t -> " · " + infoDate(t) } ?: "") },
+        d.nextAiring?.let { "Next episode" to "S${it.season} E${it.episode}" + (it.airDate.takeIf { t -> t.isNotBlank() }?.let { t -> " · " + infoDate(t) } ?: "") },
         d.tagline.takeIf { it.isNotBlank() }?.let { "Tagline" to it },
         d.item.overview.takeIf { it.isNotBlank() }?.let { "Plot" to it },
     )

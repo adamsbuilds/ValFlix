@@ -150,6 +150,7 @@ fun App() {
             CrashNotice()
             CardMenuHost()
             QuickPlayHost()
+            CloudDownloadsHost()
             if (ExitPrompt.visible) {
                 val activity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
                 ConfirmDialog(
