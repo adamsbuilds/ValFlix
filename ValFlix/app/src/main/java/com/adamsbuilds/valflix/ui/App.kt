@@ -64,6 +64,11 @@ sealed interface Screen {
         override val key = "info:${type.path}:$id"
     }
 
+    /** A movie collection's page (a box set): its films in order, how many you've watched, Play next. */
+    data class Collection(val id: Int) : Screen {
+        override val key = "collection:$id"
+    }
+
     /** A cast member's page. */
     data class Person(val id: Int, val name: String) : Screen {
         override val key = "person:$id"
@@ -148,6 +153,7 @@ fun App() {
                     is Screen.RowGrid -> RowGridScreen(top.rowKey)
                     is Screen.Person -> PersonScreen(top.id, top.name)
                     is Screen.Info -> InfoScreen(top.type, top.id)
+                    is Screen.Collection -> CollectionScreen(top.id)
                 }
             }
             UpdatePrompt()

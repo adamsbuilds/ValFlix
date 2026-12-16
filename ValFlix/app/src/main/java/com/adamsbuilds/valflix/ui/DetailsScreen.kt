@@ -108,6 +108,12 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
     val screenH = LocalConfiguration.current.screenHeightDp.dp
     val prefsVersion by graph.prefs.version.collectAsState()
     val item = d.item
+    // The movie's collection (box set), when it's in one: one more TMDb request, kept for hours.
+    var collection by remember(item.id) { mutableStateOf<com.adamsbuilds.valflix.tmdb.MovieCollection?>(null) }
+    LaunchedEffect(d.info.collectionId) {
+        if (item.type == MediaType.MOVIE && d.info.collectionId > 0)
+            collection = runCatching { graph.tmdb.collection(d.info.collectionId) }.getOrNull()?.takeIf { it.parts.size > 1 }
+    }
     val playFocus = remember { FocusRequester() }
     var playFocusedOnce by remember { mutableStateOf(false) }
     var trailerLoading by remember { mutableStateOf(false) }
@@ -610,6 +616,31 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                 } }
             }
 
+            // The collection this movie belongs to (a box set): its films in order, and the collection's own page.
+            collection?.let { c ->
+                item(key = "collection") {
+                    Column(Modifier.onFocusChanged { f ->
+                        if (f.hasFocus) pageTo {
+                            if (!tv) delay(60)
+                            listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "collection" }?.index?.let { listState.smoothScrollToItem(it) }
+                        }
+                    }) {
+                        Spacer(Modifier.height(6.dp))
+                        val (seen, _) = collectionProgress(graph, c)
+                        val out = c.released().size
+                        Row(Modifier.padding(horizontal = l.edge), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                if (out > 0) "$seen of $out watched" else "${c.parts.size} films",
+                                color = VF.TextDim, fontSize = l.meta,
+                            )
+                            Spacer(Modifier.width(14.dp))
+                            PillButton("Open ${c.name}", onClick = { nav.push(Screen.Collection(c.id)) })
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        SidewaysRow { ShelfRow(c.name, c.parts, onClick = { if (it.id != item.id) nav.open(it) }) }
+                    }
+                }
+            }
             if (d.recommendations.isNotEmpty()) {
                 item(key = "more") {
                     // The last row before Details: scrolled to the top so whole cards (posters too) and their names show.
