@@ -41,6 +41,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import android.widget.Toast
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import coil.compose.AsyncImage
 import com.adamsbuilds.valflix.AppGraph
 import com.adamsbuilds.valflix.graph
@@ -139,7 +142,7 @@ fun CollectionScreen(id: Int) {
                                 val fav = graph.collectionFavorites.has(c.id)
                                 PillButton(
                                     if (fav) "Favorited" else "Favorite",
-                                    if (fav) androidx.compose.material.icons.Icons.Filled.Favorite else androidx.compose.material.icons.Icons.Filled.FavoriteBorder,
+                                    if (fav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                                     onClick = {
                                         val now = graph.collectionFavorites.toggle(c.id)
                                         Rows.invalidateFavorites()

@@ -109,4 +109,19 @@ class SortPriorityTest {
         val ep = listOf("Trailer.Park.Boys.S01E01.1080p.mkv" to 900_000_000L)
         assertEquals(ep[0], com.adamsbuilds.valflix.debrid.FilePick.choose(ep, { it.first }, { it.second }, tpb))
     }
+
+    @Test
+    fun releasesOnlyInOtherLanguagesAreSpotted() {
+        val en = setOf("en")
+        val rl = com.adamsbuilds.valflix.scrape.ReleaseLanguage
+        assertTrue(rl.foreignOnly("The.Murder.of.JonBenet.Ramsey.s01e01.HD1080p.WEBRip.Rus.RuDub.tv.mkv", en))
+        assertTrue(rl.foreignOnly("Clayface.2026.MULTi.TRUEFRENCH.1080p".replace("MULTi.", ""), en))
+        assertFalse(rl.foreignOnly("Toy.Story.2.1999.x264.BDRip.1080p.Rus.Eng", en))
+        assertFalse(rl.foreignOnly("Clayface.2026.MULTi.VF2.1080p.WEBRip", en))
+        assertFalse(rl.foreignOnly("The.French.Dispatch.2021.1080p.WEB-DL", en))
+        assertFalse(rl.foreignOnly("Dexter.Resurrection.S01E01.1080p.AMZN.WEB-DL", en))
+        // The title's own language counts as wanted (a Korean drama in Korean).
+        assertFalse(rl.foreignOnly("Some.Show.S01E01.1080p.WEB.KOR", setOf("en", "ko")))
+        assertTrue(com.adamsbuilds.valflix.scrape.AvoidWords.matches("Show.S01E01.RuDub.tv", com.adamsbuilds.valflix.scrape.AvoidWords.parse("rudub, hdcam")))
+    }
 }
