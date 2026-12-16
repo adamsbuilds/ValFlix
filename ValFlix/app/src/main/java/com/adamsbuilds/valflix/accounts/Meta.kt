@@ -276,7 +276,10 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
      * one is saved before anything else. Only when Trakt asks for a redirect address (so it didn't
      * take the code) is it tried again with one.
      */
-    private suspend fun renew(): Boolean {
+    // Once sent, the answer is waited for and saved even if the page that asked is left (see SignIn).
+    private suspend fun renew(): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { renewOnce() }
+
+    private suspend fun renewOnce(): Boolean {
         val code = prefs.str("trakt.refresh")
         if (code.isBlank()) return false
         var lastError = ""

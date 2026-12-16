@@ -4,7 +4,9 @@ import com.adamsbuilds.valflix.core.AppLog
 import com.adamsbuilds.valflix.core.HttpResult
 import com.adamsbuilds.valflix.core.Prefs
 import com.adamsbuilds.valflix.core.str
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -17,9 +19,11 @@ import org.json.JSONObject
  * At most services a renewal code works once: the service swaps it for a new pair, and sending the old
  * one again later ends the whole sign-in. So a renewal is sent once (never quietly resent by the
  * network library), runs one at a time, and its new pair is on storage before anything else happens,
- * so an update or Android closing ValFlix a moment later can't lose it. A renewal that got no answer
- * is resent with the same code only where the service allows it within a short window ([quickRetries],
- * PunchPlay: 60 seconds); otherwise it waits a minute.
+ * so an update or Android closing ValFlix a moment later can't lose it. Leaving the page that asked
+ * for it doesn't stop it either: once sent, its answer is waited for and saved (an answer thrown away
+ * leaves ValFlix holding a spent code, and sending that later ends the sign-in). A renewal that got no
+ * answer is resent with the same code only inside the window the service allows ([resendWindowMs],
+ * PunchPlay: 60 seconds from the first send, so ValFlix stops at 45); otherwise it waits a minute.
  *
  * When the service says the sign-in is gone, ValFlix unlinks it ([onGone]) and Home says so once.
  * Every link, renewal and refusal goes in a short history that survives restarts (shown in Send log).
@@ -36,6 +40,8 @@ class SignIn(
     private val earlySec: Long,
     /** Resends of a renewal that got no answer, a few seconds apart, with the same code. */
     private val quickRetries: Int = 0,
+    /** Resends only while this long has passed since the first send (0: no limit beyond [quickRetries]). */
+    private val resendWindowMs: Long = 0,
     /** Sends the renewal once (Http.postJsonOnce / postFormOnce). */
     private val send: suspend (code: String) -> HttpResult,
     /** What to store from a new sign-in (linked or renewed). */
@@ -107,11 +113,19 @@ class SignIn(
         }
     }
 
-    private suspend fun renew(code: String): Renewal {
+    private suspend fun renew(code: String): Renewal = withContext(NonCancellable) { renewOnce(code) }
+
+    private suspend fun renewOnce(code: String): Renewal {
         countRenewal()
         var last = ""
+        val firstSent = System.currentTimeMillis()
         for (attempt in 0..quickRetries) {
-            if (attempt > 0) delay(5_000L * attempt)
+            if (attempt > 0) {
+                val wait = 5_000L * attempt
+                // Past the service's window a resend of a code it did take ends the sign-in: stop and wait instead.
+                if (resendWindowMs > 0 && System.currentTimeMillis() + wait - firstSent > resendWindowMs) break
+                delay(wait)
+            }
             val r = send(code)
             val o = r.obj()?.takeIf { it.str("access_token") != null }
             if (o != null) {
