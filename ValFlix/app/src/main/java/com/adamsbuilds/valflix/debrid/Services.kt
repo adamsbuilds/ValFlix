@@ -6,6 +6,7 @@ import com.adamsbuilds.valflix.accounts.completeUrl
 import com.adamsbuilds.valflix.accounts.DeviceLinkable
 import com.adamsbuilds.valflix.accounts.KeyLinkable
 import com.adamsbuilds.valflix.accounts.PollResult
+import com.adamsbuilds.valflix.core.AppLog
 import com.adamsbuilds.valflix.core.Http
 import com.adamsbuilds.valflix.core.Prefs
 import com.adamsbuilds.valflix.core.objects
