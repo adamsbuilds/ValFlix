@@ -62,10 +62,12 @@ fun CloudDownloadsHost() {
         runCatching { ask.launch(Manifest.permission.POST_NOTIFICATIONS) }
     }
 
-    val done = CloudWatch.done.toList()
-    if (done.isEmpty()) return
+    // Before the window's early return: Play closes the window and then opens the title, which must not
+    // be stopped by the window going away (Play did nothing at first).
     val nav = LocalNav.current
     val scope = rememberCoroutineScope()
+    val done = CloudWatch.done.toList()
+    if (done.isEmpty()) return
     val okFocus = remember { FocusRequester() }
     fun close() = CloudWatch.shown(prefs)
 
@@ -73,6 +75,7 @@ fun CloudDownloadsHost() {
     fun play(e: CloudWatch.Entry) {
         close()
         if (e.tmdbId <= 0) return
+        com.adamsbuilds.valflix.core.AppLog.i("cloud", "ready window: Play ${e.label}")
         scope.launch {
             val type = if (e.isMovie) MediaType.MOVIE else MediaType.TV
             val d = runCatching { graph.tmdb.details(type, e.tmdbId) }.getOrNull() ?: return@launch

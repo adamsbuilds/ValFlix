@@ -69,7 +69,9 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
 
     /** Settings older versions kept for their built-in sources (now gone): nothing reads them any more. */
     private fun forgetBuiltIns() {
-        val keep = listOf("scraper.custom_addons", "scraper.addon_name.", "scraper.easynews.")
+        // Kept: the add-ons, their names, which are turned off, and Easynews. (Leaving out "scraper.addons_off"
+        // turned every add-on back on each time ValFlix started.)
+        val keep = listOf("scraper.custom_addons", "scraper.addon_name.", "scraper.addons_off", "scraper.easynews.")
         val stale = prefs.keysWithPrefix("scraper.").filter { k -> keep.none { k.startsWith(it) } }
         if (stale.isNotEmpty()) prefs.remove(*stale.toTypedArray())
     }
