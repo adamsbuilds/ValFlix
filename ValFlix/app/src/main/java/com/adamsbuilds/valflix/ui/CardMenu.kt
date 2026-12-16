@@ -451,10 +451,7 @@ private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit, onRate: () ->
         Text(item.title, color = VF.Text, fontSize = l.pageTitle * 0.8f, fontWeight = FontWeight.Bold, maxLines = 2)
         if (epNumbers != null) Text(what, color = VF.TextDim, fontSize = l.meta)
         Spacer(Modifier.height(16.dp))
-        Column(
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.widthIn(min = 300.dp).heightIn(max = l.screenH * 0.7f).verticalScroll(rememberScrollState()),
-        ) {
+        MenuScroll(maxHeight = l.screenH * 0.7f, modifier = Modifier.widthIn(min = 300.dp)) {
             PillButton(if (epNumbers != null) "Choose source for $what" else "Choose source", focusRequester = firstFocus, primary = true, onClick = {
                 scope.launch {
                     val details = runCatching { graph.tmdb.details(item.type, item.id) }.getOrNull()
@@ -748,10 +745,7 @@ private fun AddToListDialog(item: MediaItem, onDone: () -> Unit) {
                         focusRequester = if (i == 0) firstFocus else null, primary = i == 0)
                 }
             }
-            else -> Column(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.widthIn(min = 320.dp).heightIn(max = l.screenH * 0.65f).verticalScroll(rememberScrollState()),
-            ) {
+            else -> MenuScroll(maxHeight = l.screenH * 0.65f, modifier = Modifier.widthIn(min = 320.dp)) {
                 val services = all.map { it.first.name }.distinct()
                 all.forEachIndexed { index, (service, lst) ->
                     if (services.size > 1 && (index == 0 || all[index - 1].first.name != service.name)) {
