@@ -126,7 +126,18 @@ fun SettingsTab() {
                         .focusProperties { enter = { catFocus.getOrNull(section) ?: androidx.compose.ui.focus.FocusRequester.Default } }
                         .focusGroup()
                 ) {
-                    Column(Modifier.width(l.screenW * 0.24f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    // Same for the categories: holding up stops on the first one instead of flying to the top menu.
+                    Column(
+                        Modifier.width(l.screenW * 0.24f)
+                            .focusProperties {
+                                exit = { dir ->
+                                    if (dir == androidx.compose.ui.focus.FocusDirection.Up && SmoothScroll.repeating) androidx.compose.ui.focus.FocusRequester.Cancel
+                                    else androidx.compose.ui.focus.FocusRequester.Default
+                                }
+                            }
+                            .focusGroup(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         Text("Settings", color = VF.Text, fontSize = l.pageTitle, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 10.dp, start = 6.dp))
                         SECTIONS.forEachIndexed { i, name ->
                             Focusable(
@@ -147,7 +158,25 @@ fun SettingsTab() {
                         }
                     }
                     Spacer(Modifier.width(28.dp))
-                    Box(Modifier.weight(1f)) { SettingsList(graph, section, version) { dialog = it } }
+                    // The list keeps focus at its ends: down on the last setting stays there (it used to jump
+                    // to another category), and up on the first stays put while the key is held, so a long press
+                    // can't fly off the list. A single press up at the top still goes to the top menu; left goes
+                    // to the categories; Back goes to the top menu as before.
+                    Box(
+                        Modifier.weight(1f)
+                            .focusProperties {
+                                exit = { dir ->
+                                    when (dir) {
+                                        androidx.compose.ui.focus.FocusDirection.Down -> androidx.compose.ui.focus.FocusRequester.Cancel
+                                        androidx.compose.ui.focus.FocusDirection.Up ->
+                                            if (SmoothScroll.repeating) androidx.compose.ui.focus.FocusRequester.Cancel
+                                            else androidx.compose.ui.focus.FocusRequester.Default
+                                        else -> androidx.compose.ui.focus.FocusRequester.Default
+                                    }
+                                }
+                            }
+                            .focusGroup()
+                    ) { SettingsList(graph, section, version) { dialog = it } }
                 }
             }
         }
