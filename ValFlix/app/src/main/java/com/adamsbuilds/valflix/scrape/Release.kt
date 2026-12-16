@@ -157,6 +157,63 @@ data class Source(
 }
 
 
+/**
+ * The audio languages a release names ("…WEBRip.Rus.RuDub" → Russian), read only after the title part
+ * (from the year, episode number or quality on), so a title like "The French Dispatch" isn't taken for French.
+ */
+object ReleaseLanguage {
+    private val tokens: Map<String, String> = buildMap {
+        fun put(lang: String, vararg words: String) = words.forEach { put(it, lang) }
+        put("ru", "rus", "russian", "rudub", "rusdub", "rusub")
+        put("uk", "ukr", "ukrainian")
+        put("fr", "french", "truefrench", "vf", "vff", "vf2", "vfq", "vfi", "fre", "fra")
+        put("de", "german", "ger", "deu", "deutsch")
+        put("es", "spanish", "spa", "esp", "castellano", "latino", "lat")
+        put("it", "ita", "italian")
+        put("pt", "portuguese", "por", "dublado")
+        put("hi", "hindi", "hin")
+        put("ta", "tamil", "tam")
+        put("te", "telugu", "tel")
+        put("hu", "hun", "hungarian")
+        put("pl", "pol", "polish", "pldub", "lektor")
+        put("tr", "tur", "turkish")
+        put("cs", "cze", "czech")
+        put("ko", "kor", "korean")
+        put("ja", "jpn", "japanese")
+        put("zh", "chi", "chinese", "mandarin", "cantonese")
+        put("ar", "ara", "arabic")
+        put("en", "eng", "english")
+        put("*", "multi", "dual", "dualaudio", "multiaudio")
+    }
+    private val start = Regex("""^(19|20)\d\d$|^s\d{1,2}(e\d{1,3})?$|^\d{3,4}p$|^(web|webrip|webdl|bluray|bdrip|brrip|hdtv|hdrip|dvdrip|remux|uhd)$""")
+
+    /** Languages named in [name] ("*" for multi/dual audio); empty when it names none. */
+    fun named(name: String): Set<String> {
+        val words = name.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }
+        val from = words.indexOfFirst { start.matches(it) }.takeIf { it >= 0 } ?: return emptySet()
+        return words.drop(from).mapNotNull { tokens[it] }.toSet()
+    }
+
+    /**
+     * A release whose audio is only in other languages: it names languages, none of them one you
+     * want (your audio languages or the title's own), and isn't multi/dual audio.
+     */
+    fun foreignOnly(name: String, wanted: Set<String>): Boolean {
+        val langs = named(name)
+        return langs.isNotEmpty() && "*" !in langs && langs.none { it in wanted }
+    }
+}
+
+/** Words you never want in a release (Settings › Sources › Avoid releases with these words). */
+object AvoidWords {
+    fun parse(setting: String): List<String> = setting.split(',', ';', '\n').map { it.trim().lowercase() }.filter { it.length >= 2 }
+    fun matches(name: String, words: List<String>): Boolean {
+        if (words.isEmpty()) return false
+        val n = name.lowercase()
+        return words.any { n.contains(it) }
+    }
+}
+
 /** Dubbed / dual-audio anime releases, from their names. */
 object AnimeAudio {
     private val dual = Regex("""(?i)(?<![a-z])(dual[ ._-]?audio|multi[ ._-]?audio|dual)(?![a-z])""")

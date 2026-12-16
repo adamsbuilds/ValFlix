@@ -1,5 +1,6 @@
 package com.adamsbuilds.valflix.ui
 
+import com.adamsbuilds.valflix.scrape.AvoidWords
 import androidx.compose.foundation.focusGroup
 
 import androidx.compose.ui.focus.focusProperties
@@ -710,6 +711,18 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
                     }
                 }
                 header("Sources")
+                item(key = "p:avoid") {
+                    val cur = prefs.avoidWords
+                    SettingRow(
+                        "Avoid releases with these words", cur.ifBlank { "None" },
+                        detail = "Releases whose names contain any of these go to the bottom of the list and Autoplay never picks them. " +
+                            "Separate words with commas, e.g. RuDub, HDCAM. Releases whose audio is only in other languages (Rus, VF, iTA…) already go to the bottom",
+                    ) {
+                        open(SettingsDialog.Input("Avoid releases with these words", "Words or release names, separated by commas. Leave empty for none.", cur, long = true) { v ->
+                            prefs.set("sources.avoid_words", AvoidWords.parse(v).joinToString(", ")); null
+                        })
+                    }
+                }
                 item(key = "p:cloud") {
                     SettingRow(
                         "Scrape debrid cloud", if (prefs.cloudScrape) "On" else "Off",

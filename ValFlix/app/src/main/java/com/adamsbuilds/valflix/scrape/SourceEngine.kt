@@ -99,7 +99,8 @@ class SourceEngine(
 
     /** Can Autoplay pick this source (Settings › Autoplay limits)? */
     fun fitsAutoplay(s: Source, q: ScrapeQuery): Boolean =
-        SortPriority.fitsAutoplay(s, prefs.autoplayMaxQuality, prefs.autoplaySizeGb(q.isMovie))
+        SortPriority.fitsAutoplay(s, prefs.autoplayMaxQuality, prefs.autoplaySizeGb(q.isMovie)) &&
+            unwantedRank(s, wantedLanguages(q.originalLanguage), AvoidWords.parse(prefs.avoidWords)) == 0
 
     /**
      * [everything]: "Choose source (show everything)" from a card's menu, for this one search: no
@@ -183,10 +184,10 @@ class SourceEngine(
                 cacheMaps.entries.joinToString { "${it.key} ${it.value.size}" },
         )
         // Best of each quality (when set): the rest go under "Hidden by settings" with everything else.
-        val (shown, cut) = SortPriority.bestPerQuality(sort(split(filtered, linked), q.isAnime), if (everything) 0 else prefs.perQuality)
+        val (shown, cut) = SortPriority.bestPerQuality(sort(split(filtered, linked), q.isAnime, q.originalLanguage), if (everything) 0 else prefs.perQuality)
         if (cut.isNotEmpty()) AppLog.i("search", "best ${prefs.perQuality} of each quality: ${cut.size} more under Hidden")
         ScrapeResult(
-            hidden = sort(split(couldPlay, linked) + cut, q.isAnime),
+            hidden = sort(split(couldPlay, linked) + cut, q.isAnime, q.originalLanguage),
             sources = shown,
             totalFound = found.size,
             linkedDebrids = linked.map { it.short },
@@ -196,8 +197,28 @@ class SourceEngine(
         )
     }
 
-    fun sort(list: List<Source>, anime: Boolean = false): List<Source> {
+    /** The audio languages you'd be happy with for a title in [originalLanguage]: yours, then its own. */
+    fun wantedLanguages(originalLanguage: String): Set<String> =
+        setOfNotNull(prefs.audioLanguage.ifBlank { "en" }, prefs.audioLanguage2.ifBlank { null }, originalLanguage.ifBlank { null })
+
+    /**
+     * How far down a release goes for its language or your avoid list: 0 fine, 1 audio only in other
+     * languages ("Rus.RuDub" on an English show), 2 has a word you said to avoid.
+     */
+    fun unwantedRank(s: Source, wanted: Set<String>, avoid: List<String>): Int = when {
+        s.cloud != null || s.directUrl != null -> 0
+        AvoidWords.matches(s.name, avoid) -> 2
+        ReleaseLanguage.foreignOnly(s.name, wanted) -> 1
+        else -> 0
+    }
+
+    fun sort(list: List<Source>, anime: Boolean = false, originalLanguage: String = ""): List<Source> {
+        val wanted = wantedLanguages(originalLanguage)
+        val avoid = AvoidWords.parse(prefs.avoidWords)
+        // Releases in a language you don't want, or with a word you said to avoid, go below all the
+        // others (whatever their quality): a Russian-only 1080p is no use to an English speaker.
         val playableFirst = compareByDescending<Source> { it.isDirect || it.cachedOn.isNotEmpty() }
+            .thenBy { unwantedRank(it, wanted, avoid) }
         // Anime with a dub/sub preference: those releases move up (nothing is hidden). Sorting by
         // quality, only within their quality: a 480p "DUAL Audio" no longer goes above every 1080p.
         val preference = if (anime) prefs.animeAudio else ""

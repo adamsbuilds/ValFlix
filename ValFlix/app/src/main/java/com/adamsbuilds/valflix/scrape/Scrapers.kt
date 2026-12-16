@@ -29,6 +29,8 @@ data class ScrapeQuery(
     val isAnime: Boolean = false,
     /** The TMDb title it's for (0 when not known), so cloud files found for it are known for sure. */
     val tmdbId: Int = 0,
+    /** The title's own language (ISO 639-1, "en"): releases in it aren't foreign to you. */
+    val originalLanguage: String = "",
 )
 
 /** Raw hit before filtering, like Red Light's parsed stream dict. */
