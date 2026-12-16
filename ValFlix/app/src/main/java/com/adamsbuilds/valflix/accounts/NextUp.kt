@@ -124,8 +124,11 @@ object NextUp {
                 if (next != null && aired(next, d.lastAired, today)) {
                     Plan(next, resume = false, rewatch = false, landOn = next.season to next.number, note = null)
                 } else {
-                    // Nothing new: Play starts the show again, and the note says why.
-                    Plan(first(), resume = false, rewatch = true, landOn = position.season to position.episode,
+                    // Nothing new: Play starts the show again, and the note says why. The page opens where Play
+                    // goes (S1 E1), unless an episode is already listed and on its way: then on that one.
+                    val start = first()
+                    Plan(start, resume = false, rewatch = true,
+                        landOn = next?.let { it.season to it.number } ?: start?.let { it.season to it.number } ?: (position.season to position.episode),
                         note = caughtUpNote(next, d, today))
                 }
             }
