@@ -167,13 +167,14 @@ class RealDebrid(private val prefs: Prefs) : DebridService(), DeviceLinkable {
         if (torrentId == null) {
             // Real-Debrid's own reason (too_many_active_downloads, infringing_file…), for the log.
             AppLog.w("cloud", "Real-Debrid: add refused (HTTP ${res.code}${add?.str("error")?.let { " $it" } ?: ""})")
-            return false
+            return refused(add?.str("error"))
         }
         val info = Http.get("${api}torrents/info/$torrentId", auth()).obj()
         val videos = info?.optJSONArray("files")?.objects().orEmpty().filter { FilePick.isVideo(it.optString("path")) }.map { it.optString("id") }
         val r = Http.postForm("${api}torrents/selectFiles/$torrentId", listOf("files" to videos.joinToString(",").ifBlank { "all" }), auth())
-        if (!(r.ok || r.code == 204)) AppLog.w("cloud", "Real-Debrid: choosing the files was refused (HTTP ${r.code}${r.obj()?.str("error")?.let { " $it" } ?: ""})")
-        return r.ok || r.code == 204
+        if (r.ok || r.code == 204) return true
+        AppLog.w("cloud", "Real-Debrid: choosing the files was refused (HTTP ${r.code}${r.obj()?.str("error")?.let { " $it" } ?: ""})")
+        return refused(r.obj()?.str("error"))
     }
 }
 
@@ -286,8 +287,8 @@ class Premiumize(private val prefs: Prefs) : DebridService(), DeviceLinkable, Ke
     }
 
     override suspend fun keepInCloud(source: Source): Boolean {
-        val o = Http.postForm(url("transfer/create"), listOf("src" to source.magnet), auth()).obj() ?: return false
-        return o.optString("status") == "success"
+        val o = Http.postForm(url("transfer/create"), listOf("src" to source.magnet), auth()).obj() ?: return refused(null)
+        return o.optString("status") == "success" || refused(o.str("message"))
     }
 
     /** Premiumize's cloud has files, not torrents: a torrent is ready when its transfer has finished. */
@@ -421,7 +422,9 @@ class AllDebrid(private val prefs: Prefs) : DebridService(), DeviceLinkable {
 
     override suspend fun keepInCloud(source: Source): Boolean {
         val up = Http.get(url("magnet/upload", "&magnets[]=" + source.magnet.urlEncode())).obj()
-        return up?.optJSONObject("data")?.optJSONArray("magnets")?.optJSONObject(0)?.str("id") != null
+        val m = up?.optJSONObject("data")?.optJSONArray("magnets")?.optJSONObject(0)
+        if (m?.str("id") != null) return true
+        return refused(m?.optJSONObject("error")?.str("message") ?: up?.optJSONObject("error")?.str("message"))
     }
 }
 
@@ -579,7 +582,7 @@ class TorBox(private val prefs: Prefs) : DebridService(), DeviceLinkable, KeyLin
 
     override suspend fun keepInCloud(source: Source): Boolean {
         val o = Http.postForm("${api}torrents/createtorrent", listOf("magnet" to source.magnet, "seed" to "3", "allow_zip" to "false"), auth()).obj()
-        return o?.optBoolean("success") == true
+        return o?.optBoolean("success") == true || refused(o?.str("detail") ?: o?.str("error"))
     }
 
     // ---- Usenet (TorBox Pro): ported from Red Light's torbox_api usenet_hashes_cached / resolve_nzb ----
@@ -775,7 +778,7 @@ class Offcloud(private val prefs: Prefs) : DebridService(), DeviceLinkable, KeyL
     override suspend fun removeFromCloud(item: CloudItem): Boolean = runCatching { removeFromCloud(item.id); true }.getOrDefault(false)
 
     override suspend fun keepInCloud(source: Source): Boolean {
-        val o = Http.postJson(url("cloud"), JSONObject().put("url", source.magnet).toString(), auth()).obj() ?: return false
-        return o.str("requestId") != null
+        val o = Http.postJson(url("cloud"), JSONObject().put("url", source.magnet).toString(), auth()).obj() ?: return refused(null)
+        return o.str("requestId") != null || refused(o.str("error") ?: o.str("message"))
     }
 }

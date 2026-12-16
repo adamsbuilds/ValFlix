@@ -277,7 +277,7 @@ private fun AddToCloudDialog(t: CardMenu.Target) {
         background.launch {
             val ok = graph.sources.cloud.keep(d, s, q = query)
             UiCache.clear()
-            Toast.makeText(context, if (ok) "Added to your ${d.name} cloud: ${s.name.take(80)}" else "${d.name} didn't take it. Try again later.", Toast.LENGTH_LONG).show()
+            Toast.makeText(context, if (ok) "Added to your ${d.name} cloud: ${s.name.take(80)}" else cloudRefusal(d), Toast.LENGTH_LONG).show()
             CardMenu.close()
         }
     }
@@ -907,3 +907,7 @@ private suspend fun clearPausedEpisodes(graph: com.adamsbuilds.valflix.AppGraph,
     graph.watch.showProgress(showId).keys.filter { season == null || it.first == season }
         .forEach { (s, e) -> graph.providers.clearPlayback(MediaType.TV, showId, s, e) }
 }
+
+/** "TorBox didn't take it: it's flagged as an infringing file", with the debrid's own reason when it gave one. */
+fun cloudRefusal(d: com.adamsbuilds.valflix.debrid.DebridService): String =
+    d.lastCloudError?.let { "${d.name} didn't take it: $it" } ?: "${d.name} didn't take it. Try again later."
