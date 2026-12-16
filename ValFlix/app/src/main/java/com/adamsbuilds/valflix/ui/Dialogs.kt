@@ -49,9 +49,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
-fun VfDialog(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+fun VfDialog(onDismiss: () -> Unit, maxWidth: androidx.compose.ui.unit.Dp = 720.dp, content: @Composable ColumnScope.() -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        GlassPanel(Modifier.padding(20.dp).widthIn(max = 720.dp).background(Color(0xF21C1C22), RoundedCornerShape(20.dp))) {
+        GlassPanel(Modifier.padding(20.dp).widthIn(max = maxWidth).background(Color(0xF21C1C22), RoundedCornerShape(20.dp))) {
             Column(Modifier.onPreviewKeyEvent { LongPressGuard.swallow(it) }.padding(24.dp), content = content)
         }
     }

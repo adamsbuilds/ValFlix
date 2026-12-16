@@ -132,6 +132,8 @@ object CloudErrors {
         "bad_token" to "the sign-in has expired, link it again",
         "account_locked" to "your account is locked",
         "disk_quota" to "your cloud is full",
+        "no_files" to "it couldn't get the torrent's file list (likely no one is sharing it)",
+        "parameter_missing" to "it couldn't get the torrent's file list yet, try again",
     )
 
     fun brief(raw: String?): String? {

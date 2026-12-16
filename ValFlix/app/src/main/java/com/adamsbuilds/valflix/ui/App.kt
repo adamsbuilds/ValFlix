@@ -53,8 +53,10 @@ sealed interface Screen {
         val autoStart: Boolean = false, val choose: Boolean = false,
         /** Choose source (show everything): no size, quality or best-of limits this time. */
         val everything: Boolean = false,
+        /** Play from the ready window: plays this debrid's cloud copy straight away (a fresh search, not the open list). */
+        val playCloud: String? = null,
     ) : Screen {
-        override val key = "sources:${details.item.id}:${episode?.season}:${episode?.number}"
+        override val key = "sources:${details.item.id}:${episode?.season}:${episode?.number}" + (playCloud?.let { "|cloud:$it" } ?: "")
     }
 
     /** A title's Info page: release by country, people, production, ratings and more. */
@@ -91,6 +93,8 @@ class Nav(private val stack: SnapshotStateList<Screen>) {
     fun replace(screen: Screen) {
         if (stack.size > 1) stack[stack.lastIndex] = screen else stack.add(screen)
     }
+    /** The screen on top. */
+    val top: Screen? get() = stack.lastOrNull()
     fun back() {
         if (stack.size > 1) stack.removeAt(stack.lastIndex)
     }
@@ -138,7 +142,7 @@ fun App() {
                 when (top) {
                     is Screen.Main -> MainScreen()
                     is Screen.Detail -> DetailsScreen(top.type, top.id)
-                    is Screen.Sources -> SourcesScreen(top.details, top.episode, top.startOver, top.resumePercent, top.autoStart, top.choose, top.everything)
+                    is Screen.Sources -> SourcesScreen(top.details, top.episode, top.startOver, top.resumePercent, top.autoStart, top.choose, top.everything, top.playCloud)
                     is Screen.Grid -> GridScreen(top.title, top.sourceId)
                     is Screen.CloudFile -> CloudFileScreen(top.id)
                     is Screen.RowGrid -> RowGridScreen(top.rowKey)

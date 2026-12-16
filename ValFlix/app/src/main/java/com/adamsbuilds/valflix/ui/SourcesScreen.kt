@@ -80,7 +80,7 @@ private const val AUTOPLAY_TRIES = 5
 @Composable
 fun SourcesScreen(
     details: Details, episode: Episode?, startOver: Boolean = false, resumePercent: Float? = null,
-    autoStart: Boolean = false, choose: Boolean = false, everything: Boolean = false,
+    autoStart: Boolean = false, choose: Boolean = false, everything: Boolean = false, playCloud: String? = null,
 ) {
     val nav = LocalNav.current
     val context = LocalContext.current
@@ -321,7 +321,13 @@ fun SourcesScreen(
                 sources = cloud, totalFound = cloud.size, linkedDebrids = engine.linkedDebrids().map { it.short },
                 debridNames = graph.debrids.associate { it.id to it.name }, partial = true,
             )
-            if (wantsAutoplay && !autoplayed) {
+            // Play from the ready window: the copy that just finished, whatever the autoplay limits say.
+            val ready = playCloud?.let { id -> cloud.firstOrNull { it.cloud?.service == id } }
+            if (ready != null && !autoplayed) {
+                autoplayed = true
+                com.adamsbuilds.valflix.core.AppLog.i("cloud", "ready window: playing ${ready.name.take(80)} from your cloud")
+                play(ready)
+            } else if (wantsAutoplay && !autoplayed) {
                 autoplayed = true
                 runAutoplay(0)
             }
