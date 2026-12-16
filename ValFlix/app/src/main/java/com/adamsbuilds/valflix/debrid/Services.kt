@@ -160,11 +160,18 @@ class RealDebrid(private val prefs: Prefs) : DebridService(), DeviceLinkable {
     /** Added with every video file chosen, and left in your torrents. */
     override suspend fun keepInCloud(source: Source): Boolean {
         if (signIn.rejected) return false
-        val add = signIn.call { Http.postForm("${api}torrents/addMagnet", listOf("magnet" to source.magnet), auth()) }.obj() ?: return false
-        val torrentId = add.str("id") ?: return false
+        val res = signIn.call { Http.postForm("${api}torrents/addMagnet", listOf("magnet" to source.magnet), auth()) }
+        val add = res.obj()
+        val torrentId = add?.str("id")
+        if (torrentId == null) {
+            // Real-Debrid's own reason (too_many_active_downloads, infringing_file…), for the log.
+            AppLog.w("cloud", "Real-Debrid: add refused (HTTP ${res.code}${add?.str("error")?.let { " $it" } ?: ""})")
+            return false
+        }
         val info = Http.get("${api}torrents/info/$torrentId", auth()).obj()
         val videos = info?.optJSONArray("files")?.objects().orEmpty().filter { FilePick.isVideo(it.optString("path")) }.map { it.optString("id") }
         val r = Http.postForm("${api}torrents/selectFiles/$torrentId", listOf("files" to videos.joinToString(",").ifBlank { "all" }), auth())
+        if (!(r.ok || r.code == 204)) AppLog.w("cloud", "Real-Debrid: choosing the files was refused (HTTP ${r.code}${r.obj()?.str("error")?.let { " $it" } ?: ""})")
         return r.ok || r.code == 204
     }
 }
