@@ -32,6 +32,15 @@ abstract class DebridService : Linkable {
     /** Adds a torrent to your account to keep (Add packs to cloud, Add to debrid cloud). */
     open suspend fun keepInCloud(source: Source): Boolean = false
 
+    /** Why the last [keepInCloud] was refused, in a few words from the service's own answer (null: no reason given). */
+    @Volatile var lastCloudError: String? = null
+
+    /** Notes the service's reason for refusing an add ([lastCloudError]) and returns false. */
+    protected fun refused(reason: String?): Boolean {
+        lastCloudError = CloudErrors.brief(reason)
+        return false
+    }
+
     /** Deletes one item from your account (Remove from cloud in Library). */
     open suspend fun removeFromCloud(item: CloudItem): Boolean = false
 
@@ -104,4 +113,31 @@ object FilePick {
 
     /** A folder that's just a season ("Season 2", "S02"). */
     private val seasonFolder = Regex("""(?:season|s)\s*0*(\d{1,2})""")
+}
+
+/** A debrid's reason for refusing an add, put briefly for people ("infringing_file" → "it's flagged as an infringing file"). */
+object CloudErrors {
+    private val known = mapOf(
+        "infringing_file" to "it's flagged as an infringing file",
+        "infringing file" to "it's flagged as an infringing file",
+        "too_many_active_downloads" to "too many downloads are already running",
+        "too_many_requests" to "too many requests right now, try again in a minute",
+        "unavailable_file" to "the file isn't available",
+        "magnet_invalid" to "the torrent link isn't valid",
+        "magnet_conversion" to "it couldn't read the torrent",
+        "torrent_too_big" to "it's too big for your account",
+        "too_big" to "it's too big for your account",
+        "not_premium" to "your account isn't premium",
+        "permission_denied" to "your account isn't allowed to do that",
+        "bad_token" to "the sign-in has expired, link it again",
+        "account_locked" to "your account is locked",
+        "disk_quota" to "your cloud is full",
+    )
+
+    fun brief(raw: String?): String? {
+        val r = raw?.trim()?.takeIf { it.isNotBlank() && it != "null" } ?: return null
+        known[r.lowercase()]?.let { return it }
+        known.entries.firstOrNull { r.lowercase().contains(it.key) }?.let { return it.value }
+        return r.replace('_', ' ').removeSuffix(".").take(90).replaceFirstChar { it.lowercase() }
+    }
 }

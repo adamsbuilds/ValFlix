@@ -442,7 +442,7 @@ fun SourcesScreen(
                                     val ok = engine.cloud.keep(d, src, q = q)
                                     Toast.makeText(
                                         context,
-                                        if (!ok) "${d.name} didn't take it. Try again later."
+                                        if (!ok) cloudRefusal(d)
                                         else if (src.cachedOn.isEmpty()) "Sent to your ${d.name} cloud. It'll be there once ${d.name} has downloaded it."
                                         else "Added to your ${d.name} cloud",
                                         Toast.LENGTH_LONG,
