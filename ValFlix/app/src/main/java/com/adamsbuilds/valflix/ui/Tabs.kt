@@ -98,7 +98,7 @@ fun SearchTab() {
         }
         searching = false
     }
-    // Collections (box sets) named like the search, as their own row above the titles.
+    // Collections (box sets) named like the search, as their own row under the titles.
     var collections by remember { mutableStateOf<List<com.adamsbuilds.valflix.tmdb.CollectionHit>>(emptyList()) }
     LaunchedEffect(query) {
         if (query.trim().length < 2) { collections = emptyList(); return@LaunchedEffect }
@@ -268,8 +268,10 @@ fun SearchTab() {
                 query.isNotBlank() && results.isEmpty() && listGroups.isEmpty() && collections.isEmpty() -> Text("No results for “$query”", color = VF.TextDim, fontSize = l.body, modifier = Modifier.align(Alignment.Center))
                 query.isBlank() -> RecentSearches(graph.prefs.recentSearches()) { query = it }
                 // Titles first (that's what most searches are for), lists underneath.
-                else -> MediaGrid(results, header = if (collections.isEmpty()) null else ({ CollectionTilesRow(collections) }), footer = if (listGroups.isEmpty()) null else ({
+                // Titles first (what most searches are for), then collections, then lists.
+                else -> MediaGrid(results, footer = if (listGroups.isEmpty() && collections.isEmpty()) null else ({
                     Column {
+                        if (collections.isNotEmpty()) Box(Modifier.padding(top = 18.dp)) { CollectionTilesRow(collections) }
                         listGroups.forEach { (heading, group) ->
                             TraktListRow(group, heading) { list ->
                                 graph.prefs.addRecentSearch(query)
