@@ -114,6 +114,9 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
         if (item.type == MediaType.MOVIE && d.info.collectionId > 0)
             collection = runCatching { graph.tmdb.collection(d.info.collectionId) }.getOrNull()?.takeIf { it.parts.size > 1 }
     }
+    // Back from the collection (its page, or a film opened from its row): focus returns there, not to Play.
+    var backToCollection by rememberSaveable(item.id) { mutableStateOf<String?>(null) }
+    val collectionButton = remember { FocusRequester() }
     val playFocus = remember { FocusRequester() }
     var playFocusedOnce by remember { mutableStateOf(false) }
     var trailerLoading by remember { mutableStateOf(false) }
@@ -469,7 +472,7 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                     }
                     // Once per visit: this part of the page leaves and comes back as you scroll, and
                     // coming back must not pull focus up to Play (that's what skipped the episodes).
-                    if (!playFocusedOnce) LaunchedEffect(Unit) {
+                    if (!playFocusedOnce && backToCollection == null) LaunchedEffect(Unit) {
                         delay(80)
                         runCatching { playFocus.requestFocus() }
                         playFocusedOnce = true
@@ -628,16 +631,32 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                         Spacer(Modifier.height(6.dp))
                         val (seen, _) = collectionProgress(graph, c)
                         val out = c.released().size
+                        // The button first and the count after it: both always in the same place.
                         Row(Modifier.padding(horizontal = l.edge), verticalAlignment = Alignment.CenterVertically) {
+                            PillButton("Open ${c.name}", focusRequester = collectionButton, onClick = {
+                                backToCollection = "button"
+                                nav.push(Screen.Collection(c.id))
+                            })
+                            Spacer(Modifier.width(14.dp))
                             Text(
                                 if (out > 0) "$seen of $out watched" else "${c.parts.size} films",
                                 color = VF.TextDim, fontSize = l.meta,
                             )
-                            Spacer(Modifier.width(14.dp))
-                            PillButton("Open ${c.name}", onClick = { nav.push(Screen.Collection(c.id)) })
                         }
                         Spacer(Modifier.height(4.dp))
-                        SidewaysRow { ShelfRow(c.name, c.parts, onClick = { if (it.id != item.id) nav.open(it) }) }
+                        val cardBack = backToCollection?.takeIf { it != "button" }
+                        SidewaysRow {
+                            ShelfRow(
+                                c.name, c.parts,
+                                onClick = { if (it.id != item.id) { backToCollection = it.key(); nav.open(it) } },
+                                restoreKey = cardBack,
+                                onRestored = { backToCollection = null; playFocusedOnce = true },
+                            )
+                        }
+                        if (backToCollection == "button") LaunchedEffect(Unit) {
+                            delay(120)
+                            if (runCatching { collectionButton.requestFocus() }.isSuccess) { backToCollection = null; playFocusedOnce = true }
+                        }
                     }
                 }
             }

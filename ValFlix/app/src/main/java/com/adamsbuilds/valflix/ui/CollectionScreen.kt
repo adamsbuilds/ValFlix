@@ -149,7 +149,11 @@ fun CollectionScreen(id: Int) {
 
 /** Collections as poster tiles in a row (search results), each opening its collection page. Edge to edge, like the list tiles. */
 @Composable
-fun CollectionTilesRow(hits: List<CollectionHit>, heading: String = "Collections") {
+fun CollectionTilesRow(
+    hits: List<CollectionHit>, heading: String = "Collections",
+    /** The collection opened last: focus goes back to its tile (once). */
+    restoreId: Int? = null, onOpen: (CollectionHit) -> Unit = {}, onRestored: () -> Unit = {},
+) {
     val l = LocalLayout.current
     val nav = LocalNav.current
     Column(Modifier.padding(bottom = 10.dp)) {
@@ -165,7 +169,12 @@ fun CollectionTilesRow(hits: List<CollectionHit>, heading: String = "Collections
         ) {
             items(hits.distinctBy { it.id }, key = { "col:${it.id}" }) { c ->
                 Column(Modifier.width(l.posterWidth)) {
-                    Focusable(onClick = { nav.push(Screen.Collection(c.id)) }, shape = RoundedCornerShape(12.dp), scale = 1.06f) { _ ->
+                    val fr = if (restoreId == c.id) remember { FocusRequester() } else null
+                    if (fr != null) LaunchedEffect(Unit) {
+                        kotlinx.coroutines.delay(120)
+                        if (runCatching { fr.requestFocus() }.isSuccess) onRestored()
+                    }
+                    Focusable(onClick = { onOpen(c); nav.push(Screen.Collection(c.id)) }, focusRequester = fr, shape = RoundedCornerShape(12.dp), scale = 1.06f) { _ ->
                         Box(Modifier.width(l.posterWidth).aspectRatio(2f / 3f).background(Color(0xFF26262E)), contentAlignment = Alignment.Center) {
                             val url = Tmdb.img(c.posterPath, "w342")
                             if (url != null) AsyncImage(url, c.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())

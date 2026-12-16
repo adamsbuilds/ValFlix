@@ -364,6 +364,13 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
 
         /** Something was just watched or marked: ask Trakt again next time. */
         fun dropNextCache() { nextCache = null }
+
+        /**
+         * Each show's next episode as last worked out, with the show's last-watched time then. A show
+         * whose last-watched time hasn't changed isn't asked again (for an hour), so after watching one
+         * episode only that show is re-read, not all 30 (~1 s instead of ~5 s back on Home or TV Shows).
+         */
+        private val nextShows = java.util.concurrent.ConcurrentHashMap<Int, Triple<String, Long, RowEntry?>>()
     }
 
     /**
@@ -408,20 +415,33 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
             .mapNotNull { tmdbIdOf(it.optJSONObject("show")?.optJSONObject("ids")) }.toSet()
         val watched = allPages("sync/watched/shows?extended=noseasons")?.objects() ?: return emptyList()
         val gate = Semaphore(6)
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        val started = System.currentTimeMillis()
         val out = coroutineScope {
             watched.sortedByDescending { it.optString("last_watched_at") }.take(30).map { o ->
                 async {
                     val ids = o.optJSONObject("show")?.optJSONObject("ids") ?: return@async null
                     val tmdb = tmdbIdOf(ids) ?: return@async null
                     if (tmdb in hidden) return@async null
+                    val traktId = ids.optInt("trakt")
+                    val lastWatched = o.optString("last_watched_at")
+                    // Nothing new watched in this show since it was last worked out (within the hour): reuse it.
+                    nextShows[traktId]?.let { (was, at, entry) ->
+                        if (was == lastWatched && System.currentTimeMillis() - at < 3_600_000L) return@async entry
+                    }
                     val p = gate.withPermit {
-                        tGet("${api}shows/${ids.optInt("trakt")}/progress/watched?hidden=false&specials=false", headers()).obj()
+                        asked.incrementAndGet()
+                        tGet("${api}shows/$traktId/progress/watched?hidden=false&specials=false", headers()).obj()
                     } ?: return@async null
-                    val next = p.optJSONObject("next_episode") ?: return@async null
-                    RowEntry(MediaType.TV, tmdb, next.optInt("season"), next.optInt("number"), null, timeOf(o, "last_watched_at"))
+                    val entry = p.optJSONObject("next_episode")?.let { next ->
+                        RowEntry(MediaType.TV, tmdb, next.optInt("season"), next.optInt("number"), null, timeOf(o, "last_watched_at"))
+                    }
+                    nextShows[traktId] = Triple(lastWatched, System.currentTimeMillis(), entry)
+                    entry
                 }
             }.mapNotNull { it.await() }
         }
+        com.adamsbuilds.valflix.core.AppLog.i("trakt", "next episodes: ${asked.get()} of ${minOf(watched.size, 30)} shows asked (${System.currentTimeMillis() - started} ms)")
         nextCache = Triple(System.currentTimeMillis(), stamp, out)
         return out
     }
