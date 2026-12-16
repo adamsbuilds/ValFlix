@@ -127,13 +127,19 @@ fun SendSettingsDialog(onDismiss: () -> Unit) {
             val s = sender ?: return
             val focus = remember { FocusRequester() }
             VfDialog(onDismiss) {
-                Text(if (state == "sent") "Sent ✓" else "Check the words match", color = VF.Text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                // The new device can only work out the words once the settings reach it (they're sealed with
+                // this device's key), so the words stay up here after sending, to compare with it there.
+                Text(if (state == "sent") "Sent ✓ Now check the words" else "Ready to send", color = VF.Text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(12.dp))
+                Text(
+                    if (state == "sent") "The new device now shows three words. If they're these same three, press \"They match: apply\" there:"
+                    else "Press Send. The new device will then show three words: they should be these same three. You'll confirm them there before anything changes.",
+                    color = VF.TextDim, fontSize = 16.sp,
+                )
+                Spacer(Modifier.height(14.dp))
+                Text(s.words, color = VF.Text, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(14.dp))
                 if (state != "sent") {
-                    Text("The new device will show these same three words. Only send if they match:", color = VF.TextDim, fontSize = 16.sp)
-                    Spacer(Modifier.height(14.dp))
-                    Text(s.words, color = VF.Text, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(14.dp))
                     val relink = (graph.metaAccounts + graph.debrids).filter { mustRelink(graph, it) }.map { it.name }
                     Text(
                         "Sends your settings, add-ons, indexers, rows, keys and resume points. " +
@@ -141,7 +147,7 @@ fun SendSettingsDialog(onDismiss: () -> Unit) {
                         color = VF.TextFaint, fontSize = 14.sp,
                     )
                 } else {
-                    Text("Your settings are on their way. Finish on the new device.", color = VF.TextDim, fontSize = 16.sp)
+                    Text("Different words? Press Cancel on the new device: nothing is applied there without your OK.", color = VF.TextFaint, fontSize = 14.sp)
                 }
                 message?.let { Spacer(Modifier.height(8.dp)); Text(it, color = VF.Warn, fontSize = 14.sp) }
                 Spacer(Modifier.height(20.dp))
@@ -191,7 +197,7 @@ fun ReceiveSettingsDialog(onDismiss: () -> Unit) {
         Spacer(Modifier.height(12.dp))
         when {
             g != null -> {
-                Text("The other device shows three words. Apply these settings only if they're the same:", color = VF.TextDim, fontSize = 16.sp)
+                Text("The other device is showing three words. Apply these settings only if they're the same:", color = VF.TextDim, fontSize = 16.sp)
                 Spacer(Modifier.height(14.dp))
                 Text(g.second, color = VF.Text, fontSize = 30.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(14.dp))
