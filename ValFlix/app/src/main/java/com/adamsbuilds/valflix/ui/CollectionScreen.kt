@@ -120,8 +120,8 @@ fun CollectionScreen(id: Int) {
                                     overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth(0.9f))
                             }
                             Spacer(Modifier.height(16.dp))
+                            val film = next ?: out.firstOrNull()
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                val film = next ?: out.firstOrNull()
                                 if (film != null) {
                                     val label = when {
                                         next == null -> "Watch again: ${film.title}"
@@ -135,11 +135,23 @@ fun CollectionScreen(id: Int) {
                                         }
                                     }, focusRequester = playFocus, primary = true)
                                 }
+                                // Favorite Collections (Library), kept on this device.
+                                val fav = graph.collectionFavorites.has(c.id)
+                                PillButton(
+                                    if (fav) "Favorited" else "Favorite",
+                                    if (fav) androidx.compose.material.icons.Icons.Filled.Favorite else androidx.compose.material.icons.Icons.Filled.FavoriteBorder,
+                                    onClick = {
+                                        val now = graph.collectionFavorites.toggle(c.id)
+                                        Rows.invalidateFavorites()
+                                        Toast.makeText(context, if (now) "Added to Favorite Collections" else "Removed from Favorite Collections", Toast.LENGTH_SHORT).show()
+                                    },
+                                    focusRequester = if (film == null) playFocus else null,
+                                )
                             }
                         }
                     }
                     Spacer(Modifier.height(24.dp))
-                    ShelfRow("Films in order", c.parts, onClick = { nav.open(it) }, firstFocus = if (out.isEmpty()) playFocus else null)
+                    ShelfRow("Films in order", c.parts, onClick = { nav.open(it) })
                 }
                 RequestFocusOnce(playFocus)
             }

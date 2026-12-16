@@ -394,6 +394,8 @@ fun LibraryTab() {
     val nav = LocalNav.current
     val l = LocalLayout.current
     var shelves by remember { mutableStateOf<List<Shelf>?>(null) }
+    // The favorite collection opened last: focus goes back to its tile.
+    var lastCollection by rememberSaveable { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(Rows.version) {
         launch { graph.watch.refresh() }
@@ -422,6 +424,11 @@ fun LibraryTab() {
             LazyColumn(Modifier.fillMaxSize().padding(top = l.barBottom + 6.dp), contentPadding = PaddingValues(bottom = l.screenH * 0.4f)) {
                 items(s.distinctBy { it.title }, key = { it.title }) { shelf ->
                     androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides rowSpec) {
+                        val tiles = shelf.collections
+                        if (tiles != null) Box(Modifier.padding(horizontal = l.edge)) {
+                            CollectionTilesRow(tiles, heading = shelf.title, restoreId = lastCollection,
+                                onOpen = { lastCollection = it.id }, onRestored = { lastCollection = null })
+                        } else
                         ShelfRow(
                             shelf.title, shelf.items,
                             onClick = { if (shelf.direct) QuickPlay.start(libContext, nav, it) else nav.open(it) },

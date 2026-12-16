@@ -570,6 +570,23 @@ private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit, onRate: () ->
                     CardMenu.close()
                 }
             })
+            // A movie in a collection (box set): favorite the whole collection (Library › Favorite Collections).
+            if (item.type == MediaType.MOVIE && item.id > 0) {
+                var col by remember(item.id) { mutableStateOf<Pair<Int, String>?>(null) }
+                LaunchedEffect(item.id) {
+                    col = runCatching { graph.tmdb.details(MediaType.MOVIE, item.id) }.getOrNull()?.info
+                        ?.takeIf { it.collectionId > 0 }?.let { it.collectionId to it.collection }
+                }
+                col?.let { (cid, cname) ->
+                    val favCol = graph.collectionFavorites.has(cid)
+                    PillButton(if (favCol) "Remove $cname from Favorite Collections" else "Favorite $cname", onClick = {
+                        val now = graph.collectionFavorites.toggle(cid)
+                        Rows.invalidateFavorites()
+                        Toast.makeText(context, if (now) "Added to Favorite Collections" else "Removed from Favorite Collections", Toast.LENGTH_SHORT).show()
+                        CardMenu.close()
+                    })
+                }
+            }
             if (graph.listTargets().isNotEmpty()) {
                 // An episode goes on a list as its show.
                 PillButton("Add to list…", onClick = onAddToList)
