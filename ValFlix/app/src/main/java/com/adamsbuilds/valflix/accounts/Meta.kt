@@ -70,7 +70,12 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
     private val auth = "https://auth.trakt.tv/"
 
     override val linked: Boolean get() = prefs.str("trakt.token").isNotBlank()
-    override fun unlink() = prefs.remove("trakt.token", "trakt.refresh", "trakt.expires", "trakt.user", "trakt.client", "trakt.mylists", "trakt.rejected", "trakt.dead")
+    override fun unlink() {
+        prefs.remove("trakt.token", "trakt.refresh", "trakt.expires", "trakt.user", "trakt.client", "trakt.mylists", "trakt.rejected", "trakt.dead")
+        // The saved next episodes belong to that account.
+        nextShows.clear(); nextCache = null
+        runCatching { nextShowsFile(prefs).delete() }
+    }
 
     private fun headers(withAuth: Boolean = true): Map<String, String> {
         val h = mutableMapOf(
@@ -367,10 +372,40 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
 
         /**
          * Each show's next episode as last worked out, with the show's last-watched time then. A show
-         * whose last-watched time hasn't changed isn't asked again (for an hour), so after watching one
-         * episode only that show is re-read, not all 30 (~1 s instead of ~5 s back on Home or TV Shows).
+         * whose last-watched time hasn't changed isn't asked again, so after watching one episode only
+         * that show is re-read, not all 30 (~1 s instead of ~5 s back on Home or TV Shows). Saved on the
+         * device, so the first load after starting ValFlix is quick too. A show with a next episode keeps
+         * it for a day (it only changes when you watch); one you're caught up on is asked again after an
+         * hour (a new episode may have aired).
          */
         private val nextShows = java.util.concurrent.ConcurrentHashMap<Int, Triple<String, Long, RowEntry?>>()
+        @Volatile private var nextShowsLoaded = false
+
+        private fun nextShowsFile(prefs: Prefs) = java.io.File(prefs.filesDir, "trakt_next.json")
+
+        private fun loadNextShows(prefs: Prefs) {
+            if (nextShowsLoaded) return
+            nextShowsLoaded = true
+            runCatching {
+                val a = org.json.JSONArray(nextShowsFile(prefs).takeIf { it.exists() }?.readText() ?: return)
+                for (i in 0 until a.length()) {
+                    val o = a.optJSONObject(i) ?: continue
+                    val entry = if (o.has("s")) RowEntry(MediaType.TV, o.optInt("tmdb"), o.optInt("s"), o.optInt("e"), null, o.optLong("at")) else null
+                    nextShows[o.optInt("trakt")] = Triple(o.optString("lw"), o.optLong("asked"), entry)
+                }
+            }
+        }
+
+        private fun saveNextShows(prefs: Prefs) = runCatching {
+            val a = org.json.JSONArray()
+            nextShows.forEach { (trakt, v) ->
+                val (lw, asked, entry) = v
+                val o = JSONObject().put("trakt", trakt).put("lw", lw).put("asked", asked)
+                entry?.let { o.put("tmdb", it.tmdbId).put("s", it.season).put("e", it.episode).put("at", it.at) }
+                a.put(o)
+            }
+            nextShowsFile(prefs).writeText(a.toString())
+        }
     }
 
     /**
@@ -399,7 +434,7 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
 
     /** Whether anything was watched or hidden on Trakt since: its last activities, asked at most once a minute. */
     private val nextStamp = ChangeStamp(60_000L) stamp@{
-        val o = tGet("${api}sync/last_activities", headers()).obj() ?: return@stamp null
+        val o = lastActivities() ?: return@stamp null
         listOf(o.optJSONObject("episodes")?.str("watched_at"), o.optJSONObject("shows")?.str("hidden_at"),
             o.optJSONObject("seasons")?.str("hidden_at")).joinToString("|") { it ?: "-" }
     }
@@ -415,6 +450,7 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
             .mapNotNull { tmdbIdOf(it.optJSONObject("show")?.optJSONObject("ids")) }.toSet()
         val watched = allPages("sync/watched/shows?extended=noseasons")?.objects() ?: return emptyList()
         val gate = Semaphore(6)
+        loadNextShows(prefs)
         val asked = java.util.concurrent.atomic.AtomicInteger()
         val started = System.currentTimeMillis()
         val out = coroutineScope {
@@ -425,9 +461,10 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
                     if (tmdb in hidden) return@async null
                     val traktId = ids.optInt("trakt")
                     val lastWatched = o.optString("last_watched_at")
-                    // Nothing new watched in this show since it was last worked out (within the hour): reuse it.
+                    // Nothing new watched in this show since it was last worked out: reuse it.
                     nextShows[traktId]?.let { (was, at, entry) ->
-                        if (was == lastWatched && System.currentTimeMillis() - at < 3_600_000L) return@async entry
+                        val keep = if (entry != null) 24 * 3_600_000L else 3_600_000L
+                        if (was == lastWatched && System.currentTimeMillis() - at < keep) return@async entry
                     }
                     val p = gate.withPermit {
                         asked.incrementAndGet()
@@ -443,6 +480,7 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         }
         com.adamsbuilds.valflix.core.AppLog.i("trakt", "next episodes: ${asked.get()} of ${minOf(watched.size, 30)} shows asked (${System.currentTimeMillis() - started} ms)")
         nextCache = Triple(System.currentTimeMillis(), stamp, out)
+        if (asked.get() > 0) saveNextShows(prefs)
         return out
     }
 
@@ -496,10 +534,32 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
      * When anything was last watched or paused on Trakt (movies and episodes). Unchanged means the
      * watched lists and resume points are as they were, so they needn't be fetched again.
      */
+    /** Trakt's last activities, kept a few seconds (the activity stamp and the part stamps both read it). */
+    @Volatile private var activities: Pair<Long, JSONObject>? = null
+    private suspend fun lastActivities(): JSONObject? {
+        activities?.takeIf { System.currentTimeMillis() - it.first < 5_000L }?.let { return it.second }
+        return tGet("${api}sync/last_activities", headers()).obj()?.also { activities = System.currentTimeMillis() to it }
+    }
+
+    override suspend fun partStamps(): Map<String, String>? {
+        if (!linked) return null
+        ensureFresh()
+        val o = lastActivities() ?: return null
+        val m = o.optJSONObject("movies") ?: return null
+        val e = o.optJSONObject("episodes") ?: return null
+        fun j(vararg v: String?) = v.joinToString("|") { it ?: "-" }
+        return mapOf(
+            "movies" to j(m.str("watched_at")),
+            // Finishing something takes it off the resume list too.
+            "playback" to j(m.str("paused_at"), e.str("paused_at"), m.str("watched_at"), e.str("watched_at")),
+            "shows" to j(e.str("watched_at"), o.optJSONObject("shows")?.str("hidden_at")),
+        )
+    }
+
     override suspend fun activityStamp(): String? {
         if (!linked) return null
         ensureFresh()
-        val o = tGet("${api}sync/last_activities", headers()).obj() ?: return null
+        val o = lastActivities() ?: return null
         val m = o.optJSONObject("movies") ?: return null
         val e = o.optJSONObject("episodes") ?: return null
         val sh = o.optJSONObject("shows")

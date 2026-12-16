@@ -36,13 +36,15 @@ class WatchState(private val prefs: Prefs, private val providers: WatchProviders
     private var lastStamp: String? = null
     /** Which provider the data above came from; switching providers starts afresh. */
     private var from = ""
+    /** Each part's change stamp as of when it was last read (see [WatchTracker.partStamps]). */
+    private var lastParts: Map<String, String>? = null
 
     private fun provider(): WatchTracker {
         val p = providers.current
         if (p.id != from) {
             from = p.id
             watchedMovies = emptySet(); playback = emptyMap(); showEpisodes.clear(); watchedShows = emptyMap(); lastRefresh = 0L
-            lastStamp = null
+            lastStamp = null; lastParts = null
         }
         return p
     }
@@ -55,7 +57,8 @@ class WatchState(private val prefs: Prefs, private val providers: WatchProviders
      * screen that asked goes away (switching tabs used to cut the slow watched-shows list off), and it
      * only counts as done once every part is in: if one fails, the next screen tries again straight away.
      */
-    suspend fun refresh(force: Boolean = false) {
+    /** [played]: something was just played (its kind): its part and resume points are read whatever the stamps say (they can lag). */
+    suspend fun refresh(force: Boolean = false, played: com.adamsbuilds.valflix.tmdb.MediaType? = null) {
         val p = provider()
         if (p is LocalTracker) return
         withContext(NonCancellable) {
@@ -69,23 +72,44 @@ class WatchState(private val prefs: Prefs, private val providers: WatchProviders
                     AppLog.i("watch", "${p.name}: nothing new since the last check, watched lists kept (${System.currentTimeMillis() - started} ms)")
                     return@withLock
                 }
-                val movies = attempt { p.watchedMovieIds() }
-                val progress = attempt { p.playbackProgress() }
-                val shows = if (p.listsWatchedShows) attempt { p.watchedShows() } else null
+                // Only the parts that changed since they were last read (after an episode: episodes and resume
+                // points, not your whole movie history). Without stamps, or the first time, all of them.
+                val parts = attempt { p.partStamps() }
+                val prev = lastParts
+                val justPlayed = when (played) {
+                    null -> emptySet()
+                    com.adamsbuilds.valflix.tmdb.MediaType.MOVIE -> setOf("playback", "movies")
+                    else -> setOf("playback", "shows")
+                }
+                fun changed(part: String) = parts == null || prev == null || parts[part] != prev[part] || part in justPlayed
+                val readMovies = changed("movies")
+                val readProgress = changed("playback")
+                val readShows = p.listsWatchedShows && changed("shows")
+                val movies = if (readMovies) attempt { p.watchedMovieIds() } else watchedMovies
+                val progress = if (readProgress) attempt { p.playbackProgress() } else playback
+                val shows = if (readShows) attempt { p.watchedShows() } else if (p.listsWatchedShows) watchedShows else null
                 if (from != p.id) return@withLock
-                movies?.let { watchedMovies = it }
-                progress?.let { playback = it }
-                shows?.let { watchedShows = it }
+                if (readMovies) movies?.let { watchedMovies = it }
+                if (readProgress) progress?.let { playback = it }
+                if (readShows) shows?.let { watchedShows = it }
                 val complete = movies != null && progress != null && (shows != null || !p.listsWatchedShows)
                 if (complete) { lastRefresh = System.currentTimeMillis(); lastStamp = stamp }
+                // A part that couldn't be read keeps its old stamp, so it's read again next time.
+                if (parts != null) lastParts = parts.mapValues { (k, v) ->
+                    val failed = (k == "movies" && readMovies && movies == null) || (k == "playback" && readProgress && progress == null) ||
+                        (k == "shows" && readShows && shows == null)
+                    if (failed) prev?.get(k) ?: "" else v
+                }
                 val showsNote = when {
                     !p.listsWatchedShows -> "can't list watched shows"
                     shows == null -> "couldn't get watched shows"
                     else -> "${shows.size} shows with watched episodes"
                 }
+                val read = listOfNotNull("movies".takeIf { readMovies }, "resume points".takeIf { readProgress }, "shows".takeIf { readShows })
                 AppLog.i("watch", "${p.name}: ${movies?.size ?: "couldn't get"} watched movies, " +
                     "${progress?.size ?: "couldn't get"} resume points, $showsNote " +
-                    "(${System.currentTimeMillis() - started} ms${if (complete) "" else ", will try again on the next screen"})")
+                    "(${System.currentTimeMillis() - started} ms, read: ${read.ifEmpty { listOf("nothing new") }.joinToString()}" +
+                    "${if (complete) "" else ", will try again on the next screen"})")
             }
         }
     }

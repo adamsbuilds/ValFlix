@@ -320,6 +320,8 @@ private fun BrowseTab(key: String, grabFocus: Boolean = false, onGrabbed: () -> 
         // Rows show as they come in, except when coming back to a card or reloading: then the page waits
         // for all of them (mostly cached by then), so the rows don't shift under the card that has focus.
         val returning = (restoreKey != null && !restoreDone) || reloading
+        // Just back from the player: wait for the watched update under way, so the rows load once.
+        Rows.awaitPlaybackUpdate()
         val loaded = Rows.loadEach(graph, Section.of(key)) { partial ->
             if (!returning) {
                 shelves = partial

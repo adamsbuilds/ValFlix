@@ -400,6 +400,7 @@ fun LibraryTab() {
     LaunchedEffect(Rows.version) {
         launch { graph.watch.refresh() }
         // Favorites, personal rows and your lists (as tiles), as picked in Settings › Rows.
+        Rows.awaitPlaybackUpdate()
         shelves = Rows.load(graph, Section.LIBRARY)
     }
 
