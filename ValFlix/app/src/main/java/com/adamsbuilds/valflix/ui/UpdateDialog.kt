@@ -144,6 +144,7 @@ fun UpdateDialog(onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     val updateFocus = remember { FocusRequester() }
     var needsPermission by remember { mutableStateOf(false) }
+    var permissionScreenOpened by remember { mutableStateOf(true) }
     // Downloaded, on a device where ValFlix can't reopen itself: say so before Android closes it.
     var closing by remember { mutableStateOf<java.io.File?>(null) }
     var countdown by remember { mutableStateOf(CLOSE_SECONDS) }
@@ -166,7 +167,7 @@ fun UpdateDialog(onDismiss: () -> Unit) {
         if (updater.progress != null) return
         if (!updater.canInstall(context)) {
             needsPermission = true
-            updater.openInstallPermission(context)
+            permissionScreenOpened = updater.openInstallPermission(context)
             return
         }
         needsPermission = false
@@ -219,7 +220,15 @@ fun UpdateDialog(onDismiss: () -> Unit) {
         if (needsPermission) {
             Spacer(Modifier.height(12.dp))
             Text(
-                "Turn on \"Allow from this source\" for ValFlix, then come back and press Update again. Android only asks once.",
+                when {
+                    updater.isFireTv(context) ->
+                        "Fire TV: go to Settings › My Fire TV › Developer Options › Install unknown apps, turn on ValFlix, " +
+                            "then come back and press Update again. It only needs doing once."
+                    !permissionScreenOpened ->
+                        "This device wouldn't open the setting for ValFlix. In Settings, find \"Install unknown apps\" " +
+                            "(under Apps, Security or Developer options), turn it on for ValFlix, then press Update again."
+                    else -> "Turn on \"Allow from this source\" for ValFlix, then come back and press Update again. Android only asks once."
+                },
                 color = VF.Warn, fontSize = l.meta,
             )
         }

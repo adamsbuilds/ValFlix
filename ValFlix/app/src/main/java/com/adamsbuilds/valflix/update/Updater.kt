@@ -1,6 +1,7 @@
 package com.adamsbuilds.valflix.update
 
 import android.content.Context
+import com.adamsbuilds.valflix.core.AppLog
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -101,13 +102,29 @@ class Updater(private val prefs: com.adamsbuilds.valflix.core.Prefs) {
     fun canInstall(context: Context): Boolean =
         Build.VERSION.SDK_INT < 26 || context.packageManager.canRequestPackageInstalls()
 
-    fun openInstallPermission(context: Context) {
-        if (Build.VERSION.SDK_INT >= 26) {
-            context.startActivity(
-                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
+    /** Fire TV (Amazon): its Settings don't let apps open that screen, so you turn it on by hand. */
+    fun isFireTv(context: Context): Boolean =
+        Build.MANUFACTURER.equals("Amazon", ignoreCase = true) || context.packageManager.hasSystemFeature("amazon.hardware.fire_tv")
+
+    /**
+     * Opens the "install unknown apps" switch for ValFlix. Some devices refuse to let an app open it
+     * (Fire TV threw a SecurityException and ValFlix closed): then the general settings, then nothing.
+     * Returns false when nothing could be opened, so the dialog says where to find it instead.
+     */
+    fun openInstallPermission(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < 26) return true
+        val tries = listOf(
+            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")),
+            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES),
+            Intent(Settings.ACTION_SECURITY_SETTINGS),
+        )
+        for (i in tries) {
+            val ok = runCatching { context.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                .onFailure { AppLog.w("update", "couldn't open ${i.action}: ${it.javaClass.simpleName}") }
+                .isSuccess
+            if (ok) return true
         }
+        return false
     }
 
     /** Downloads the APK into the app's cache, reporting [progress]. Returns the file or null. */
