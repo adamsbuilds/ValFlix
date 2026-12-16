@@ -108,9 +108,32 @@ class TorrentIndexers(private val prefs: Prefs) {
         get() = prefs.bool("tzn.on", false)
         set(v) = prefs.set("tzn.on", v)
 
+    /**
+     * The name shown for an indexer, from its address: the site ("https://www.torrentsite.org/api" → "Torrentsite"),
+     * or for Jackett the indexer in the path ("…/indexers/1337x/results/torznab" → "1337x"). Addresses that are only
+     * an IP or a home server name fall back to Jackett, Prowlarr or "Torrent indexer 2".
+     */
+    fun nameFor(url: String, slot: Int): String {
+        val u = url.trim()
+        Regex("/indexers/([^/?#]+)", RegexOption.IGNORE_CASE).find(u)?.groupValues?.get(1)
+            ?.takeIf { !it.equals("all", true) }?.let { return it.replaceFirstChar { c -> c.uppercase() } }
+        val host = runCatching { java.net.URI(u).host }.getOrNull().orEmpty().lowercase()
+        val isAddress = host.isBlank() || host == "localhost" || !host.contains('.') ||
+            host.matches(Regex("[0-9.]+")) || host.contains(':') || host.endsWith(".local") || host.endsWith(".lan")
+        if (!isAddress) {
+            val site = host.split('.').dropWhile { it in setOf("www", "api", "torznab") }.firstOrNull()
+            if (!site.isNullOrBlank()) return site.replaceFirstChar { it.uppercase() }
+        }
+        return when {
+            u.contains("/indexers/", true) -> "Jackett"
+            u.contains(":9696") -> "Prowlarr"
+            else -> "Torrent indexer $slot"
+        }
+    }
+
     fun indexer(slot: Int) = TorrentIndexer(
         slot,
-        prefs.str("tzn$slot.label").ifBlank { "Torrent indexer $slot" },
+        prefs.str("tzn$slot.url").takeIf { it.isNotBlank() }?.let { nameFor(it, slot) } ?: "Torrent indexer $slot",
         prefs.str("tzn$slot.url"),
         prefs.str("tzn$slot.key"),
         prefs.bool("tzn$slot.on", true),

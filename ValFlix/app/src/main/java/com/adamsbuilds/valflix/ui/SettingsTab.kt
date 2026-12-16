@@ -447,12 +447,7 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
                                 if (!url.trim().startsWith("http")) "Enter the address, starting with http:// or https://" else {
                                     DialogChain.next = SettingsDialog.Input("Torrent indexer ${ix.slot} API key", "Shown in Jackett or Prowlarr's settings (leave empty if it has none).", ix.key) { key ->
                                         tz.test(url, key) ?: run {
-                                            val guess = when {
-                                                url.contains("/indexers/") -> "Jackett"
-                                                url.contains(":9696") -> "Prowlarr"
-                                                else -> "Torrent indexer ${ix.slot}"
-                                            }
-                                            tz.save(ix.slot, ix.name.takeIf { ix.configured } ?: guess, url, key)
+                                            tz.save(ix.slot, tz.nameFor(url, ix.slot), url, key)
                                             null
                                         }
                                     }
