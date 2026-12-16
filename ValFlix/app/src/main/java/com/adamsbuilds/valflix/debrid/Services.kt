@@ -103,14 +103,29 @@ class RealDebrid(private val prefs: Prefs) : DebridService(), DeviceLinkable {
     // user's add-ons (set up with their Real-Debrid key) marks them so.
     override suspend fun checkCached(hashes: List<String>, q: ScrapeQuery): Set<String> = emptySet()
 
+    /**
+     * A just-added torrent's files. Real-Debrid lists them only once it has read the magnet (status
+     * "magnet_conversion" until then), and choosing files before that is refused as "parameter_missing":
+     * asked again every 1.5 seconds for up to 15.
+     */
+    private suspend fun filesOf(torrentId: String, h: Map<String, String>): List<JSONObject> {
+        repeat(11) { i ->
+            if (i > 0) delay(1_500)
+            val info = Http.get("${api}torrents/info/$torrentId", h).obj() ?: return@repeat
+            val files = info.optJSONArray("files")?.objects().orEmpty()
+            if (files.isNotEmpty()) return files
+            if (info.optString("status") in setOf("magnet_error", "error", "virus", "dead")) return emptyList()
+        }
+        return emptyList()
+    }
+
     override suspend fun resolve(source: Source, q: ScrapeQuery): String? {
         if (signIn.rejected) return null
         val add = signIn.call { Http.postForm("${api}torrents/addMagnet", listOf("magnet" to source.magnet), auth()) }.obj() ?: return null
         val h = auth()
         val torrentId = add.str("id") ?: return null
         try {
-            val info = Http.get("${api}torrents/info/$torrentId", h).obj() ?: return null
-            val files = info.optJSONArray("files")?.objects().orEmpty()
+            val files = filesOf(torrentId, h)
             val file = FilePick.pick(files, { it.optString("path") }, { it.optLong("bytes") }, q) ?: return null
             Http.postForm("${api}torrents/selectFiles/$torrentId", listOf("files" to file.optString("id")), h)
             var link: String? = null
@@ -169,8 +184,15 @@ class RealDebrid(private val prefs: Prefs) : DebridService(), DeviceLinkable {
             AppLog.w("cloud", "Real-Debrid: add refused (HTTP ${res.code}${add?.str("error")?.let { " $it" } ?: ""})")
             return refused(add?.str("error"))
         }
-        val info = Http.get("${api}torrents/info/$torrentId", auth()).obj()
-        val videos = info?.optJSONArray("files")?.objects().orEmpty().filter { FilePick.isVideo(it.optString("path")) }.map { it.optString("id") }
+        val files = filesOf(torrentId, auth())
+        if (files.isEmpty()) {
+            // Real-Debrid took the magnet but couldn't read its file list (no one sharing it): files can't be
+            // picked, so it would sit there unused. Removed, and said so.
+            AppLog.w("cloud", "Real-Debrid: no file list for the torrent after waiting, removed it")
+            Http.delete("${api}torrents/delete/$torrentId", auth())
+            return refused("no_files")
+        }
+        val videos = files.filter { FilePick.isVideo(it.optString("path")) }.map { it.optString("id") }
         val r = Http.postForm("${api}torrents/selectFiles/$torrentId", listOf("files" to videos.joinToString(",").ifBlank { "all" }), auth())
         if (r.ok || r.code == 204) return true
         AppLog.w("cloud", "Real-Debrid: choosing the files was refused (HTTP ${r.code}${r.obj()?.str("error")?.let { " $it" } ?: ""})")

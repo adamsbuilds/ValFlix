@@ -160,7 +160,7 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
         }
         d.lastCloudError = null
         val ok = runCatching { d.keepInCloud(source) }.getOrDefault(false)
-        AppLog.i("cloud", "${d.name}: $why ${if (ok) "kept in your cloud" else "couldn't be added" + (d.lastCloudError?.let { " ($it)" } ?: "")}: ${source.name.take(100)}")
+        AppLog.i("cloud", "${d.name}: ${if (why == "added") "" else "$why "}${if (ok) "kept in your cloud" else "couldn't be added" + (d.lastCloudError?.let { " ($it)" } ?: "")}: ${source.name.take(100)}")
         if (ok) changedNow(d)
         // Not cached there: it downloads first, and you're told when it's ready (Tell me when cloud downloads finish).
         if (ok && d.id !in source.cachedOn) CloudWatch.watch(prefs.appContext, prefs, d, source, q)

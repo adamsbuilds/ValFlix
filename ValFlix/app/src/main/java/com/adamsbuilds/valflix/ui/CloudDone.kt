@@ -86,12 +86,17 @@ fun CloudDownloadsHost() {
             val d = runCatching { graph.tmdb.details(type, e.tmdbId) }.getOrNull() ?: return@launch
             val ep = if (!e.isMovie && e.season != null && e.episode != null)
                 runCatching { graph.tmdb.season(e.tmdbId, e.season).firstOrNull { it.number == e.episode } }.getOrNull() else null
-            if (!e.isMovie && ep == null) nav.push(Screen.Detail(type, e.tmdbId)) else nav.push(Screen.Sources(d, ep))
+            if (!e.isMovie && ep == null) { nav.push(Screen.Detail(type, e.tmdbId)); return@launch }
+            // Straight to the player with the cloud copy. A fresh Sources page even when this title's is open
+            // underneath (pushing the same page did nothing, so Play seemed dead), swapped in for it.
+            val s = Screen.Sources(d, ep, autoStart = true, playCloud = e.debrid)
+            val open = nav.top as? Screen.Sources
+            if (open != null && open.details.item.id == e.tmdbId) nav.replace(s) else nav.push(s)
         }
     }
 
     val ready = done.filter { !it.failed }
-    VfDialog(onDismiss = { close() }) {
+    VfDialog(onDismiss = { close() }, maxWidth = 560.dp) {
         Text(
             if (ready.isNotEmpty()) "Ready to play" else "Cloud download",
             color = VF.Text, fontSize = 22.sp, fontWeight = FontWeight.Bold,
