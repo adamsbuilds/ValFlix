@@ -511,9 +511,19 @@ fun HomeLayout(
                     val target = firstCardOf(index)
                     // The card is already built (on screen or just off it): focus it in this same key press.
                     if (firstOnPage[title] == true && runCatching { target.requestFocus() }.isSuccess) return
-                    // Otherwise bring the row in first, then focus its first card as soon as it exists.
+                    // Otherwise glide toward it (rows are about the same height, so the visible ones say how far)
+                    // and focus its first card as soon as it's built; focusing it then settles the glide exactly.
+                    // This used to jump straight there, which is why moving up looked jerky and down didn't:
+                    // the row above has usually left the page, the row below hasn't.
                     scope.launch {
-                        listState.scrollToItem(index)
+                        val vis = listState.layoutInfo.visibleItemsInfo
+                        val first = listState.firstVisibleItemIndex
+                        if (vis.isEmpty() || kotlin.math.abs(first - index) > 3) listState.scrollToItem(index)
+                        else {
+                            val avg = vis.map { it.size }.average().toFloat()
+                            val distance = (index - first) * avg - listState.firstVisibleItemScrollOffset
+                            launch { listState.glideBy(distance) }
+                        }
                         var frames = 0
                         while (firstOnPage[title] != true && frames++ < 30) withFrameNanos { }
                         val moved = firstOnPage[title] == true && runCatching { target.requestFocus() }.isSuccess
