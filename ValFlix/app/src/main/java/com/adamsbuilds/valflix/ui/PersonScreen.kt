@@ -1,5 +1,6 @@
 package com.adamsbuilds.valflix.ui
 
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -119,7 +120,13 @@ internal fun PersonContent(p: Person, open: (MediaItem) -> Unit) {
                     else Text(p.name.split(" ").mapNotNull { it.firstOrNull()?.toString() }.take(2).joinToString(""), color = VF.TextDim, fontSize = l.pageTitle)
                 }
                 Spacer(Modifier.width(24.dp))
+                // The bio uses the room down to the bottom of the photo, as whole lines: it stops at the
+                // line nearest the photo's bottom edge (a little above or below), never on half a line.
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                val photoH = (if (l.isPhone) 110.dp else 150.dp) * 1.5f
+                var aboveBio by remember { mutableStateOf(0) }
                 Column(Modifier.weight(1f)) {
+                    Column(Modifier.onSizeChanged { aboveBio = it.height }) {
                     Text(p.name, color = VF.Text, fontSize = l.pageTitle, fontWeight = FontWeight.Bold)
                     val facts = listOfNotNull(
                         p.knownFor.takeIf { it.isNotBlank() }?.let { if (it == "Acting") "Actor" else it },
@@ -133,11 +140,17 @@ internal fun PersonContent(p: Person, open: (MediaItem) -> Unit) {
                         Spacer(Modifier.height(6.dp))
                         Text(facts.joinToString("  ·  "), color = VF.TextDim, fontSize = l.meta)
                     }
+                    }
                     if (p.biography.isNotBlank()) {
                         Spacer(Modifier.height(12.dp))
+                        val lineH = l.body * 1.4f
+                        val lines = with(density) {
+                            val room = photoH.toPx() - aboveBio - 12.dp.toPx()
+                            if (aboveBio == 0) (if (l.isPhone) 6 else 5) else kotlin.math.round(room / lineH.toPx()).toInt()
+                        }.coerceIn(3, 30)
                         AutoScrollText(
-                            p.biography, VF.Text.copy(alpha = 0.85f), l.body, l.body * 1.4f,
-                            maxLines = if (l.isPhone) 6 else 5, modifier = Modifier.fillMaxWidth(0.85f),
+                            p.biography, VF.Text.copy(alpha = 0.85f), l.body, lineH,
+                            maxLines = lines, modifier = Modifier.fillMaxWidth(0.85f),
                         )
                     }
                 }
