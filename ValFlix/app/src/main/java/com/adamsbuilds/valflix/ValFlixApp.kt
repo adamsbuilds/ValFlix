@@ -114,6 +114,7 @@ class AppGraph(context: Context) {
     val personal = PersonalRows(prefs, tmdb) { providers.current }
     /** Favorites (this device only), shown in Library. */
     val favorites = com.adamsbuilds.valflix.core.Favorites(prefs)
+    val collectionFavorites = com.adamsbuilds.valflix.core.CollectionFavorites(prefs)
     /** Every linked service with lists. */
     fun listServices(): List<ListService> = listOf<ListService>(trakt, mdblist, punchplay).filter { it.linked }
     fun listService(id: String): ListService? = listOf<ListService>(trakt, mdblist, punchplay).firstOrNull { it.id == id }

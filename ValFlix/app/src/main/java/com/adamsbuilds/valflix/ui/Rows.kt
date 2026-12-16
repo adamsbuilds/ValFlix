@@ -191,7 +191,7 @@ object Rows {
     )
 
     /** Your favorites (Library only). */
-    private val favoriteRows = listOf("fav_movies", "fav_shows", "fav_anime")
+    private val favoriteRows = listOf("fav_movies", "fav_shows", "fav_anime", "fav_collections")
 
     private fun kindsOf(id: String): List<RowKind>? = personal[id]?.let { listOf(it) } ?: animePersonal[id]
 
@@ -210,7 +210,7 @@ object Rows {
         "shows_next" -> section != Section.MOVIES
         "continue" -> section == Section.HOME || section == Section.LIBRARY || section == Section.ANIME
         "anime_recent", "anime_watchlist", "anime_recs", "anime_collection" -> section == Section.ANIME
-        "fav_movies", "fav_shows", "fav_anime" -> section == Section.LIBRARY
+        "fav_movies", "fav_shows", "fav_anime", "fav_collections" -> section == Section.LIBRARY
         "trakt_lists", "trakt_liked" -> section == Section.HOME || section == Section.LIBRARY
         else -> true
     }
@@ -338,6 +338,7 @@ object Rows {
         "fav_movies" -> "Favorite Movies"
         "fav_shows" -> "Favorite Shows"
         "fav_anime" -> "Favorite Anime"
+        "fav_collections" -> "Favorite Collections"
         "mdblist" -> "MDBList lists"
         "collection_movies" -> if (section == Section.MOVIES) "Collection" else "Movie Collection"
         "collection_shows" -> if (section == Section.TV) "Collection" else "TV Show Collection"
@@ -356,6 +357,7 @@ object Rows {
         "watchlist_movies", "watchlist_shows", "anime_watchlist" -> "From your watch provider"
         "recs_movies", "recs_shows", "anime_recs" -> "Recommendations from your watch provider"
         "fav_movies", "fav_shows", "fav_anime" -> "Titles you favorited, newest first (kept on this device)"
+        "fav_collections" -> "Movie collections you favorited (the heart on a collection's page), newest first"
         "mdblist" -> "Up to four of your MDBList lists"
         "trakt_lists" -> "All your Trakt lists in one row; pick one to open it"
         "trakt_liked" -> "Lists you liked on Trakt in one row; pick one to open it"
@@ -430,7 +432,7 @@ object Rows {
                 off("tx:anime_action", "tx:anime_comedy", "tx:anime_crime", "tx:anime_dark_fantasy", "tx:anime_drama", "tx:anime_epic_fantasy",
                     "tx:anime_family", "tx:anime_fantasy_movies", "tx:anime_horror_movies", "tx:anime_kids", "tx:anime_mystery",
                     "tx:anime_romance_movies", "tx:anime_scifi", "mdblist", "svc:*")
-            Section.LIBRARY -> on("fav_movies", "fav_shows", "fav_anime", "cloud:*", "continue", "watchlist_movies", "watchlist_shows") +
+            Section.LIBRARY -> on("fav_movies", "fav_shows", "fav_anime", "fav_collections", "cloud:*", "continue", "watchlist_movies", "watchlist_shows") +
                 off("shows_next", "shows_recent", "movies_progress", "movies_recent", "recs_movies", "recs_shows",
                     "svc:*", "trakt_lists", "trakt_liked", "tl:*", "mdblist", "lists:mdblist", "lists:punchplay")
         }
@@ -499,7 +501,7 @@ object Rows {
     private fun logOrder(graph: AppGraph, section: Section, ids: List<String>, done: Array<List<Shelf>?>) {
         val line = ids.indices.joinToString(" · ") { i ->
             val shelves = done[i].orEmpty()
-            val count = shelves.sumOf { it.items.size + (it.lists?.size ?: 0) }
+            val count = shelves.sumOf { it.items.size + (it.lists?.size ?: 0) + (it.collections?.size ?: 0) }
             "${i + 1}. ${rowTitle(graph, ids[i], section)} " + if (count == 0) "(empty, hidden)" else "($count)"
         }
         if (loggedOrder.put(section, line) != line) com.adamsbuilds.valflix.core.AppLog.i("rows", "${section.label} order: $line")
@@ -517,7 +519,7 @@ object Rows {
         val took = LongArray(ids.size)
         val lock = Any()
         fun shown(): List<Shelf> = done.filterNotNull().flatten()
-            .filter { it.items.isNotEmpty() || !it.lists.isNullOrEmpty() }
+            .filter { it.items.isNotEmpty() || !it.lists.isNullOrEmpty() || !it.collections.isNullOrEmpty() }
             .distinctBy { it.title }
         ids.mapIndexed { i, id ->
             async {
@@ -589,7 +591,7 @@ object Rows {
     private val sortableRows = setOf("watchlist_movies", "watchlist_shows", "anime_watchlist", "collection_movies", "collection_shows", "anime_collection")
 
     fun isSortable(id: String): Boolean =
-        id in sortableRows || id in favoriteRows || id.startsWith("tl:") || id.startsWith("cloud:") || id == "mdblist" ||
+        id in sortableRows || (id in favoriteRows && id != "fav_collections") || id.startsWith("tl:") || id.startsWith("cloud:") || id == "mdblist" ||
             (id.startsWith("svc:") && id.substringAfterLast(':') in sortableRows)
 
     /** The order picked for a row ("" = its own order). */
@@ -724,6 +726,16 @@ object Rows {
             val d = graph.sources.cloud.active().firstOrNull { it.id == id.removePrefix("cloud:") } ?: return emptyList()
             val cards = graph.sources.cloud.catalog(graph.tmdb, d).let { sortItemsBy(sortOf(graph.prefs, id), it) { c -> c } }
             return if (cards.isEmpty()) emptyList() else listOf(Shelf(title, cards, cloud = d.id, sortKey = id))
+        }
+        if (id == "fav_collections") {
+            val ids = graph.collectionFavorites.all()
+            if (ids.isEmpty()) return emptyList()
+            val hits = kotlinx.coroutines.coroutineScope {
+                ids.map { cid -> async { runCatching { graph.tmdb.collection(cid) }.getOrNull()?.let { c ->
+                    com.adamsbuilds.valflix.tmdb.CollectionHit(c.id, c.name, c.posterPath, c.backdropPath)
+                } } }.mapNotNull { it.await() }
+            }
+            return if (hits.isEmpty()) emptyList() else listOf(Shelf(title, emptyList(), collections = hits))
         }
         if (id in favoriteRows) {
             val favs = graph.favorites.all().filter {

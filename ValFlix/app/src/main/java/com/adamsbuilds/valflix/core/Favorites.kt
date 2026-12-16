@@ -44,3 +44,32 @@ class Favorites(private val prefs: Prefs) {
 
     private companion object { const val KEY = "favorites" }
 }
+
+/**
+ * Favorite collections (box sets), kept on this device like favorites and carried over by a settings
+ * transfer. Saved as "<collection id>:<added ms>;…". Read from Compose, so hearts follow changes at once.
+ */
+class CollectionFavorites(private val prefs: Prefs) {
+    private var list by mutableStateOf(read())
+
+    private fun read(): List<Pair<Int, Long>> = prefs.str(KEY).split(";").mapNotNull { e ->
+        val p = e.split(":")
+        val id = p.getOrNull(0)?.toIntOrNull() ?: return@mapNotNull null
+        id to (p.getOrNull(1)?.toLongOrNull() ?: 0L)
+    }
+
+    private fun write(new: List<Pair<Int, Long>>) {
+        list = new
+        prefs.set(KEY, new.joinToString(";") { (id, at) -> "$id:$at" })
+    }
+
+    /** Collection ids, newest first. */
+    fun all(): List<Int> = list.sortedByDescending { it.second }.map { it.first }
+    fun has(id: Int): Boolean = list.any { it.first == id }
+    fun add(id: Int) { if (!has(id)) write(list + (id to System.currentTimeMillis())) }
+    fun remove(id: Int) = write(list.filterNot { it.first == id })
+    /** Adds or removes; true when it's now a favorite. */
+    fun toggle(id: Int): Boolean { if (has(id)) remove(id) else add(id); return has(id) }
+
+    private companion object { const val KEY = "favorites.collections" }
+}

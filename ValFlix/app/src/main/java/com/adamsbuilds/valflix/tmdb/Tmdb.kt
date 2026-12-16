@@ -184,6 +184,8 @@ data class Shelf(
     val cloud: String? = null,
     /** The row's id when it can be sorted (Sort By in its cards' menu): watchlists, lists, collections, favorites, clouds. */
     val sortKey: String? = null,
+    /** A row of movie collections (box sets) as tiles that open the collection page. */
+    val collections: List<CollectionHit>? = null,
 )
 
 class Tmdb(private val prefs: Prefs) {
