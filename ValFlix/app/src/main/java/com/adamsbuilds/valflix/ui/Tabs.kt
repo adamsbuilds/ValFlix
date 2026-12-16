@@ -98,7 +98,8 @@ fun SearchTab() {
         }
         searching = false
     }
-    // Collections (box sets) named like the search, as their own row under the titles.
+    // Collections (box sets) named like the search, as their own row under the titles; focus goes back to the one opened.
+    var lastCollection by rememberSaveable { mutableStateOf<Int?>(null) }
     var collections by remember { mutableStateOf<List<com.adamsbuilds.valflix.tmdb.CollectionHit>>(emptyList()) }
     LaunchedEffect(query) {
         if (query.trim().length < 2) { collections = emptyList(); return@LaunchedEffect }
@@ -271,7 +272,14 @@ fun SearchTab() {
                 // Titles first (what most searches are for), then collections, then lists.
                 else -> MediaGrid(results, footer = if (listGroups.isEmpty() && collections.isEmpty()) null else ({
                     Column {
-                        if (collections.isNotEmpty()) Box(Modifier.padding(top = 18.dp)) { CollectionTilesRow(collections) }
+                        if (collections.isNotEmpty()) Box(Modifier.padding(top = 18.dp)) {
+                            CollectionTilesRow(
+                                collections, restoreId = lastCollection,
+                                // Opening a collection: the title grid mustn't take focus back to the last title.
+                                onOpen = { lastCollection = it.id; lastOpened = "collection:${it.id}"; graph.prefs.addRecentSearch(query) },
+                                onRestored = { lastCollection = null },
+                            )
+                        }
                         listGroups.forEach { (heading, group) ->
                             TraktListRow(group, heading) { list ->
                                 graph.prefs.addRecentSearch(query)

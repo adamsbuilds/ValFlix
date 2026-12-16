@@ -97,9 +97,11 @@ fun MediaItem.key(): String = "${type.path}:$id"
 object SmoothScroll {
     /** A D-pad key is auto-repeating (held down). Set by MainActivity. */
     @Volatile var repeating = false
-    private val easeOut = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
+    // A gentle start and a long settle: moving a page reads as a glide rather than a jump (it was a 250 ms
+    // hard ease-out, which looked like a jerk on bigger moves). Held keys stay quick.
+    private val glide = androidx.compose.animation.core.CubicBezierEasing(0.33f, 0.0f, 0.15f, 1.0f)
     val spec: androidx.compose.animation.core.AnimationSpec<Float>
-        get() = androidx.compose.animation.core.tween(if (repeating) 120 else 250, easing = easeOut)
+        get() = androidx.compose.animation.core.tween(if (repeating) 120 else 380, easing = glide)
 }
 
 /** [base]'s idea of how far to scroll, with [SmoothScroll]'s glide. */
