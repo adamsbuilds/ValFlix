@@ -49,6 +49,9 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
     private val signIn = SignIn(
         prefs, "punchplay", "PunchPlay", "punchplay.token", "punchplay.refresh", "punchplay.expires",
         earlySec = 120,
+        // PunchPlay: a renewal whose answer was lost may be resent with the same code within 60 seconds
+        // of the first; later than that it counts as a copied code and ends the sign-in.
+        quickRetries = 3, resendWindowMs = 45_000,
         send = { code -> Http.postJsonOnce(base + "auth/refresh", JSONObject().put("client_id", clientId).put("refresh_token", code).toString()) },
         values = { o ->
             buildMap {

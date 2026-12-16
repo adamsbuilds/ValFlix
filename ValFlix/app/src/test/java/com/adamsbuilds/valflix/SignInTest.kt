@@ -5,6 +5,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.adamsbuilds.valflix.accounts.SignIn
 import com.adamsbuilds.valflix.core.HttpResult
 import com.adamsbuilds.valflix.core.Prefs
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -122,6 +123,25 @@ class SignInTest {
         assertEquals(SignIn.Renewal.NO_ANSWER, quiet.ensureFresh())
         assertEquals(1, sent.size)
         assertFalse(quiet.rejected)
+    }
+
+    @Test fun leavingThePageDoesNotLoseARenewal() = runBlocking {
+        linkedExpired()
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        answer = { pair(1) }
+        val s = SignIn(
+            prefs, "svc", "Service", "svc.token", "svc.refresh", "svc.expires", earlySec = 120,
+            // The service is still answering when the page that asked for the renewal is left.
+            send = { code -> sent += code; started.complete(Unit); kotlinx.coroutines.delay(300); answer(code) },
+            values = { o -> mapOf("svc.token" to o.optString("access_token"), "svc.refresh" to o.optString("refresh_token"), "svc.expires" to System.currentTimeMillis() / 1000 + 3600) },
+        )
+        val page = launch(kotlinx.coroutines.Dispatchers.Default) { s.ensureFresh() }
+        started.await()
+        page.cancel()
+        s.await()
+        // The answer was still saved: the spent code r0 is never held (or sent) again.
+        assertEquals("r1", prefs.str("svc.refresh"))
+        assertEquals(listOf("r0"), sent)
     }
 
     @Test fun newInstallsStartWithRogerEbertAndMyAnimeListOff() {
