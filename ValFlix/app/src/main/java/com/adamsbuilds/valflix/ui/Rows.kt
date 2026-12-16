@@ -869,6 +869,35 @@ object Rows {
     fun reload() { version++ }
 
     /** Drops cached personal rows (after something was played, or the account changed). */
+    /**
+     * After playback ValFlix tells the watch provider and reads your watched state again (a few seconds).
+     * A page opening meanwhile waits for that and loads once, instead of loading now and again when it's
+     * in (the double load coming back from the player). A page that was already up reloads when it's done.
+     */
+    @Volatile private var playbackUpdate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+    @Volatile private var playbackWaited = false
+
+    fun playbackUpdateStarted() {
+        playbackUpdate = kotlinx.coroutines.CompletableDeferred()
+        playbackWaited = false
+    }
+
+    fun playbackUpdateDone() {
+        com.adamsbuilds.valflix.accounts.Trakt.dropNextCache()
+        UiCache.clearPrefix("p:")
+        val waited = playbackWaited
+        playbackUpdate?.complete(Unit)
+        playbackUpdate = null
+        if (!waited) version++
+    }
+
+    /** Before a page loads its rows: waits (up to 8 s) for an update after playback that's under way. */
+    suspend fun awaitPlaybackUpdate() {
+        val d = playbackUpdate ?: return
+        playbackWaited = true
+        kotlinx.coroutines.withTimeoutOrNull(8_000L) { d.await() }
+    }
+
     fun invalidatePersonal() {
         com.adamsbuilds.valflix.accounts.Trakt.dropNextCache()
         UiCache.clearPrefix("p:")

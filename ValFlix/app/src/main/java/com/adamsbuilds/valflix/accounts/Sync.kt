@@ -51,6 +51,11 @@ interface WatchTracker {
     suspend fun watchedShows(): Map<Int, Set<String>>? = null
     /** Whether [watchedShows] is filled in (so a missing answer means it failed, worth trying again). */
     val listsWatchedShows: Boolean get() = false
+    /**
+     * When each part of what's watched last changed ("movies", "playback", "shows"), so only the parts
+     * that changed are read again (after playing an episode, not all your movies too). Null: read them all.
+     */
+    suspend fun partStamps(): Map<String, String>? = null
 
     // ---- Watchlist ----
 
