@@ -897,7 +897,10 @@ class PlayerActivity : ComponentActivity() {
             segments = runCatching {
                 SegmentDb.fetch(tmdbId, imdb, type == MediaType.MOVIE, season, episode, durationMs, anime)
             }.getOrDefault(Segments())
-            AppLog.i("player", "length ${formatMs(durationMs)}" + (segments.creditsStart?.let { ", credits at ${formatMs(it)}" } ?: ""))
+            AppLog.i("player", "length ${formatMs(durationMs)}" +
+                (segments.intro?.let { ", intro ${formatMs(it.start)}–${formatMs(it.end)}" } ?: if (type == MediaType.MOVIE) "" else ", no intro found") +
+                (segments.recap?.let { ", recap ${formatMs(it.start)}–${formatMs(it.end)}" } ?: "") +
+                (segments.creditsStart?.let { ", credits at ${formatMs(it)}" } ?: ""))
         }
     }
 
