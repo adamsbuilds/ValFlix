@@ -298,6 +298,8 @@ class Prefs(context: Context) {
     val subtitleMode: String get() = str("play.sub_mode", "forced")
     /** Next audio language to try when the file doesn't have [audioLanguage]; blank = the file's default. */
     val audioLanguage2: String get() = str("play.audio_lang2", "")
+    /** Words that put a release at the bottom and out of Autoplay's reach (comma-separated). */
+    val avoidWords: String get() = str("sources.avoid_words", "")
     /** Full subtitles in this language whenever the audio playing isn't your language; blank = off. */
     val foreignSubs: String get() = str("play.foreign_subs", "")
     /** Download subtitles from OpenSubtitles when the file has none in the language you want (off unless turned on). */
