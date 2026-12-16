@@ -197,9 +197,13 @@ class SourceEngine(
         )
     }
 
-    /** The audio languages you'd be happy with for a title in [originalLanguage]: yours, then its own. */
+    /**
+     * The audio languages you'd be happy with for a title in [originalLanguage]: yours, your second
+     * choice, then its own. Empty when Audio language is set to the file's default: no language preference.
+     */
     fun wantedLanguages(originalLanguage: String): Set<String> =
-        setOfNotNull(prefs.audioLanguage.ifBlank { "en" }, prefs.audioLanguage2.ifBlank { null }, originalLanguage.ifBlank { null })
+        if (prefs.audioLanguage.isBlank()) emptySet()
+        else setOfNotNull(prefs.audioLanguage, prefs.audioLanguage2.ifBlank { null }, originalLanguage.ifBlank { null })
 
     /**
      * How far down a release goes for its language or your avoid list: 0 fine, 1 audio only in other
@@ -208,7 +212,7 @@ class SourceEngine(
     fun unwantedRank(s: Source, wanted: Set<String>, avoid: List<String>): Int = when {
         s.cloud != null || s.directUrl != null -> 0
         AvoidWords.matches(s.name, avoid) -> 2
-        ReleaseLanguage.foreignOnly(s.name, wanted) -> 1
+        wanted.isNotEmpty() && ReleaseLanguage.foreignOnly(s.name, wanted) -> 1
         else -> 0
     }
 
