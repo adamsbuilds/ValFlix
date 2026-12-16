@@ -111,6 +111,16 @@ data class Details(
     val isAnime: Boolean get() = "Animation" in genres && originalLanguage in setOf("ja", "zh", "ko")
 }
 
+/** A TMDb collection: films that belong together ("The Dark Knight Collection"), in release order. */
+data class MovieCollection(
+    val id: Int, val name: String, val overview: String, val posterPath: String?, val backdropPath: String?,
+    val parts: List<MediaItem>,
+) {
+    /** Films that are out (released on or before today). */
+    fun released(today: String = java.time.LocalDate.now().toString()): List<MediaItem> =
+        parts.filter { it.releaseDate.isNotBlank() && it.releaseDate <= today }
+}
+
 /** One release in one country: when, how (in theaters, digital, disc…), its age rating there and a note. */
 data class ReleaseLine(val country: String, val countryCode: String, val date: String, val kind: String, val rating: String, val note: String)
 
@@ -135,6 +145,8 @@ data class TitleInfo(
     val budget: Long = 0,
     val revenue: Long = 0,
     val collection: String = "",
+    /** The TMDb collection (box set) a movie belongs to, 0 when none. */
+    val collectionId: Int = 0,
     val crew: List<CrewJob> = emptyList(),
     val createdBy: List<String> = emptyList(),
     val keywords: List<String> = emptyList(),
@@ -453,6 +465,15 @@ class Tmdb(private val prefs: Prefs) {
         return com.adamsbuilds.valflix.accounts.airedCount(seasons, last?.season, last?.episode)
     }
 
+    /** A collection (box set: "Dune Collection") and its films, oldest first, unreleased ones last. */
+    suspend fun collection(id: Int): MovieCollection? {
+        val o = call("collection/$id", ttlMs = 6 * 60 * 60_000L) ?: return null
+        val parts = o.optJSONArray("parts")?.objects().orEmpty().mapNotNull { parseItem(it, MediaType.MOVIE) }
+            .sortedWith(compareBy<MediaItem> { it.releaseDate.isBlank() }.thenBy { it.releaseDate })
+        if (parts.isEmpty()) return null
+        return MovieCollection(id, o.optString("name"), o.optString("overview"), o.str("poster_path"), o.str("backdrop_path"), parts)
+    }
+
     suspend fun details(type: MediaType, id: Int): Details? {
         val extra = if (type == MediaType.MOVIE) "release_dates" else "content_ratings"
         val json = call(
@@ -589,6 +610,7 @@ class Tmdb(private val prefs: Prefs) {
             budget = json.optLong("budget", 0),
             revenue = json.optLong("revenue", 0),
             collection = json.optJSONObject("belongs_to_collection")?.str("name").orEmpty(),
+            collectionId = json.optJSONObject("belongs_to_collection")?.optInt("id", 0) ?: 0,
             crew = crew,
             createdBy = names(json.optJSONArray("created_by")),
             keywords = names(kw).take(20),
