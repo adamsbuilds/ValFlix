@@ -97,11 +97,36 @@ fun MediaItem.key(): String = "${type.path}:$id"
 object SmoothScroll {
     /** A D-pad key is auto-repeating (held down). Set by MainActivity. */
     @Volatile var repeating = false
-    // A gentle start and a long settle: moving a page reads as a glide rather than a jump (it was a 250 ms
-    // hard ease-out, which looked like a jerk on bigger moves). Held keys stay quick.
-    private val glide = androidx.compose.animation.core.CubicBezierEasing(0.33f, 0.0f, 0.15f, 1.0f)
+    /**
+     * A critically damped spring (no bounce). Unlike a fixed-length tween it carries its speed when the
+     * target changes mid-move (the next key press, a list following focus frame by frame): a tween
+     * started over from a standstill each time, which showed as a crawl in Library and stop-start
+     * jerks on show pages. Held keys use a stiffer spring so fast scrolling keeps up.
+     */
     val spec: androidx.compose.animation.core.AnimationSpec<Float>
-        get() = androidx.compose.animation.core.tween(if (repeating) 120 else 380, easing = glide)
+        get() = androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = if (repeating) 1500f else 380f, visibilityThreshold = 0.5f)
+}
+
+/** One glide per list, so a new move picks up the current one's speed instead of starting from rest. */
+private class Glide { val anim = androidx.compose.animation.core.Animatable(0f) }
+private val glides = java.util.WeakHashMap<androidx.compose.foundation.gestures.ScrollableState, Glide>()
+
+/**
+ * Scrolls [distance] with [SmoothScroll]'s spring. Asked again while still moving (another key press),
+ * it heads for the new spot at the speed it already has: one continuous movement, no stop and restart.
+ */
+suspend fun androidx.compose.foundation.gestures.ScrollableState.glideBy(distance: Float) {
+    if (kotlin.math.abs(distance) < 1f) return
+    val g = synchronized(glides) { glides.getOrPut(this) { Glide() } }
+    if (!g.anim.isRunning && kotlin.math.abs(g.anim.value) > 100_000f) g.anim.snapTo(0f)
+    val target = g.anim.value + distance
+    scroll {
+        var last = g.anim.value
+        g.anim.animateTo(target, SmoothScroll.spec) {
+            scrollBy(value - last)
+            last = value
+        }
+    }
 }
 
 /** [base]'s idea of how far to scroll, with [SmoothScroll]'s glide. */
@@ -131,7 +156,7 @@ suspend fun androidx.compose.foundation.lazy.LazyListState.smoothScrollToItem(in
     if (info == null) { animateScrollToItem(index); return }
     val distance = info.offset.toFloat()
     if (kotlin.math.abs(distance) < 1f) return
-    animateScrollBy(distance, SmoothScroll.spec)
+    glideBy(distance)
 }
 
 /**

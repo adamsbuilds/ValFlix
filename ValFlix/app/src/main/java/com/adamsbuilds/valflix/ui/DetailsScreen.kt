@@ -309,7 +309,7 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                 top < viewStart -> top - viewStart
                 else -> 0f
             }
-            if (kotlin.math.abs(distance) >= 1f) listState.animateScrollBy(distance, SmoothScroll.spec)
+            if (kotlin.math.abs(distance) >= 1f) listState.glideBy(distance)
         }
         fun pageTo(block: suspend () -> Unit) {
             pageJob?.cancel()
@@ -330,7 +330,7 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                 ?: topOf("seasons")?.let { st -> if (headerHeight[0] > 0f) st - headerHeight[0] else null }
             when {
                 distance == null -> listState.animateScrollToItem(0)
-                kotlin.math.abs(distance) >= 1f -> listState.animateScrollBy(distance, SmoothScroll.spec)
+                kotlin.math.abs(distance) >= 1f -> listState.glideBy(distance)
             }
         }
         androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides if (tv) pageScrollsItself else scrollOnlyAsNeeded) {
