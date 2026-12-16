@@ -111,6 +111,9 @@ data class Details(
     val isAnime: Boolean get() = "Animation" in genres && originalLanguage in setOf("ja", "zh", "ko")
 }
 
+/** A collection found by search: enough for its tile. */
+data class CollectionHit(val id: Int, val name: String, val posterPath: String?, val backdropPath: String?)
+
 /** A TMDb collection: films that belong together ("The Dark Knight Collection"), in release order. */
 data class MovieCollection(
     val id: Int, val name: String, val overview: String, val posterPath: String?, val backdropPath: String?,
@@ -361,6 +364,16 @@ class Tmdb(private val prefs: Prefs) {
         if (query.isBlank()) return emptyList()
         val json = call("search/multi", "query=${query.urlEncode()}&include_adult=false", ttlMs = 5 * 60_000L) ?: return emptyList()
         return json.optJSONArray("results")?.objects()?.mapNotNull { parseItem(it) } ?: emptyList()
+    }
+
+    /** Collections (box sets) named like [query]: "harry potter" → Harry Potter Collection. */
+    suspend fun searchCollections(query: String): List<CollectionHit> {
+        if (query.isBlank()) return emptyList()
+        val json = call("search/collection", "query=${query.urlEncode()}&include_adult=false", ttlMs = 5 * 60_000L) ?: return emptyList()
+        return json.optJSONArray("results")?.objects().orEmpty().mapNotNull { o ->
+            val id = o.intOrNull("id") ?: return@mapNotNull null
+            CollectionHit(id, o.str("name") ?: return@mapNotNull null, o.str("poster_path"), o.str("backdrop_path"))
+        }
     }
 
     /** TMDb's similar titles for a movie or show (two pages). */

@@ -98,6 +98,13 @@ fun SearchTab() {
         }
         searching = false
     }
+    // Collections (box sets) named like the search, as their own row above the titles.
+    var collections by remember { mutableStateOf<List<com.adamsbuilds.valflix.tmdb.CollectionHit>>(emptyList()) }
+    LaunchedEffect(query) {
+        if (query.trim().length < 2) { collections = emptyList(); return@LaunchedEffect }
+        delay(450)
+        collections = runCatching { graph.tmdb.searchCollections(query.trim()) }.getOrDefault(emptyList()).take(20)
+    }
     // …and your own lists (on any linked service) named like the search or holding one of the top results.
     var yourLists by remember { mutableStateOf<List<com.adamsbuilds.valflix.accounts.TraktList>>(emptyList()) }
     LaunchedEffect(query, results) {
@@ -258,10 +265,10 @@ fun SearchTab() {
         Box(Modifier.fillMaxSize()) {
             when {
                 searching && results.isEmpty() -> Loading(Modifier.align(Alignment.Center))
-                query.isNotBlank() && results.isEmpty() && listGroups.isEmpty() -> Text("No results for “$query”", color = VF.TextDim, fontSize = l.body, modifier = Modifier.align(Alignment.Center))
+                query.isNotBlank() && results.isEmpty() && listGroups.isEmpty() && collections.isEmpty() -> Text("No results for “$query”", color = VF.TextDim, fontSize = l.body, modifier = Modifier.align(Alignment.Center))
                 query.isBlank() -> RecentSearches(graph.prefs.recentSearches()) { query = it }
                 // Titles first (that's what most searches are for), lists underneath.
-                else -> MediaGrid(results, footer = if (listGroups.isEmpty()) null else ({
+                else -> MediaGrid(results, header = if (collections.isEmpty()) null else ({ CollectionTilesRow(collections) }), footer = if (listGroups.isEmpty()) null else ({
                     Column {
                         listGroups.forEach { (heading, group) ->
                             TraktListRow(group, heading) { list ->

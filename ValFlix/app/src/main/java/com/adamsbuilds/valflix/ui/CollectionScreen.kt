@@ -2,6 +2,12 @@ package com.adamsbuilds.valflix.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.text.style.TextAlign
+import com.adamsbuilds.valflix.tmdb.CollectionHit
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -136,6 +142,39 @@ fun CollectionScreen(id: Int) {
                     ShelfRow("Films in order", c.parts, onClick = { nav.open(it) }, firstFocus = if (out.isEmpty()) playFocus else null)
                 }
                 RequestFocusOnce(playFocus)
+            }
+        }
+    }
+}
+
+/** Collections as poster tiles in a row (search results), each opening its collection page. Edge to edge, like the list tiles. */
+@Composable
+fun CollectionTilesRow(hits: List<CollectionHit>, heading: String = "Collections") {
+    val l = LocalLayout.current
+    val nav = LocalNav.current
+    Column(Modifier.padding(bottom = 10.dp)) {
+        Text(heading, color = VF.Text, fontSize = l.rowTitle, fontWeight = FontWeight.SemiBold)
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = l.edge, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(l.gap),
+            modifier = Modifier.layout { measurable, constraints ->
+                val extra = l.edge.roundToPx() * 2
+                val p = measurable.measure(constraints.copy(minWidth = constraints.maxWidth + extra, maxWidth = constraints.maxWidth + extra))
+                layout(constraints.maxWidth, p.height) { p.place(-extra / 2, 0) }
+            },
+        ) {
+            items(hits.distinctBy { it.id }, key = { "col:${it.id}" }) { c ->
+                Column(Modifier.width(l.posterWidth)) {
+                    Focusable(onClick = { nav.push(Screen.Collection(c.id)) }, shape = RoundedCornerShape(12.dp), scale = 1.06f) { _ ->
+                        Box(Modifier.width(l.posterWidth).aspectRatio(2f / 3f).background(Color(0xFF26262E)), contentAlignment = Alignment.Center) {
+                            val url = Tmdb.img(c.posterPath, "w342")
+                            if (url != null) AsyncImage(url, c.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                            else Text(c.name, color = VF.TextDim, fontSize = l.small, textAlign = TextAlign.Center, modifier = Modifier.padding(8.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(c.name, color = VF.Text, fontSize = l.small, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
     }
