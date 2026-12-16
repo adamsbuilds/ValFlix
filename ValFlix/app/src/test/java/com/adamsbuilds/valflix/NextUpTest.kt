@@ -52,7 +52,8 @@ class NextUpTest {
         val p = plan(Show(mapOf(1 to aired(8), 5 to aired(8)), status = "Ended"), Position.After(5, 8))
         assertEquals("Rewatch S1 E1", p.label); assertTrue(p.rewatch)
         assertEquals("Series finished", p.note)
-        assertEquals(5 to 8, p.landOn)
+        // Opens where Rewatch starts.
+        assertEquals(1 to 1, p.landOn)
     }
 
     @Test fun cancelledCountsAsFinished() {
@@ -65,6 +66,8 @@ class NextUpTest {
         val p = plan(show, Position.After(1, 8))
         assertEquals("Rewatch S1 E1", p.label)
         assertEquals("Season 2 starts Fri, Dec 4", p.note)
+        // Opens on the episode that's on its way.
+        assertEquals(2 to 1, p.landOn)
     }
 
     @Test fun midSeasonWeeklyShowSaysWhenTheNextEpisodeAirs() {
