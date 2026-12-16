@@ -1,5 +1,25 @@
 [
   {
+    "version": "0.1.121",
+    "date": "2026-12-15",
+    "notes": [
+      "Cloud downloads: when you send something that isn't cached to your debrid cloud, ValFlix tells you when it has finished downloading. A window offers Play (held back until anything playing has ended), or you get a notification when ValFlix is closed. On by default, and can be turned off in Settings (Tell me when cloud downloads finish)",
+      "Play in that window starts the finished copy from your cloud straight away",
+      "When a debrid refuses to add something to your cloud, you're told why (for example, flagged as an infringing file) instead of just \"didn't take it\"",
+      "Long-press a source to add it to any of your debrid clouds. Ones it's cached on are listed first; the others download it first",
+      "Real-Debrid: adding a torrent that isn't cached no longer fails with \"parameter missing\" or leaves the torrent behind in your account",
+      "Cloud marks and cloud rows update straight away after you add or remove something, when a download finishes, when you open a page, and every few minutes",
+      "New Info page: an Info button next to Favorite, and a Details section under More Like This. Release dates and age ratings by country, languages, cast and crew by job, production companies, ratings, keywords and links",
+      "Exit now closes ValFlix completely",
+      "Setting descriptions now show in full, with a note on how add-on filters and ValFlix's own filters work together (the stricter one wins)",
+      "Anime dub/sub preference now sorts within each quality instead of above it",
+      "The player's sources list shows which debrid the playing source comes from",
+      "Add-ons you turn off now stay off after ValFlix restarts",
+      "Torrent indexers are named after their site instead of \"Torrent indexer 1\", \"Torrent indexer 2\"",
+      "A long-press menu that was open closes when the player opens or the Ready to play window appears"
+    ]
+  },
+  {
     "version": "0.1.120",
     "date": "2026-12-13",
     "notes": [
