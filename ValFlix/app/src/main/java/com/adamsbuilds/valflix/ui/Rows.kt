@@ -853,6 +853,9 @@ object Rows {
     var version by androidx.compose.runtime.mutableIntStateOf(0)
         private set
 
+    /** Open pages load their rows again (a cloud row's cards changed); cached rows come straight back. */
+    fun reload() { version++ }
+
     /** Drops cached personal rows (after something was played, or the account changed). */
     fun invalidatePersonal() {
         com.adamsbuilds.valflix.accounts.Trakt.dropNextCache()

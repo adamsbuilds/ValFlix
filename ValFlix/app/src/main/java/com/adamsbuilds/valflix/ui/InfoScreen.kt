@@ -316,7 +316,7 @@ private fun yourLines(d: Details, graph: com.adamsbuilds.valflix.AppGraph): List
     return listOfNotNull(
         "Watched" to "$watched · ${provider.name}",
         "Favorite" to if (graph.favorites.has(item.type, item.id)) "In your favorites" else "Not a favorite",
-        "In your cloud" to if (graph.sources.cloud.has(item)) "Yes" else "No",
+        "In your cloud" to if (graph.sources.cloud.version >= 0 && graph.sources.cloud.has(item)) "Yes" else "No",
     )
 }
 
