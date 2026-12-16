@@ -68,10 +68,12 @@ object CloudWatch {
         prefs.set(key, JSONArray().apply { list.forEach { put(it.toJson()) } }.toString())
 
     /** Loads what's waiting to be shown (on start). */
-    fun load(prefs: Prefs) = synchronized(lock) {
-        if (loaded) return
-        loaded = true
-        done.clear(); done.addAll(read(prefs, DONE))
+    fun load(prefs: Prefs) {
+        synchronized(lock) {
+            if (loaded) return
+            loaded = true
+            done.clear(); done.addAll(read(prefs, DONE))
+        }
     }
 
     fun waiting(prefs: Prefs): List<Entry> = read(prefs, WAITING)
@@ -123,14 +125,16 @@ object CloudWatch {
     }
 
     /** The window was closed (Play or OK): these have been shown. */
-    fun shown(prefs: Prefs) = synchronized(lock) {
-        done.clear()
-        write(prefs, DONE, emptyList())
+    fun shown(prefs: Prefs) {
+        synchronized(lock) {
+            done.clear()
+            write(prefs, DONE, emptyList())
+        }
     }
 
     /** Turned off in Settings: stop waiting on anything. */
-    fun clear(context: Context, prefs: Prefs) = synchronized(lock) {
-        write(prefs, WAITING, emptyList())
+    fun clear(context: Context, prefs: Prefs) {
+        synchronized(lock) { write(prefs, WAITING, emptyList()) }
         CloudWatchWorker.cancel(context)
     }
 }
