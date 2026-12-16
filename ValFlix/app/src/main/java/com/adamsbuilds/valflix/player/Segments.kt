@@ -103,14 +103,19 @@ object SegmentDb {
         return parseMs(o.optJSONObject("segments") ?: o, durationMs)
     }
 
-    /** IntroDB: intro start/end in seconds, TV only. */
+    /** IntroDB: the intro, TV only. Now start_ms/end_ms (and start_sec/end_sec); once start/end in seconds. */
     private suspend fun introDb(imdbId: String, season: Int?, episode: Int?): Segments? {
         val r = Http.get("https://api.introdb.app/intro?imdb_id=$imdbId&season=${season ?: return null}&episode=${episode ?: return null}")
         if (!r.ok) return null
         val o = r.obj() ?: return null
-        if (!o.has("start") || !o.has("end")) return null
-        val s = (o.optDouble("start") * 1000).toLong()
-        val e = (o.optDouble("end") * 1000).toLong()
+        fun ms(msKey: String, secKey: String, oldKey: String): Long? = when {
+            o.has(msKey) && !o.isNull(msKey) -> o.optLong(msKey)
+            o.has(secKey) && !o.isNull(secKey) -> (o.optDouble(secKey) * 1000).toLong()
+            o.has(oldKey) && !o.isNull(oldKey) -> (o.optDouble(oldKey) * 1000).toLong()
+            else -> null
+        }
+        val s = ms("start_ms", "start_sec", "start") ?: return null
+        val e = ms("end_ms", "end_sec", "end") ?: return null
         return if (e > s) Segments(intro = Segment(s, e)) else null
     }
 
