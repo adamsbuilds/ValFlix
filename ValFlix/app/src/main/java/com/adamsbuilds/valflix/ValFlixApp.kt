@@ -54,7 +54,12 @@ object AppVisibility : android.app.Application.ActivityLifecycleCallbacks {
     val playing: Boolean get() = players > 0
 
     private fun isPlayer(a: android.app.Activity) = a is com.adamsbuilds.valflix.player.PlayerActivity
-    override fun onActivityCreated(a: android.app.Activity, b: android.os.Bundle?) { if (isPlayer(a)) players++ }
+    override fun onActivityCreated(a: android.app.Activity, b: android.os.Bundle?) {
+        if (!isPlayer(a)) return
+        players++
+        // The player opening closes any long-press menu, so it isn't still open when playback ends.
+        com.adamsbuilds.valflix.ui.CardMenu.close()
+    }
     override fun onActivityDestroyed(a: android.app.Activity) { if (isPlayer(a)) players = (players - 1).coerceAtLeast(0) }
     override fun onActivityStarted(a: android.app.Activity) { started++ }
     override fun onActivityStopped(a: android.app.Activity) { started = (started - 1).coerceAtLeast(0) }

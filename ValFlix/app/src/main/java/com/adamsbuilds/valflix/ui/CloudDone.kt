@@ -66,7 +66,12 @@ fun CloudDownloadsHost() {
     // be stopped by the window going away (Play did nothing at first).
     val nav = LocalNav.current
     val scope = rememberCoroutineScope()
+    // A cloud's cards changed (a download finished, something was added or removed): the cloud rows reload.
+    val cloudRows = graph.sources.cloud.rows
+    LaunchedEffect(cloudRows) { if (cloudRows > 0) Rows.reload() }
     val done = CloudWatch.done.toList()
+    // The window takes over: a long-press menu that was open closes.
+    LaunchedEffect(done.isNotEmpty()) { if (done.isNotEmpty()) CardMenu.close() }
     if (done.isEmpty()) return
     val okFocus = remember { FocusRequester() }
     fun close() = CloudWatch.shown(prefs)

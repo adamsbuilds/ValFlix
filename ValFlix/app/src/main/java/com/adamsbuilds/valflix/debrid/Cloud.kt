@@ -67,6 +67,7 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
         fresh()?.let { return it }
         return locks.getOrPut(d.id) { Mutex() }.withLock {
             fresh() ?: run {
+                val gen = generation[d.id] ?: 0
                 // Leaving the page mid-read cancels it: that's not a failure, so it isn't logged as one.
                 val got = try { d.cloudList() } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                     catch (e: Exception) { AppLog.w("cloud", "${d.name}: ${e.message}"); null }
@@ -75,7 +76,8 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
                     lists[d.id]?.second.orEmpty()
                 } else {
                     AppLog.i("cloud", "${d.name}: ${got.size} items in your cloud")
-                    lists[d.id] = System.currentTimeMillis() to got
+                    // Not kept when the cloud changed during the read: the next read gets the new list.
+                    if ((generation[d.id] ?: 0) == gen) lists[d.id] = System.currentTimeMillis() to got
                     got
                 }
             }
@@ -86,7 +88,10 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
     fun invalidate(id: String) {
         lists.remove(id)
         catalogs.remove(id)
+        // A read already under way began before the change: its answer mustn't replace the new one.
+        generation.merge(id, 1, Int::plus)
     }
+    private val generation = ConcurrentHashMap<String, Int>()
 
     // ---------------------------------------------------------------- Scraping
 
@@ -208,6 +213,10 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
     var version by mutableIntStateOf(0)
         private set
 
+    /** Bumps when a cloud's cards changed (something added, finished or removed), so the cloud rows reload. */
+    var rows by mutableIntStateOf(0)
+        private set
+
     private fun shown(): Collection<Marks> =
         if (prefs.cloudScrape) marks.filterKeys { prefs.cloudOn(it) && service(it)?.linked == true }.values else emptyList()
     fun hasMovie(id: Int): Boolean = shown().any { id in it.movies }
@@ -223,8 +232,19 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
      * Something was just added to or removed from [d]'s cloud from a menu: forget its lists and read it
      * again now, so the cloud marks on cards, pages and episodes change straight away.
      */
-    /** [d]'s cloud changed outside a menu (a download finished): read it again now. */
-    fun changed(d: DebridService) = changedNow(d)
+    /**
+     * [d]'s cloud changed outside a menu (a download finished): read it again now, and again 1 and 3
+     * minutes later, since a debrid can list a finished torrent a little before it lists its files.
+     */
+    fun changed(d: DebridService) {
+        changedNow(d)
+        scope.launch {
+            for (wait in listOf(60_000L, 120_000L)) {
+                kotlinx.coroutines.delay(wait)
+                changedNow(d)
+            }
+        }
+    }
 
     private fun changedNow(d: DebridService) {
         invalidate(d.id)
@@ -264,6 +284,8 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
 
     private val raw = ConcurrentHashMap<Int, RawFile>()
     private val catalogs = ConcurrentHashMap<String, Pair<Long, List<MediaItem>>>()
+    /** The cards each cloud row last had (kept through [invalidate]), to tell when they changed. */
+    private val shownCards = ConcurrentHashMap<String, List<MediaItem>>()
     /** Per debrid: which of its items each title card stands for (for Remove from cloud). */
     private val titleItems = ConcurrentHashMap<String, Map<String, List<CloudItem>>>()
 
@@ -272,12 +294,14 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
     /** One debrid's cloud as cards: matched titles first-found first, videos it couldn't match as they are. */
     suspend fun catalog(tmdb: Tmdb, d: DebridService): List<MediaItem> {
         catalogs[d.id]?.takeIf { System.currentTimeMillis() - it.first < 5 * 60_000L }?.let { return it.second }
+        val gen = generation[d.id] ?: 0
         val gate = Semaphore(6)
         val entries = coroutineScope {
             items(d).map { item ->
                 async {
                     gate.withPermit {
-                        val videos = item.files?.filter { FilePick.isVideo(it.path) }
+                        // No files listed yet (just finished on TorBox) counts as not known, not as "no videos".
+                        val videos = item.files?.takeIf { it.isNotEmpty() }?.filter { FilePick.isVideo(it.path) }
                         // Only videos: an item whose files are listed needs a video among them; one whose
                         // files aren't (Real-Debrid, an Offcloud folder) needs a video's name or release tags.
                         val isVideo = if (videos != null) videos.isNotEmpty() else CloudNames.looksLikeVideo(item.name)
@@ -312,6 +336,8 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
                 else videos.take(40).forEach { f -> cards += rawCard(d, item, f, f.path.substringAfterLast('/')) }
             }
         }
+        // Cloud changed while this was being read: the newer read's answer counts, not this one.
+        if ((generation[d.id] ?: 0) != gen) return cards
         titleItems[d.id] = byTitle
         val before = marks.put(d.id, Marks(movies, shows))
         // Cards redraw only when a mark actually changed.
@@ -321,7 +347,10 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
             if (skipped > 0) " ($skipped non-video items left out)" else "")
         if (unmatched.isNotEmpty()) AppLog.i("cloud", "${d.name}: no TMDb title found for " + unmatched.take(15).joinToString(" · ") { it.take(70) } +
             if (unmatched.size > 15) " +${unmatched.size - 15} more" else "")
+        val previous = catalogs[d.id]?.second ?: shownCards[d.id]
         catalogs[d.id] = System.currentTimeMillis() to cards
+        if (previous != null && previous.map { "${it.type.path}:${it.id}" } != cards.map { "${it.type.path}:${it.id}" }) rows++
+        shownCards[d.id] = cards
         return cards
     }
 
