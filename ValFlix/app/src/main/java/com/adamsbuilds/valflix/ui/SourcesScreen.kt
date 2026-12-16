@@ -66,6 +66,7 @@ import androidx.compose.runtime.DisposableEffect
 import com.adamsbuilds.valflix.scrape.ScrapeQuery
 import com.adamsbuilds.valflix.scrape.ScrapeResult
 import com.adamsbuilds.valflix.scrape.Source
+import com.adamsbuilds.valflix.scrape.SourceKind
 import com.adamsbuilds.valflix.tmdb.Details
 import com.adamsbuilds.valflix.tmdb.Episode
 import com.adamsbuilds.valflix.tmdb.MediaType
@@ -427,10 +428,16 @@ fun SourcesScreen(
 
         sourceMenu?.let { (src, list) ->
             val clouds = engine.cloud.active()
-            // Cached: straight into the cloud. Uncached (from Hidden): the debrid downloads it there first.
-            val targets = if (src.cloud != null) emptyList()
-            else if (src.cachedOn.isNotEmpty()) clouds.filter { it.id in src.cachedOn }
-            else clouds.filter { src.pinned == null || it.id == src.pinned }
+            // Every cloud you use: the ones it's cached on first (straight in), then the others, which
+            // download it first. Usenet only goes to TorBox; direct links and your own cloud files can't be added.
+            // A source cached on several debrids shows as one row per debrid: what it's cached on is all of them.
+            val cachedAll = src.cachedOn + result?.sources.orEmpty().filter { it.hash == src.hash && it.cloud == null }.flatMap { it.cachedOn }
+            val targets = when {
+                src.cloud != null || src.directUrl != null || src.kind == SourceKind.EASYNEWS -> emptyList()
+                src.kind == SourceKind.NZB -> clouds.filter { it.id == "tb" }
+                src.hash.isBlank() -> emptyList()
+                else -> clouds.sortedBy { if (it.id in cachedAll) 0 else 1 }
+            }
             Dialog(onDismissRequest = { sourceMenu = null }) {
                 val fr = remember { FocusRequester() }
                 GlassPanel(Modifier.background(Color(0xFF1C1C22), RoundedCornerShape(20.dp))) {
@@ -440,16 +447,17 @@ fun SourcesScreen(
                         Spacer(Modifier.height(6.dp))
                         PillButton("Play", focusRequester = fr, primary = true, onClick = { sourceMenu = null; play(src, list = list) })
                         targets.forEach { d ->
-                            val label = if (src.cachedOn.isNotEmpty()) "Add to ${d.name} cloud" else "Add to ${d.name} cloud (downloads it first)"
+                            val cachedThere = d.id in cachedAll
+                            val label = if (cachedThere) "Add to ${d.name} cloud" else "Add to ${d.name} cloud (downloads it first)"
                             PillButton(label, onClick = {
                                 sourceMenu = null
                                 val q = query
                                 scope.launch {
-                                    val ok = engine.cloud.keep(d, src, q = q)
+                                    val ok = engine.cloud.keep(d, src.copy(cachedOn = cachedAll), q = q)
                                     Toast.makeText(
                                         context,
                                         if (!ok) cloudRefusal(d)
-                                        else if (src.cachedOn.isEmpty()) "Sent to your ${d.name} cloud. It'll be there once ${d.name} has downloaded it."
+                                        else if (!cachedThere) "Sent to your ${d.name} cloud. It'll be there once ${d.name} has downloaded it."
                                         else "Added to your ${d.name} cloud",
                                         Toast.LENGTH_LONG,
                                     ).show()
