@@ -1870,7 +1870,8 @@ class PlayerActivity : ComponentActivity() {
             val langs = audioGroups.flatMap { g -> (0 until g.length).map { g.getTrackFormat(it).language } }
             val known = langs.isNotEmpty() && langs.all { !it.isNullOrBlank() && it != "und" && it != "mul" }
             val wanted = listOfNotNull(mine, prefs.audioLanguage2.ifBlank { null }, session?.originalLanguage?.ifBlank { null })
-            if (known && langs.none { l -> wanted.any { sameLanguage(l, it) } }) {
+            // Audio language set to the file's default: no language wanted, so nothing to warn about.
+            if (prefs.audioLanguage.isNotBlank() && known && langs.none { l -> wanted.any { sameLanguage(l, it) } }) {
                 val name = java.util.Locale.forLanguageTag(mine).getDisplayLanguage(java.util.Locale.ENGLISH).ifBlank { "English" }
                 AppLog.i("player", "no $name audio in this file (${langs.distinct().joinToString()}): offering another source")
                 osd.notice = "No $name audio in this file"
