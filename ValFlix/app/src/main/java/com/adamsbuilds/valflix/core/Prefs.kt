@@ -298,6 +298,10 @@ class Prefs(context: Context) {
     val subtitleMode: String get() = str("play.sub_mode", "forced")
     /** Next audio language to try when the file doesn't have [audioLanguage]; blank = the file's default. */
     val audioLanguage2: String get() = str("play.audio_lang2", "")
+    /** The age rating and IMDb's Parents Guide in the top left as playback starts (on unless turned off). */
+    var contentWarnings: Boolean
+        get() = bool("play.content_warnings", true)
+        set(v) = set("play.content_warnings", v)
     /** Words that put a release at the bottom and out of Autoplay's reach (comma-separated). */
     val avoidWords: String get() = str("sources.avoid_words", "")
     /** Full subtitles in this language whenever the audio playing isn't your language; blank = off. */
