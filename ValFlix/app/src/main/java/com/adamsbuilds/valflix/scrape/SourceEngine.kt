@@ -186,6 +186,18 @@ class SourceEngine(
         // Best of each quality (when set): the rest go under "Hidden by settings" with everything else.
         val (shown, cut) = SortPriority.bestPerQuality(sort(split(filtered, linked), q.isAnime, q.originalLanguage), if (everything) 0 else prefs.perQuality)
         if (cut.isNotEmpty()) AppLog.i("search", "best ${prefs.perQuality} of each quality: ${cut.size} more under Hidden")
+        // What went to the bottom for its language or an avoided word (with an example), so a log shows it.
+        run {
+            val wanted = wantedLanguages(q.originalLanguage)
+            val avoid = AvoidWords.parse(prefs.avoidWords)
+            val ranked = filtered.groupBy { unwantedRank(it, wanted, avoid) }
+            val other = ranked[1].orEmpty(); val avoided = ranked[2].orEmpty()
+            if (other.isNotEmpty() || avoided.isNotEmpty()) AppLog.i(
+                "search", "to the bottom: ${other.size} only in other languages" +
+                    (other.firstOrNull()?.let { " (e.g. ${it.name.take(70)})" } ?: "") +
+                    ", ${avoided.size} with words to avoid" + " · wanted: ${wanted.ifEmpty { setOf("any (file's default)") }.joinToString()}",
+            )
+        }
         ScrapeResult(
             hidden = sort(split(couldPlay, linked) + cut, q.isAnime, q.originalLanguage),
             sources = shown,
