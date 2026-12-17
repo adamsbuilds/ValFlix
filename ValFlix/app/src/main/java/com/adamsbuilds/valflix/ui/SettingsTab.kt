@@ -130,6 +130,8 @@ fun SettingsTab() {
                     Column(
                         Modifier.width(l.screenW * 0.24f)
                             .focusProperties {
+                                // Left from the list comes back to the section you're in, not the nearest one.
+                                enter = { catFocus.getOrNull(section) ?: androidx.compose.ui.focus.FocusRequester.Default }
                                 exit = { dir ->
                                     if (dir == androidx.compose.ui.focus.FocusDirection.Up && SmoothScroll.repeating) androidx.compose.ui.focus.FocusRequester.Cancel
                                     else androidx.compose.ui.focus.FocusRequester.Default
