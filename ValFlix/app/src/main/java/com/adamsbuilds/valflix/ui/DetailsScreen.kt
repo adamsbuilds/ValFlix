@@ -420,7 +420,7 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                             PillButton(if (trailerLoading) "Loading…" else "Trailer", onClick = {
                                 if (!trailerLoading) scope.launch {
                                     trailerLoading = true
-                                    val ok = Trailers.play(context, d.trailerKeys, item.title)
+                                    val ok = Trailers.play(context, d.trailerKeys, item.title, item.year)
                                     trailerLoading = false
                                     if (!ok) Toast.makeText(context, "Couldn't play the trailer: " + (Trailers.lastError ?: "unknown error"), Toast.LENGTH_LONG).show()
                                 }
