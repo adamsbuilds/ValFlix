@@ -124,6 +124,29 @@ class PlayerActivity : ComponentActivity() {
     private var session: Details? = null
     private var segments = Segments()
     private var segmentsAsked = false
+    private var guideAsked = false
+
+    /**
+     * The age rating (TMDb) and IMDb's Parents Guide in the top left for a few seconds as playback starts
+     * (Settings › Playback › Content warnings at the start). Once per play; not for trailers or cloud files.
+     */
+    private fun showContentGuide() {
+        guideAsked = true
+        if (trailer || tmdbId <= 0 || !graph.prefs.contentWarnings) return
+        val d = session ?: return
+        val rating = d.certification.ifBlank { d.info.releases.firstOrNull { it.rating.isNotBlank() }?.rating.orEmpty() }
+        scope.launch {
+            // Never holds anything up: whatever's in within a few seconds is shown.
+            val lines = d.imdbId?.let { id -> kotlinx.coroutines.withTimeoutOrNull(5_000L) { ParentsGuide.fetch(id) } }.orEmpty()
+            if (rating.isBlank() && lines.isEmpty()) return@launch
+            AppLog.i("player", "content guide: ${rating.ifBlank { "no rating" }}" +
+                (if (lines.isEmpty()) ", no parents guide" else " · " + lines.joinToString { "${it.first} ${it.second.lowercase()}" }))
+            if (osd.visible) return@launch
+            osd.guide = ContentGuide(rating, lines.take(5))
+            kotlinx.coroutines.delay(6_500L)
+            osd.guide = null
+        }
+    }
     private var prefetched = false
     /** Watch credits was picked, so the next episode isn't offered again for this play. */
     private var nextDismissed = false
@@ -373,6 +396,7 @@ class PlayerActivity : ComponentActivity() {
                 }
                 osd.buffering = state == Player.STATE_BUFFERING || state == Player.STATE_IDLE
                 if (state == Player.STATE_READY && !segmentsAsked && cur().duration > 0) loadSegments(cur().duration)
+                if (state == Player.STATE_READY && !guideAsked) showContentGuide()
                 if (state == Player.STATE_ENDED) {
                     saveProgress()
                     val next = PlaybackSession.next

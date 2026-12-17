@@ -622,6 +622,12 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                         }
                     }
                 }
+                item(key = "p:content_warnings") {
+                    SettingRow(
+                        "Content warnings at the start", if (prefs.contentWarnings) "On" else "Off",
+                        detail = "For a few seconds as something starts, its age rating and what's in it (violence, language, sex & nudity…, from IMDb's Parents Guide) show in the top left",
+                    ) { prefs.contentWarnings = !prefs.contentWarnings }
+                }
                 item(key = "p:skip") {
                     SettingRow("Skip intro button", if (prefs.skipIntroButton) "On" else "Off", detail = "Offers Skip Intro / Skip Recap when the intro databases know where they are") { prefs.skipIntroButton = !prefs.skipIntroButton }
                 }

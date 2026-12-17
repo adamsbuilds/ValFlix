@@ -103,6 +103,9 @@ class OsdState {
     /** How much of the Skip button's time on screen has passed (0..1); it fills up like the next-episode countdown. */
     var skipProgress by mutableFloatStateOf(0f)
 
+    /** The age rating and content warnings shown in the top left as playback starts (null: not showing). */
+    var guide by mutableStateOf<ContentGuide?>(null)
+
     /** A heads-up with "OK: Try another source" (e.g. no dub in this anime file). */
     var notice by mutableStateOf<String?>(null)
 
@@ -351,6 +354,20 @@ fun PlayerOverlay(st: OsdState, act: OsdActions) {
                     Text(lastSkipLabel, color = if (focused) Color.Black else Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
+        }
+
+        // Content warnings as playback starts: top left, gone after a few seconds or as soon as the controls
+        // come up (and not back again for this play).
+        LaunchedEffect(st.visible) { if (st.visible) st.guide = null }
+        androidx.compose.animation.AnimatedVisibility(
+            visible = st.guide != null && !st.visible && st.nextCard == null,
+            enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(400)),
+            exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(500)),
+            modifier = Modifier.align(Alignment.TopStart).padding(start = 48.dp, top = 32.dp),
+        ) {
+            var shown by remember { mutableStateOf<ContentGuide?>(null) }
+            st.guide?.let { shown = it }
+            shown?.let { g -> ContentGuideBox(g) }
         }
 
         // Heads-up (e.g. no dub in this file): top right, OK tries another source.
@@ -1000,6 +1017,29 @@ private fun DrawScope.drawGlyph(g: Glyph, c: Color) {
         Glyph.BACK -> {
             drawLine(c, Offset(w * 0.2f, h * 0.5f), Offset(w * 0.85f, h * 0.5f), w * 0.1f, StrokeCap.Round)
             drawPath(Path().apply { moveTo(w * 0.48f, h * 0.18f); lineTo(w * 0.18f, h * 0.5f); lineTo(w * 0.48f, h * 0.82f) }, c, style = Stroke(w * 0.1f, cap = StrokeCap.Round))
+        }
+    }
+}
+
+/** The age rating in a small outlined badge, then each warning ("Violence · Severe"), beside a thin accent line. */
+@Composable
+private fun ContentGuideBox(g: ContentGuide) {
+    Row(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
+        Box(Modifier.width(3.dp).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(Color(0xFFE50914)))
+        Spacer(Modifier.width(12.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (g.rating.isNotBlank()) {
+                Text(
+                    g.rating, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.border(1.5.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(4.dp)).padding(horizontal = 8.dp, vertical = 2.dp),
+                )
+            }
+            g.lines.forEach { (what, how) ->
+                Row {
+                    Text(what, color = Color.White.copy(alpha = 0.92f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text("  ·  $how", color = Color.White.copy(alpha = 0.6f), fontSize = 15.sp)
+                }
+            }
         }
     }
 }
