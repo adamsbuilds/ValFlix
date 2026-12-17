@@ -33,12 +33,23 @@ object ParentsGuide {
             AppLog.i("player", "parents guide: no answer for $imdbId (${r?.code ?: "no connection"})")
             return emptyList()
         }
-        val cats = r.obj()?.optJSONArray("parentsGuide") ?: return emptyList<Pair<String, String>>().also { cache[imdbId] = it }
+        val o = r.obj()
+        val cats = o?.optJSONArray("parentsGuide") ?: o?.optJSONArray("categories") ?: r.arr()
+        if (cats == null || cats.length() == 0) {
+            // What actually came back, to tell "nothing on IMDb" from an answer in a shape we don't read.
+            val peek = r.body.take(160).replace(Regex("\\s+"), " ")
+            AppLog.i("player", "parents guide: nothing read for $imdbId (HTTP ${r.code}, ${r.body.length} chars: $peek)")
+            return emptyList<Pair<String, String>>().also { cache[imdbId] = it }
+        }
+        val seen = mutableListOf<String>()
         val out = mutableListOf<Pair<String, String>>()
         for (i in 0 until cats.length()) {
             val c = cats.optJSONObject(i) ?: continue
-            val label = labels[c.optString("category").uppercase()] ?: continue
-            val votes = c.optJSONArray("severityBreakdowns") ?: continue
+            val cat = c.optString("category").uppercase()
+            val votes = c.optJSONArray("severityBreakdowns")
+            seen += "$cat ${votes?.let { v -> (0 until v.length()).joinToString("/") { j -> v.optJSONObject(j)?.let { "${it.optString("severityLevel")}:${it.optInt("voteCount")}" }.orEmpty() } } ?: "no votes"}"
+            val label = labels[cat] ?: continue
+            if (votes == null) continue
             var none = 0
             var top: Pair<String, Int>? = null
             for (j in 0 until votes.length()) {
@@ -52,6 +63,7 @@ object ParentsGuide {
             top?.takeIf { it.second > none }?.let { out += label to it.first.replaceFirstChar { ch -> ch.uppercase() } }
         }
         val sorted = out.sortedBy { order[it.second.lowercase()] ?: 3 }
+        if (sorted.isEmpty()) AppLog.i("player", "parents guide for $imdbId: nothing most voters flagged (${seen.joinToString("; ").take(300)})")
         cache[imdbId] = sorted
         return sorted
     }

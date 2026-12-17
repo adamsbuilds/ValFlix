@@ -14,6 +14,8 @@ import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
+import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
 
@@ -86,15 +88,52 @@ object Trailers {
      */
     fun freshUrl(youtubeKey: String, oldUrl: String): String? = runCatching {
         init()
-        val itag = android.net.Uri.parse(oldUrl).getQueryParameter("itag") ?: return null
-        val info = synchronized(recent) {
-            recent[youtubeKey]?.takeIf { System.currentTimeMillis() - it.first < 60_000 }?.second
-                ?: StreamInfo.getInfo(ServiceList.YouTube, "https://www.youtube.com/watch?v=$youtubeKey")
-                    .also { recent[youtubeKey] = System.currentTimeMillis() to it }
+        val old = android.net.Uri.parse(oldUrl)
+        val itag = old.getQueryParameter("itag") ?: return null
+        // Same itag can be on several audio tracks (other languages): xtags tells them apart.
+        val xtags = old.getQueryParameter("xtags")
+        fun lookup(reuse: Boolean): String? {
+            val info = synchronized(recent) {
+                recent[youtubeKey]?.takeIf { reuse && System.currentTimeMillis() - it.first < 5_000 }?.second
+                    ?: StreamInfo.getInfo(ServiceList.YouTube, "https://www.youtube.com/watch?v=$youtubeKey")
+                        .also { recent[youtubeKey] = System.currentTimeMillis() to it }
+            }
+            val same = (info.videoOnlyStreams + info.audioStreams + info.videoStreams)
+                .filter { it.isUrl && android.net.Uri.parse(it.content).getQueryParameter("itag") == itag }
+            return (same.firstOrNull { android.net.Uri.parse(it.content).getQueryParameter("xtags") == xtags } ?: same.firstOrNull())?.content
         }
-        (info.videoOnlyStreams + info.audioStreams + info.videoStreams)
-            .firstOrNull { it.isUrl && android.net.Uri.parse(it.content).getQueryParameter("itag") == itag }?.content
+        // A link fetched a moment ago for the other stream is shared, but never the very link that was refused.
+        lookup(reuse = true)?.takeIf { it != oldUrl } ?: lookup(reuse = false)?.takeIf { it != oldUrl }
     }.getOrNull()
+
+    /** The language trailers should be heard in: the audio language from Settings, else English. */
+    private fun wantedLanguage(context: Context): String =
+        context.graph.prefs.audioLanguage.ifBlank { "en" }.take(2).lowercase()
+
+    /**
+     * Many YouTube trailers carry several audio tracks (other languages dubbed, often automatically, and
+     * audio description). Picks [wanted]'s track (the original if there's more than one), else the
+     * original, never audio description; then the bitrate to suit [maxHeight].
+     */
+    private fun pickAudio(audios: List<AudioStream>, maxHeight: Int, wanted: String): AudioStream? {
+        fun lang(a: AudioStream) = a.audioLocale?.language?.lowercase().orEmpty()
+        val usable = audios.filter { it.audioTrackType != AudioTrackType.DESCRIPTIVE }.ifEmpty { audios }
+        val group = usable.filter { lang(it) == wanted && it.audioTrackType == AudioTrackType.ORIGINAL }.ifEmpty { null }
+            ?: usable.filter { lang(it) == wanted }.ifEmpty { null }
+            ?: usable.filter { it.audioTrackType == AudioTrackType.ORIGINAL }.ifEmpty { null }
+            ?: usable.filter { it.audioTrackId.isNullOrBlank() }.ifEmpty { null }
+            ?: usable
+        // Low picture quality is for slow connections, so the audio goes lighter too.
+        return if (maxHeight <= 480) {
+            group.filter { it.averageBitrate >= 48 }.minByOrNull { it.averageBitrate } ?: group.minByOrNull { it.averageBitrate }
+        } else group.maxByOrNull { it.averageBitrate }
+    }
+
+    /** False when YouTube refuses [url] straight away (it sometimes hands out links that never work). */
+    private fun works(url: String): Boolean = runCatching {
+        val req = okhttp3.Request.Builder().url(url).header("User-Agent", OkDownloader.UA).header("Range", "bytes=0-0").build()
+        Http.client.newCall(req).execute().use { it.code != 403 && it.code != 410 }
+    }.getOrDefault(true)
 
     /** The last [resolve] failed because YouTube age-restricts that video. */
     @Volatile private var ageRestricted = false
@@ -120,8 +159,19 @@ object Trailers {
     }
 
     /** Best stream up to [maxHeight]: separate video + audio when available, else a combined one or HLS. */
-    suspend fun resolve(youtubeKey: String, maxHeight: Int = 1080): TrailerStream? = withContext(Dispatchers.IO) {
-        try {
+    suspend fun resolve(youtubeKey: String, maxHeight: Int = 1080, wanted: String = "en"): TrailerStream? = withContext(Dispatchers.IO) {
+        // A link YouTube refuses from the first byte is asked for again (twice at most) before playing.
+        var stream: TrailerStream? = null
+        for (attempt in 1..3) {
+            stream = resolveOnce(youtubeKey, maxHeight, wanted) ?: return@withContext null
+            if (stream.hls || (works(stream.videoUrl) && stream.audioUrl?.let { works(it) } != false)) return@withContext stream
+            com.adamsbuilds.valflix.core.AppLog.w("trailer", "YouTube refused the trailer's links straight away (try $attempt), asking for new ones")
+        }
+        stream
+    }
+
+    private fun resolveOnce(youtubeKey: String, maxHeight: Int, wanted: String): TrailerStream? {
+        return try {
             init()
             val info = StreamInfo.getInfo(ServiceList.YouTube, "https://www.youtube.com/watch?v=$youtubeKey")
             val video = info.videoOnlyStreams
@@ -129,10 +179,12 @@ object Trailers {
                 .maxByOrNull { it.height }
             val audios = info.audioStreams
                 .filter { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && it.format == MediaFormat.M4A }
-            // Low picture quality is for slow connections, so the audio goes lighter too.
-            val audio = if (maxHeight <= 480) {
-                audios.filter { it.averageBitrate >= 48 }.minByOrNull { it.averageBitrate } ?: audios.minByOrNull { it.averageBitrate }
-            } else audios.maxByOrNull { it.averageBitrate }
+            val audio = pickAudio(audios, maxHeight, wanted)
+            val tracks = audios.mapNotNull { it.audioTrackId }.distinct().size
+            if (audio != null && tracks > 1) {
+                val kind = audio.audioTrackType?.name?.lowercase() ?: "unknown kind"
+                com.adamsbuilds.valflix.core.AppLog.i("trailer", "audio: ${audio.audioLocale?.language ?: "und"} ($kind) of $tracks tracks · wanted $wanted")
+            }
             val combined = info.videoStreams.filter { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
             val stream = when {
                 video != null && audio != null -> TrailerStream(video.content, audio.content)
@@ -171,19 +223,20 @@ object Trailers {
         lastError = null
         ageRestricted = false
         val cap = heightCap(context)
+        val wanted = wantedLanguage(context)
         // TMDb's trailers first. If those that failed were age-restricted (red-band trailers, mostly), other
         // uploads of the trailer found by searching YouTube, which usually aren't (the way TubeLite does it).
         var stream: TrailerStream? = null
         var key = ""
         for (k in youtubeKeys) {
-            stream = resolve(k, cap)
+            stream = resolve(k, cap, wanted)
             if (stream != null) { key = k; break }
         }
         if (stream == null && ageRestricted) {
             val found = runCatching { searchTrailers(title, year) }.getOrDefault(emptyList()).filter { it !in youtubeKeys }
             com.adamsbuilds.valflix.core.AppLog.i("trailer", "$title: TMDb's trailers are age-restricted, trying ${found.size} other uploads from YouTube")
             for (k in found) {
-                stream = resolve(k, cap)
+                stream = resolve(k, cap, wanted)
                 if (stream != null) { key = k; break }
             }
         }

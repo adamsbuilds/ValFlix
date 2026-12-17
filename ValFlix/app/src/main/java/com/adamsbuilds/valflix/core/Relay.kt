@@ -40,26 +40,62 @@ object Relay {
         data class Failed(val message: String) : Wait
     }
 
+    /**
+     * Why the relay couldn't be reached, in words a user can act on. A code of -1 means the request never
+     * got an answer at all (the body then holds the connection's own error), which is nearly always
+     * something on the user's network: a DNS blocker (Pi-hole, AdGuard, NextDNS) or a VPN/firewall
+     * blocking workers.dev, no internet, or a wrong clock breaking the secure connection.
+     */
+    fun unreachable(r: HttpResult): String {
+        val why = r.body.lowercase()
+        val msg = when {
+            r.code != -1 -> "ValFlix's relay answered with an error (${r.code}). Try again in a minute."
+            "unable to resolve host" in why || "no address associated" in why ->
+                "Couldn't look up ValFlix's relay. A DNS or ad blocker (like Pi-hole, AdGuard or NextDNS) may be blocking workers.dev: allow valflix-relay.logs-valflix.workers.dev and try again."
+            "certificate" in why || "ssl" in why || "handshake" in why || "trust anchor" in why ->
+                "Couldn't make a secure connection to ValFlix's relay. Check this device's date and time are right, or turn off any VPN or filter app."
+            "timeout" in why || "timed out" in why ->
+                "ValFlix's relay didn't answer in time. Check this device's internet connection, or turn off any VPN or filter app."
+            "failed to connect" in why || "refused" in why || "unreachable" in why || "reset" in why ->
+                "Something on this network is blocking ValFlix's relay. Turn off any VPN or firewall app, or allow valflix-relay.logs-valflix.workers.dev."
+            else -> "Couldn't reach ValFlix's relay. Check this device's internet connection, or turn off any VPN or ad blocker."
+        }
+        AppLog.w("relay", "couldn't reach the relay (${r.code}): ${r.body.take(160)}")
+        return msg
+    }
+
     private suspend fun start(kind: String, pub: String? = null): Result<Session> {
         val body = JSONObject().put("kind", kind).apply { if (pub != null) put("pub", pub) }
         val r = Http.postJson("$BASE/v1/session", body.toString(), timeoutSec = 15)
         val o = r.obj()
-        if (!r.ok || o == null) return Result.failure(Exception(o?.str("error") ?: "Couldn't reach ValFlix's relay (error ${r.code})."))
+        if (!r.ok || o == null) return Result.failure(Exception(o?.str("error") ?: unreachable(r)))
         return Result.success(Session(o.getString("id"), o.getString("rt"), o.str("code"), o.optLong("expires")))
     }
 
     /** Waits (in turns of up to 25 seconds on the relay) until something arrives or the session ends. */
     suspend fun waitFor(s: Session): Wait {
         var failures = 0
-        while (System.currentTimeMillis() < s.expiresAt) {
+        // Bounded by this device's own uptime clock as well as the relay's expiry time, so a device whose
+        // date is wrong can't keep asking past the session, and by a fixed number of asks whatever happens.
+        val started = android.os.SystemClock.elapsedRealtime()
+        val ttl = (s.expiresAt - System.currentTimeMillis()).coerceIn(0L, 11 * 60_000L)
+        var asks = 0
+        while (System.currentTimeMillis() < s.expiresAt && android.os.SystemClock.elapsedRealtime() - started < ttl && asks < 60) {
+            asks++
+            val sentAt = android.os.SystemClock.elapsedRealtime()
             val r = Http.get("$BASE/v1/session/${s.id}/wait?rt=${s.rt}", timeoutSec = 40)
             when {
                 r.code == 200 -> return r.obj()?.str("payload")?.let { Wait.Got(it) } ?: Wait.Failed("The relay sent something unreadable.")
-                r.code == 204 -> failures = 0
+                r.code == 204 -> {
+                    failures = 0
+                    // The relay normally holds each ask about 25 seconds. If "nothing yet" ever comes back
+                    // quickly, pause before asking again rather than asking as fast as the network allows.
+                    if (android.os.SystemClock.elapsedRealtime() - sentAt < 5_000) delay(10_000)
+                }
                 r.code == 404 -> return Wait.Expired
                 else -> {
                     failures++
-                    if (failures >= 5) return Wait.Failed("Couldn't reach ValFlix's relay.")
+                    if (failures >= 5) return Wait.Failed(unreachable(r))
                     delay(3_000)
                 }
             }
@@ -69,7 +105,7 @@ object Relay {
 
     private suspend fun send(id: String, payload: String): String? {
         val r = Http.postJson("$BASE/v1/session/$id", JSONObject().put("payload", payload).toString(), method = "PUT", timeoutSec = 30)
-        return if (r.ok) null else r.obj()?.str("error") ?: "Couldn't send (error ${r.code})."
+        return if (r.ok) null else r.obj()?.str("error") ?: if (r.code == -1) unreachable(r) else "Couldn't send (error ${r.code})."
     }
 
     // ---------------------------------------------------------------- Paste from phone
@@ -165,7 +201,7 @@ object Relay {
         if (digits.length != 6) return Result.failure(Exception("Enter the 6-digit code shown on the other device."))
         val r = Http.get("$BASE/v1/code/$digits", timeoutSec = 15)
         val o = r.obj()
-        if (!r.ok || o == null) return Result.failure(Exception(o?.str("error") ?: "Couldn't reach ValFlix's relay (error ${r.code})."))
+        if (!r.ok || o == null) return Result.failure(Exception(o?.str("error") ?: unreachable(r)))
         return runCatching { Sender(o.getString("id"), unb64(o.getString("pub"))) }
     }
 

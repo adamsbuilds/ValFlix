@@ -138,7 +138,11 @@ class PlayerActivity : ComponentActivity() {
         val rating = d.certification.ifBlank { d.info.releases.firstOrNull { it.rating.isNotBlank() }?.rating.orEmpty() }
         scope.launch {
             // Never holds anything up: whatever's in within a few seconds is shown.
-            val lines = d.imdbId?.let { id -> kotlinx.coroutines.withTimeoutOrNull(5_000L) { ParentsGuide.fetch(id) } }.orEmpty()
+            val lines = kotlinx.coroutines.withTimeoutOrNull(5_000L) {
+                val id = d.imdbId?.takeIf { it.startsWith("tt") } ?: ImdbLookup.find(graph, d)
+                if (id == null) { AppLog.i("player", "parents guide: no IMDb id for ${d.item.title}"); emptyList() }
+                else ParentsGuide.fetch(id)
+            }.orEmpty()
             if (rating.isBlank() && lines.isEmpty()) return@launch
             AppLog.i("player", "content guide: ${rating.ifBlank { "no rating" }}" +
                 (if (lines.isEmpty()) ", no parents guide" else " · " + lines.joinToString { "${it.first} ${it.second.lowercase()}" }))

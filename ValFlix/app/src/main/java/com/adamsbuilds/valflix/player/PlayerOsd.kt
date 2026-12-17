@@ -1025,7 +1025,7 @@ private fun DrawScope.drawGlyph(g: Glyph, c: Color) {
 @Composable
 private fun ContentGuideBox(g: ContentGuide) {
     Row(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
-        Box(Modifier.width(3.dp).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(Color(0xFFE50914)))
+        Box(Modifier.width(3.dp).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(com.adamsbuilds.valflix.ui.VF.Accent))
         Spacer(Modifier.width(12.dp))
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (g.rating.isNotBlank()) {
