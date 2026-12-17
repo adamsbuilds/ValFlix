@@ -96,6 +96,29 @@ object Trailers {
             .firstOrNull { it.isUrl && android.net.Uri.parse(it.content).getQueryParameter("itag") == itag }?.content
     }.getOrNull()
 
+    /** The last [resolve] failed because YouTube age-restricts that video. */
+    @Volatile private var ageRestricted = false
+
+    /**
+     * YouTube videos that look like this title's trailer ("<title> <year> official trailer"): names that
+     * mention the title and a trailer or teaser, 30 seconds to 6 minutes long, at most 6.
+     */
+    private suspend fun searchTrailers(title: String, year: String): List<String> = withContext(Dispatchers.IO) {
+        init()
+        val query = listOf(title, year, "official trailer").filter { it.isNotBlank() }.joinToString(" ")
+        val ex = ServiceList.YouTube.getSearchExtractor(query)
+        ex.fetchPage()
+        fun norm(s: String) = s.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
+        val want = norm(title)
+        ex.initialPage.items.filterIsInstance<org.schabi.newpipe.extractor.stream.StreamInfoItem>()
+            .filter { v ->
+                val n = norm(v.name)
+                n.contains(want) && (n.contains("trailer") || n.contains("teaser")) && v.duration in 30..360
+            }
+            .mapNotNull { android.net.Uri.parse(it.url).getQueryParameter("v") }
+            .distinct().take(6)
+    }
+
     /** Best stream up to [maxHeight]: separate video + audio when available, else a combined one or HLS. */
     suspend fun resolve(youtubeKey: String, maxHeight: Int = 1080): TrailerStream? = withContext(Dispatchers.IO) {
         try {
@@ -125,6 +148,11 @@ object Trailers {
         } catch (e: ReCaptchaException) {
             lastError = "YouTube is asking this device to prove it isn't a bot. Try again later."
             null
+        } catch (e: org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException) {
+            // YouTube only plays these to signed-in adults: another upload of the trailer usually isn't.
+            ageRestricted = true
+            lastError = "Every trailer YouTube has for this one is age-restricted"
+            null
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -139,11 +167,27 @@ object Trailers {
      * Plays a trailer inside ValFlix, trying each of the title's trailers in turn.
      * Returns false (see [lastError]) if none of them would load.
      */
-    suspend fun play(context: Context, youtubeKeys: List<String>, title: String): Boolean {
+    suspend fun play(context: Context, youtubeKeys: List<String>, title: String, year: String = ""): Boolean {
         lastError = null
+        ageRestricted = false
         val cap = heightCap(context)
-        for (key in youtubeKeys) {
-            val stream = resolve(key, cap) ?: continue
+        // TMDb's trailers first. If those that failed were age-restricted (red-band trailers, mostly), other
+        // uploads of the trailer found by searching YouTube, which usually aren't (the way TubeLite does it).
+        var stream: TrailerStream? = null
+        var key = ""
+        for (k in youtubeKeys) {
+            stream = resolve(k, cap)
+            if (stream != null) { key = k; break }
+        }
+        if (stream == null && ageRestricted) {
+            val found = runCatching { searchTrailers(title, year) }.getOrDefault(emptyList()).filter { it !in youtubeKeys }
+            com.adamsbuilds.valflix.core.AppLog.i("trailer", "$title: TMDb's trailers are age-restricted, trying ${found.size} other uploads from YouTube")
+            for (k in found) {
+                stream = resolve(k, cap)
+                if (stream != null) { key = k; break }
+            }
+        }
+        if (stream != null) {
             context.startActivity(Intent(context, PlayerActivity::class.java).apply {
                 putExtra("url", stream.videoUrl)
                 stream.audioUrl?.let { putExtra("audioUrl", it) }

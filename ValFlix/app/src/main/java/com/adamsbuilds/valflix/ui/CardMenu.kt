@@ -595,7 +595,7 @@ private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit, onRate: () ->
                     val d = runCatching { graph.tmdb.details(item.type, item.id) }.getOrNull()
                     CardMenu.close()
                     if (d == null || d.trailerKeys.isEmpty()) { Toast.makeText(context, "No trailer for this one.", Toast.LENGTH_SHORT).show(); return@launch }
-                    if (!com.adamsbuilds.valflix.player.Trailers.play(context, d.trailerKeys, item.title)) {
+                    if (!com.adamsbuilds.valflix.player.Trailers.play(context, d.trailerKeys, d.item.title, d.item.year)) {
                         Toast.makeText(context, "Couldn't play the trailer: " + (com.adamsbuilds.valflix.player.Trailers.lastError ?: "unknown error"), Toast.LENGTH_LONG).show()
                     }
                 }
