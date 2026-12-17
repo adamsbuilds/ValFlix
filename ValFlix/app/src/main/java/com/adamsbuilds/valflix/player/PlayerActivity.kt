@@ -51,6 +51,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.cancel
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -141,6 +142,13 @@ class PlayerActivity : ComponentActivity() {
             if (rating.isBlank() && lines.isEmpty()) return@launch
             AppLog.i("player", "content guide: ${rating.ifBlank { "no rating" }}" +
                 (if (lines.isEmpty()) ", no parents guide" else " · " + lines.joinToString { "${it.first} ${it.second.lowercase()}" }))
+            // The player opens with its controls (and the title, top left) showing: wait for them to go,
+            // then show it in their place. Given up if they're still up after 20 seconds.
+            val clear = kotlinx.coroutines.withTimeoutOrNull(20_000L) {
+                androidx.compose.runtime.snapshotFlow { osd.visible || osd.nextCard != null }.first { !it }
+            }
+            if (clear == null) return@launch
+            kotlinx.coroutines.delay(400L)
             if (osd.visible) return@launch
             osd.guide = ContentGuide(rating, lines.take(5))
             kotlinx.coroutines.delay(6_500L)
