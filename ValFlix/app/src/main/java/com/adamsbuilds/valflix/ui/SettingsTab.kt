@@ -121,6 +121,7 @@ fun SettingsTab() {
             } else {
                 // Coming down from the top menu lands on the categories (on the current one), not the list.
                 val catFocus = remember { List(SECTIONS.size) { androidx.compose.ui.focus.FocusRequester() } }
+                val firstSetting = remember(section) { FirstSetting() }
                 Row(
                     Modifier.fillMaxSize().padding(horizontal = l.edge)
                         .focusProperties { enter = { catFocus.getOrNull(section) ?: androidx.compose.ui.focus.FocusRequester.Default } }
@@ -167,6 +168,11 @@ fun SettingsTab() {
                     Box(
                         Modifier.weight(1f)
                             .focusProperties {
+                                // Right from the categories starts at the section's first setting, not the nearest one.
+                                enter = { dir ->
+                                    if (dir == androidx.compose.ui.focus.FocusDirection.Right && firstSetting.attached) firstSetting.requester
+                                    else androidx.compose.ui.focus.FocusRequester.Default
+                                }
                                 exit = { dir ->
                                     when (dir) {
                                         androidx.compose.ui.focus.FocusDirection.Down -> androidx.compose.ui.focus.FocusRequester.Cancel
@@ -178,7 +184,7 @@ fun SettingsTab() {
                                 }
                             }
                             .focusGroup()
-                    ) { SettingsList(graph, section, version) { dialog = it } }
+                    ) { SettingsList(graph, section, version, firstSetting) { dialog = it } }
                 }
             }
         }
@@ -263,7 +269,18 @@ private fun SectionChip(name: String, selected: Boolean, onClick: () -> Unit) {
 @Composable
 private fun SettingRow(title: String, value: String = "", detail: String? = null, dimmed: Boolean = false, onClick: () -> Unit) {
     val l = LocalLayout.current
-    Focusable(onClick = onClick, shape = RoundedCornerShape(12.dp), scale = 1.02f, ring = false, modifier = Modifier.fillMaxWidth()) { focused ->
+    // The section's first setting (the first row built: the list starts at the top of each section) is
+    // where Right from the categories lands.
+    val first = LocalFirstSetting.current
+    val me = remember { Any() }
+    val isFirst = first != null && (first.owner == null || first.owner === me)
+    if (isFirst && first!!.owner == null) first.owner = me
+    if (isFirst) androidx.compose.runtime.DisposableEffect(Unit) {
+        first!!.attached = true
+        onDispose { first.attached = false; if (first.owner === me) first.owner = null }
+    }
+    Focusable(onClick = onClick, shape = RoundedCornerShape(12.dp), scale = 1.02f, ring = false, modifier = Modifier.fillMaxWidth(),
+        focusRequester = if (isFirst) first!!.requester else null) { focused ->
         Row(
             Modifier.fillMaxWidth().background(if (focused) Color.White else VF.Glass).padding(horizontal = 18.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -300,7 +317,7 @@ private val accountStatuses = java.util.concurrent.ConcurrentHashMap<String, Pai
 private fun mask(s: String) = if (s.isBlank()) "Not set" else if (s.length <= 8) "••••" else s.take(4) + "••••" + s.takeLast(4)
 
 @Composable
-private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (SettingsDialog) -> Unit) {
+private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetting: FirstSetting? = null, open: (SettingsDialog) -> Unit) {
     val l = LocalLayout.current
     val context = LocalContext.current
     val prefs = graph.prefs
@@ -341,7 +358,12 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
         }
     }
 
+    // Each section starts at its top.
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(section) { listState.scrollToItem(0) }
+    androidx.compose.runtime.CompositionLocalProvider(LocalFirstSetting provides firstSetting) {
     SmoothVertical { LazyColumn(
+        state = listState,
         contentPadding = PaddingValues(start = if (l.isPhone) l.edge else 6.dp, end = l.edge, bottom = l.safeV + 20.dp, top = 6.dp),
         verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
@@ -1106,6 +1128,7 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, open: (Set
             }
         }
     } }
+    }
 }
 
 private val VISUAL_STYLES = listOf(
@@ -1113,3 +1136,11 @@ private val VISUAL_STYLES = listOf(
     "tv" to "Android TV",
     "touch" to "Touch Device",
 )
+
+/** The first setting of the section on screen: where Right from the categories goes. */
+class FirstSetting {
+    val requester = androidx.compose.ui.focus.FocusRequester()
+    var owner: Any? = null
+    var attached = false
+}
+private val LocalFirstSetting = androidx.compose.runtime.staticCompositionLocalOf<FirstSetting?> { null }
