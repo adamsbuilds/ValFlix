@@ -112,8 +112,12 @@ fun MenuScroll(
             }
         }
         if (scrolls) {
-            Arrow(Icons.Filled.KeyboardArrowUp, visible = state.value > 0, alpha = a, modifier = Modifier.align(Alignment.TopCenter))
-            Arrow(Icons.Filled.KeyboardArrowDown, visible = state.value < state.maxValue, alpha = a, modifier = Modifier.align(Alignment.BottomCenter))
+            // By what's actually showing: the window lines up with whole buttons, so at the end it can sit a
+            // few pixels short of the very bottom while the last button is fully in view.
+            val lastBottom = if (count > 0) bottoms[(count - 1).coerceAtMost(bottoms.lastIndex)] else 0
+            val moreBelow = lastBottom > state.value + state.viewportSize + 2
+            Arrow(Icons.Filled.KeyboardArrowUp, visible = state.value > 2, alpha = a, modifier = Modifier.align(Alignment.TopCenter))
+            Arrow(Icons.Filled.KeyboardArrowDown, visible = moreBelow, alpha = a, modifier = Modifier.align(Alignment.BottomCenter))
         }
     }
 }
