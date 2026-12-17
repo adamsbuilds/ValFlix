@@ -1,5 +1,31 @@
 [
   {
+    "version": "0.1.122",
+    "date": "2026-12-16",
+    "notes": [
+      "Collections: movies that are part of a collection (John Wick, Dune, Toy Story…) get a row of the whole collection on their page, in release order, with how many you've watched",
+      "Each collection has its own page: artwork, overview, the films in order, and a Play button for the next one you haven't seen (or Watch again once you've seen them all)",
+      "Search finds collections too, in a Collections row under the title results",
+      "Favorite collections: the heart on a collection's page, or \"Favorite [collection]\" in a movie's long-press menu. They show in a new Favorite Collections row in Library and carry over in a settings transfer",
+      "Releases whose audio is only in another language (Rus, VF, iTA, LAT, Hindi…) now go to the bottom of the list and Autoplay skips them. This follows your Audio language setting; releases that also include your language, or are MULTi/Dual, stay where they are",
+      "New setting: Settings › Sources › Avoid releases with these words. Releases containing any of them go to the bottom and Autoplay never picks them",
+      "The \"No English audio in this file\" prompt (with the option to try another source) now works for every title, not just anime, in your own audio language",
+      "If Audio language is set to the file's default, none of the language sorting or prompting applies",
+      "Page movement is smoother everywhere: Home, Library, Settings, Search, show pages. Moving up on Home glides like moving down",
+      "Trakt users: Home and TV Shows load much faster after watching something. Next Episode only re-checks shows that changed, and the page loads once instead of twice",
+      "Long-press menus that scroll now end on a whole button, with a pulsing arrow above and below when there's more",
+      "Settings: the list stops at its end instead of jumping to another category, holding up stops at the top, left goes back to the category you're in, and right starts at the first setting",
+      "A fully watched show opens on S1 E1, where Rewatch starts. A show between seasons opens on the next episode once it's listed",
+      "Actor bios use the room down to the bottom of the photo",
+      "Coming back from a collection puts you where you were",
+      "PunchPlay (and Trakt) sign-ins no longer get lost when you leave a screen at the moment they're renewing",
+      "Skip Intro works again for shows that only IntroDB knows about",
+      "Fire TV: pressing Update no longer closes ValFlix when it doesn't yet have permission to install; it tells you where to turn it on",
+      "Settings transfer: the sending device keeps the three words on screen after Send, so you can compare them with the new device",
+      "New wide TV banner, so ValFlix looks right on launchers with wide app tiles"
+    ]
+  },
+  {
     "version": "0.1.121",
     "date": "2026-12-15",
     "notes": [
