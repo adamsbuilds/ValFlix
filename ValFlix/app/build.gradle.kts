@@ -151,7 +151,7 @@ dependencies {
     implementation(fileTree("libs") { include("*.aar") })
 
     // Plays YouTube trailers inside the app.
-    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.26.5")
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
     // The "nio" flavour (what NewPipe itself ships) also covers URLDecoder.decode(String, Charset),
     // which Android only has from 13 on; without it trailers crashed on Android 11 TVs like the SHIELD.
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")

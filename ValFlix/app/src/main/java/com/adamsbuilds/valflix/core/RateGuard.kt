@@ -65,8 +65,9 @@ object RateGuard {
         "api.opensubtitles.com" to Lane("OpenSubtitles", 2, 220, 220),
         // TVmaze: 20 calls every 10 seconds per IP; kept to about 18.
         "api.tvmaze.com" to Lane("TVmaze", 2, 550, 550),
-        // TMDb: its CDN allows about 50 requests a second and 20 connections per IP; kept to 40 a second.
-        "api.themoviedb.org" to Lane("TMDb", 16, 25, 25),
+        // TMDb: its CDN allows about 50 requests a second and 20 connections per IP; kept to 40 in any second,
+        // sent at once (a page's cards load together) rather than spaced out, which slowed rows down.
+        "api.themoviedb.org" to Lane("TMDb", 16, 0, 0, windowMs = 1_000L, windowMax = 40),
     )
 
     /** [readsOnly]: our own hold on reads (a full window); writes have their own limit and still go. */

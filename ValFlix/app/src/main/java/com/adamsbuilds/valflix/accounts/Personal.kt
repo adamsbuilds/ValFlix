@@ -3,6 +3,7 @@ package com.adamsbuilds.valflix.accounts
 import com.adamsbuilds.valflix.core.Prefs
 import com.adamsbuilds.valflix.tmdb.MediaType
 import com.adamsbuilds.valflix.tmdb.Tmdb
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 
@@ -43,7 +44,7 @@ class PersonalRows(private val prefs: Prefs, private val tmdb: Tmdb, private val
 
     suspend fun load(kind: RowKind): List<RowEntry> = coroutineScope {
         val p = provider()
-        val fromProvider = async { runCatching { p.row(kind) }.getOrNull().orEmpty() }
+        val fromProvider = async { rowOrRetry(p, kind) { p.row(kind) } }
         // ValFlix's own resume points only while it's the watch provider; otherwise the service's rows alone.
         val local = if (p is LocalTracker) runCatching { local(kind) }.getOrDefault(emptyList()) else emptyList()
         arrange(kind, fromProvider.await() + local)
@@ -52,18 +53,38 @@ class PersonalRows(private val prefs: Prefs, private val tmdb: Tmdb, private val
     /** The whole of a row from the watch provider, for scrolling past the first batch. */
     suspend fun loadAll(kind: RowKind): List<RowEntry> = coroutineScope {
         val p = provider()
-        val fromProvider = async { runCatching { p.rowAll(kind) }.getOrNull().orEmpty() }
+        val fromProvider = async { rowOrRetry(p, kind) { p.rowAll(kind) } }
         val local = if (p is LocalTracker) runCatching { local(kind) }.getOrDefault(emptyList()) else emptyList()
         arrange(kind, fromProvider.await() + local)
     }
 
     /** The whole of one service's own row. */
     suspend fun loadAllFrom(tracker: WatchTracker, kind: RowKind): List<RowEntry> =
-        arrange(kind, runCatching { tracker.rowAll(kind) }.getOrNull().orEmpty())
+        arrange(kind, rowOrRetry(tracker, kind) { tracker.rowAll(kind) })
 
     /** One service's own row, without ValFlix's resume points mixed in. */
     suspend fun loadFrom(tracker: WatchTracker, kind: RowKind): List<RowEntry> =
-        arrange(kind, runCatching { tracker.row(kind) }.getOrNull().orEmpty())
+        arrange(kind, rowOrRetry(tracker, kind) { tracker.row(kind) })
+
+    /**
+     * A row, tried a second time if the first try was cancelled by something else (a shared read begun by a
+     * page that has since closed) while this page still wants it. Swallowed, that came back as an empty
+     * row, and the page showed nothing. Other failures are logged, not hidden.
+     */
+    private suspend fun rowOrRetry(tracker: WatchTracker, kind: RowKind, read: suspend () -> List<RowEntry>?): List<RowEntry> {
+        repeat(2) { attempt ->
+            try {
+                return read().orEmpty()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if (attempt == 1) com.adamsbuilds.valflix.core.AppLog.w("rows", "${tracker.javaClass.simpleName} $kind: read cancelled twice")
+            } catch (e: Exception) {
+                com.adamsbuilds.valflix.core.AppLog.w("rows", "${tracker.javaClass.simpleName} $kind: ${e.javaClass.simpleName} ${e.message.orEmpty().take(120)}")
+                return emptyList()
+            }
+        }
+        return emptyList()
+    }
 
     private fun arrange(kind: RowKind, all: List<RowEntry>): List<RowEntry> =
         when (kind) {
