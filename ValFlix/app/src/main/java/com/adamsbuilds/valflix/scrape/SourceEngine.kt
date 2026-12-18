@@ -281,7 +281,11 @@ class SourceEngine(
     suspend fun resolve(source: Source, q: ScrapeQuery, allowUncached: Boolean = false, avoid: String? = null): Pair<String, String>? {
         AppLog.i("resolve", "${source.provider} · ${source.kind} · ${source.name.take(120)} · cached on ${source.cachedOn}" +
             (source.pinned?.let { " · pinned to $it" } ?: "") + (avoid?.let { " · $it last" } ?: ""))
-        val r = runCatching { resolveInner(source, q, allowUncached, avoid) }.onFailure { AppLog.e("resolve", "error", it) }.getOrNull()
+        val r = runCatching { resolveInner(source, q, allowUncached, avoid) }.onFailure {
+            // You left the page: not an error, and the caller (autoplay) mustn't count it as a failed source.
+            if (it is kotlinx.coroutines.CancellationException) throw it
+            AppLog.e("resolve", "error", it)
+        }.getOrNull()
         if (r == null) AppLog.w("resolve", "no link") else AppLog.i("resolve", "ok via ${r.second} → ${runCatching { java.net.URI(r.first).host }.getOrNull()}")
         if (r != null) {
             lastVia = r.second
