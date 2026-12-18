@@ -1,0 +1,6 @@
+start: 20   [row 1 +0px]
+down from B first card (restored): 40 (expected 40)   [row 2 +0px]
+up from Short: 20 (expected 20)   [row 1 +0px]
+up from B first card: 0 (expected 0)   [row 0 +0px]
+down from A first card: 20 (expected 20)   [row 1 +0px]
+down again: 40 (expected 40)   [row 2 +0px]

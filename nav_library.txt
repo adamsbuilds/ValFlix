@@ -1,0 +1,8 @@
+right: 1 (expected 1)
+right: 2 (expected 2)
+right: 3 (expected 3)
+down from 4th card: 100 (expected 100)
+right: 101 (expected 101)
+down from 2nd card: 200 (expected 200)
+down from 1st card: 300 (expected 300)
+up: 200 (expected 200)

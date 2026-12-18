@@ -1,0 +1,19 @@
+Inception: 50 results
+  en 21942 hash=false fps=23.976 trusted=false Inception.2010.1080p.BluRay.x264-REFiNED
+  en 300493 hash=false fps=23.976 trusted=true Inception.2010.1080p.BluRay.DTS.x264-CtrlHD
+  en 28735 hash=false fps=23.976 trusted=false Inception.2010.1080p.BluRay.DTS.x264-CtrlHD
+  en 12414 hash=false fps=0.0 trusted=false Inception [2010] 1080p BluRay AAC x264-ETRG
+  en 247829 hash=false fps=0.0 trusted=false Inception.2010.1080p.BrRip.x264.YIFY
+Rings of Power S2E3: 4 results
+  en 88712 forced=false The.Lord.of.the.Rings.The.Rings.of.PowerS02E03.The.Eagle.and.the.Sceptre.AMZN.WEBRip
+  en 17140 forced=false The.Lord.of.the.Rings.The.Rings.of.PowerS02E03.The.Eagle.and.the.Sceptre.AMZN.WEBRip
+  en 9499 forced=false 1080p.AMZN.WEB-DL.MULTi.AUDIO.DDP5.1.H.264-WADU
+download: file=118981 bytes, error=null, remaining=4
+  | 1
+  | 00:02:09,796 --> 00:02:12,548
+  | Are you here to kill me?
+  | 
+  | 2
+  | 00:02:20,223 --> 00:02:22,724
+  | I know what this is.
+  | 

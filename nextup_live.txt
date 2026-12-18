@@ -1,0 +1,32 @@
+Breaking Bad [Ended] last aired 5x16 2013-09-29 · next null
+  after newest: Rewatch S1 E1 · Series finished · lands (1, 1)
+  one before:   Play S5 E16 · null
+  after S1 finale: Play S2 E1 · null
+Game of Thrones [Ended] last aired 8x6 2019-05-19 · next null
+  after newest: Rewatch S1 E1 · Series finished · lands (1, 1)
+  one before:   Play S8 E6 · null
+  after S1 finale: Play S2 E1 · null
+The Simpsons [Returning Series] last aired 38x11 2026-12-13 · next AirMark(season=38, episode=12, airDate=2026-12-20)
+  after newest: Rewatch S1 E1 · Next episode Sun, Dec 20 · lands (38, 12)
+  one before:   Play S38 E11 · null
+  after S1 finale: Play S2 E1 · null
+House of the Dragon [Returning Series] last aired 3x8 2026-08-09 · next null
+  after newest: Rewatch S1 E1 · You're caught up · lands (1, 1)
+  one before:   Play S3 E8 · null
+  after S1 finale: Play S2 E1 · null
+The Last of Us [Returning Series] last aired 2x7 2025-05-25 · next null
+  after newest: Rewatch S1 E1 · You're caught up · lands (1, 1)
+  one before:   Play S2 E7 · null
+  after S1 finale: Play S2 E1 · null
+Stranger Things [Ended] last aired 5x8 2025-12-31 · next null
+  after newest: Rewatch S1 E1 · Series finished · lands (1, 1)
+  one before:   Play S5 E8 · null
+  after S1 finale: Play S2 E1 · null
+Family Guy [Returning Series] last aired 24x15 2026-05-17 · next null
+  after newest: Rewatch S1 E1 · You're caught up · lands (1, 1)
+  one before:   Play S24 E15 · null
+  after S1 finale: Play S2 E1 · null
+Rick and Morty [Returning Series] last aired 9x10 2026-07-26 · next null
+  after newest: Rewatch S1 E1 · You're caught up · lands (1, 1)
+  one before:   Play S9 E10 · null
+  after S1 finale: Play S2 E1 · null

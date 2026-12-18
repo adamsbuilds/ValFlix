@@ -1,0 +1,5 @@
+GET https://api.real-debrid.com/rest/1.0/torrents?auth_token=***&x=1
+Authorization: Bearer ***
+https://***:***@members.easynews.com/dl/file.mkv
+{"access_token":"***","refresh_token":"***"}
+https://api.themoviedb.org/3/movie/1?api_key=***

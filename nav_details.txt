@@ -1,0 +1,20 @@
+start -> Play
+down (season) -> Season 1
+down (should be the up-to episode, E2) -> Episode Title Number 1, Watched
+right -> Episode Title Number 2
+right -> Episode Title Number 3
+down (cast) -> Actor Name 4
+up (should be back on E4) -> Episode Title Number 3
+up (should be the season) -> Season 1
+down (should be E4 again) -> Episode Title Number 3
+right -> Episode Title Number 4
+right -> Episode Title Number 5
+right -> Episode Title Number 6
+up from far right (should be the season) -> Season 1
+up (should be Play/Resume) -> Play
+down (season) -> Season 1
+right (Season 2) -> Season 2
+down (Season 2: first episode showing) -> Episode Title Number 5
+up (Season 2) -> Season 2
+left (Season 1) -> Season 1
+down (Season 1: back on E7) -> Episode Title Number 5

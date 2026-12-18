@@ -1,0 +1,9 @@
+_id | suggest_text_1 | suggest_text_2 | suggest_result_card_image | suggest_intent_data | suggest_content_type | suggest_production_year | suggest_duration | suggest_is_live
+0 | National Lampoon's Christmas Vacation | 1989 · Movie | https://image.tmdb.org/t/p/w342/oat42hUw8XzKYUmfy0YLAxYd484.jpg | valflix://item/movie/5825 | video/mp4 | 1989 | 5820000 | 0
+1 | A Keller Christmas Vacation | 2025 · Movie | https://image.tmdb.org/t/p/w342/4RiHKqA8d36YKvkbfl0YCcPLgt1.jpg | valflix://item/movie/1547913 | video/mp4 | 2025 | 5040000 | 0
+2 | Christmas Vacation '91 | 1991 · Movie | https://image.tmdb.org/t/p/w342/6ebdWxVHgU1SzBriebeXb2tB9Mr.jpg | valflix://item/movie/42444 | video/mp4 | 1991 | 6720000 | 0
+3 | Christmas Vacation '95 | 1995 · Movie | https://image.tmdb.org/t/p/w342/nO6xSa7GUJp6pFI1alFuqTCRhIW.jpg | valflix://item/movie/42445 | video/mp4 | 1995 | 5760000 | 0
+4 | Christmas Vacation 2000 | 1999 · Movie | https://image.tmdb.org/t/p/w342/kmbJ3894zEHEYKVygDLKMZj35gK.jpg | valflix://item/movie/42446 | video/mp4 | 1999 | 6600000 | 0
+5 | Christmas Vacation '90 | 1990 · Movie | https://image.tmdb.org/t/p/w342/q50poFetDr92a2HdQ4TIia0IIFh.jpg | valflix://item/movie/42443 | video/mp4 | 1990 | 5820000 | 0
+6 | Merry Liddle Christmas Vacation | Movie | null | valflix://item/movie/1101842 | video/mp4 | 0 | 5100000 | 0
+7 | The Dog Who Saved Christmas Vacation | 2013 · Movie | https://image.tmdb.org/t/p/w342/yYsyMBcS4KXO2l2sQhsJp7tcDRH.jpg | valflix://item/movie/52268 | video/mp4 | 2013 | 5340000 | 0

@@ -1,0 +1,16 @@
+hi10 true · [NH] Goblin Slayer S01 (BD 1080p x264 10-bit FLAC) [Dual-Audio]
+hi10 true · [Group] Show - 01 [Hi10P 1080p]
+hi10 false · Goblin.Slayer.S01.1080p.Blu-Ray.10-Bit.Dual-Audio.TrueHD.x265-iAHD
+hi10 false · [LazyRemux] Goblin Slayer Season 1 (BD Remux 1080p x264 8-bit FLAC)
+4K AV1 reason here: 4K AV1
+10-bit H.264 reason here: 10-BIT H.264
+flac decoders when avoided: 0
+disc true · The.Odyssey.2026.USA.UHD.Blu-ray.2160p.HDR.HEVC.DTS-HD.MA.5.1-sh
+disc true · The.Odyssey.2026.COMPLETE.UHD.BLURAY-SURCODE
+disc true · The.Odyssey.2026.2160p.USA.UHD.Blu-ray.HDR.HEVC.DTS-HD.MA.5.1-TMT
+disc true · Movie.2024.BD50.AVC.DTS-HD
+disc false · The.Odyssey.2026.2160p.Hybrid.UHD.BluRay.REMUX.DV.HDR10+.MULTi[Ben The Men].mkv
+disc false · Breaking.Bad.COMPLETE.SERIES.1080p.BluRay.x264-ROVERS
+disc false · Spider-Man.Brand.New.Day.2026.2160p.IMAX.UHDRemux.HYBRID.HDR.DV-TheEqualizer.mkv
+disc false · Movie.2024.1080p.Blu-ray.Remux.AVC.DTS-HD.MA
+4K60 HEVC past the level: backup player? false

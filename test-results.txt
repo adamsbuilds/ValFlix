@@ -1,0 +1,16 @@
+<testsuite name="com.adamsbuilds.valflix.AirTimesTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-18T23:48:12" hostname="runnervmee2he" time="6.092">
+<testsuite name="com.adamsbuilds.valflix.CastTest" tests="11" skipped="0" failures="0" errors="0" timestamp="2026-12-18T23:48:18" hostname="runnervmee2he" time="0.052">
+<testsuite name="com.adamsbuilds.valflix.ExtrasTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-18T23:48:18" hostname="runnervmee2he" time="0.006">
+<testsuite name="com.adamsbuilds.valflix.MediaInfoTest" tests="14" skipped="0" failures="0" errors="0" timestamp="2026-12-18T23:48:18" hostname="runnervmee2he" time="3.952">
+<testsuite name="com.adamsbuilds.valflix.NameSearchTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-18T23:48:22" hostname="runnervmee2he" time="0.015">
+<testsuite name="com.adamsbuilds.valflix.NextUpTest" tests="22" skipped="0" failures="0" errors="0" timestamp="2026-12-18T23:48:22" hostname="runnervmee2he" time="0.064">
+<testsuite name="com.adamsbuilds.valflix.PhoneScreenshotTest" tests="10" skipped="0" failures="0" errors="0" timestamp="2026-12-18T23:48:22" hostname="runnervmee2he" time="29.064">
+<testsuite name="com.adamsbuilds.valflix.ProvidersTest" tests="13" skipped="0" failures="0" errors="0" timestamp="2026-12-18T23:48:51" hostname="runnervmee2he" time="0.418">
+<testsuite name="com.adamsbuilds.valflix.RelayTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-18T23:48:51" hostname="runnervmee2he" time="0.104">
+<testsuite name="com.adamsbuilds.valflix.RowsTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-18T23:48:52" hostname="runnervmee2he" time="0.001">
+<testsuite name="com.adamsbuilds.valflix.ScreenshotTest" tests="44" skipped="0" failures="0" errors="0" timestamp="2026-12-18T23:48:52" hostname="runnervmee2he" time="18.484">
+<testsuite name="com.adamsbuilds.valflix.SignInTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-18T23:49:10" hostname="runnervmee2he" time="5.484">
+<testsuite name="com.adamsbuilds.valflix.SortPriorityTest" tests="8" skipped="0" failures="0" errors="0" timestamp="2026-12-18T23:49:16" hostname="runnervmee2he" time="0.008">
+<testsuite name="com.adamsbuilds.valflix.SubtitlesTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-18T23:49:16" hostname="runnervmee2he" time="0.767">
+<testsuite name="com.adamsbuilds.valflix.TorznabTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-18T23:49:16" hostname="runnervmee2he" time="0.103">
+<testsuite name="com.adamsbuilds.valflix.TrackNamesTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-18T23:49:16" hostname="runnervmee2he" time="0.005">

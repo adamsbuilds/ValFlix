@@ -1,0 +1,4 @@
+Simkl: code 9 chars · page https://simkl.com/pin · qr https://simkl.com/pin?user_code=<code> · every 5s for 900s · first poll PENDING 
+PunchPlay: code 9 chars · page https://punchplay.tv/link · qr https://punchplay.tv/link?code=<code>&type=platform · every 5s for 600s · first poll PENDING 
+MDBList: code 8 chars · page https://mdblist.com/oauth/device/ · qr https://mdblist.com/oauth/device/?user_code=<code> · every 5s for 1800s · first poll PENDING 
+

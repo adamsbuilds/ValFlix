@@ -1,0 +1,24 @@
+start -> Play   [on screen]
+down (season) -> Season 1   [on screen]   page at 513
+down (episode) -> Episode Title Number 1, Watched   [on screen]   page at 514
+right -> Episode Title Number 2   [on screen]   page at 514
+down (cast, must be on screen) -> Actor Name 4   [on screen]   page at 372
+down (More Like This) -> The Long Voyage   [on screen]   page at -
+up (cast) -> Actor Name 2   [on screen]   page at -
+up (episode, not Play) -> Episode Title Number 2   [on screen]   page at 540
+up (season) -> Season 1   [on screen]   page at 544
+up (Play) -> Play   [on screen]   page at 545
+down (season) -> Season 1   [on screen]   page at 544
+down (episode) -> Episode Title Number 2   [on screen]   page at 540
+down (cast) -> Actor Name 4   [on screen]   page at 377
+up (episode) -> Episode Title Number 2   [on screen]   page at 540
+up (season) - page must not move -> Season 1   [on screen]   page at 544
+up (Play) - page must not move -> Play   [on screen]   page at 545
+down (season) - page must not move -> Season 1   [on screen]   page at 544
+down (episode) - page must not move -> Episode Title Number 2   [on screen]   page at 540
+up (season) - page must not move -> Season 1   [on screen]   page at 544
+down (episode) -> Episode Title Number 2   [on screen]   page at 540
+down (cast) -> Actor Name 4   [on screen]   page at 377
+down (More Like This) -> The Long Voyage   [on screen]   page at -
+up (cast) -> Actor Name 2   [on screen]   page at -
+up (episode) - page back where it opened -> Episode Title Number 2   [on screen]   page at 540
