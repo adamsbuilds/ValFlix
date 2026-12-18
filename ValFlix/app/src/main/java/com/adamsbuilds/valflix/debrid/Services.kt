@@ -568,9 +568,16 @@ class TorBox(private val prefs: Prefs) : DebridService(), DeviceLinkable, KeyLin
 
     override val hasCloud: Boolean get() = true
 
+    /**
+     * When ValFlix last added or removed something. TorBox asks that its list cache be skipped only right
+     * after a change, not on every look (its torrent figures refresh about every 10 minutes otherwise).
+     */
+    @Volatile private var changedAt = 0L
+    private fun fresh() = if (System.currentTimeMillis() - changedAt < 2 * 60_000L) "?bypass_cache=true" else ""
+
     /** Your finished torrents and Usenet downloads, with their files. */
     override suspend fun cloudList(): List<CloudItem>? {
-        val t = Http.get("${api}torrents/mylist?bypass_cache=true", auth(), timeoutSec = 25).obj() ?: return null
+        val t = Http.get("${api}torrents/mylist${fresh()}", auth(), timeoutSec = 25).obj() ?: return null
         if (!t.optBoolean("success")) return null
         fun items(kind: String, arr: List<JSONObject>) = arr
             .filter { it.optBoolean("download_finished") || it.optBoolean("download_present") }
@@ -582,7 +589,7 @@ class TorBox(private val prefs: Prefs) : DebridService(), DeviceLinkable, KeyLin
                 )
             }
         val usenet = runCatching {
-            Http.get("${api}usenet/mylist?bypass_cache=true", auth(), timeoutSec = 25).obj()?.optJSONArray("data")?.objects().orEmpty()
+            Http.get("${api}usenet/mylist${fresh()}", auth(), timeoutSec = 25).obj()?.optJSONArray("data")?.objects().orEmpty()
         }.getOrDefault(emptyList())
         return items("t", t.optJSONArray("data")?.objects().orEmpty()) + items("u", usenet)
     }
@@ -597,12 +604,14 @@ class TorBox(private val prefs: Prefs) : DebridService(), DeviceLinkable, KeyLin
 
     override suspend fun removeFromCloud(item: CloudItem): Boolean {
         val id = item.id.substringAfter(':').toLongOrNull() ?: return false
+        changedAt = System.currentTimeMillis()
         val r = if (item.id.startsWith("u:")) Http.postJson("${api}usenet/controlusenetdownload", JSONObject().put("usenet_id", id).put("operation", "delete").toString(), auth())
         else Http.postJson("${api}torrents/controltorrent", JSONObject().put("torrent_id", id).put("operation", "delete").toString(), auth())
         return r.obj()?.optBoolean("success") == true
     }
 
     override suspend fun keepInCloud(source: Source): Boolean {
+        changedAt = System.currentTimeMillis()
         val o = Http.postForm("${api}torrents/createtorrent", listOf("magnet" to source.magnet, "seed" to "3", "allow_zip" to "false"), auth()).obj()
         return o?.optBoolean("success") == true || refused(o?.str("detail") ?: o?.str("error"))
     }
@@ -633,6 +642,7 @@ class TorBox(private val prefs: Prefs) : DebridService(), DeviceLinkable, KeyLin
 
     /** Sends the NZB to TorBox, waits for its files and returns a playable link to the right one. */
     suspend fun resolveNzb(link: String, name: String, q: ScrapeQuery): String? {
+        changedAt = System.currentTimeMillis()
         val before = listIds("usenet/mylist")
         val created = Http.postForm("${api}usenet/createusenetdownload", listOf("link" to link, "name" to name), auth(), timeoutSec = 30)
             .obj()?.optJSONObject("data") ?: return null

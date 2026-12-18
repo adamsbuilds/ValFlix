@@ -27,24 +27,33 @@ import java.util.concurrent.ConcurrentHashMap
  * Unknown hosts (add-ons, indexers) get no lane, only the pause after a 429.
  */
 object RateGuard {
-    /** A service's limits: requests at once, the gap between reads and between writes. */
-    class Lane(val service: String, val parallel: Int, val readGapMs: Long, val writeGapMs: Long) {
+    /**
+     * A service's limits: requests at once, the gap between reads and between writes, and optionally a cap
+     * on reads within a rolling window ([windowMax] every [windowMs]) for services that count that way.
+     */
+    class Lane(
+        val service: String, val parallel: Int, val readGapMs: Long, val writeGapMs: Long,
+        val windowMs: Long = 0L, val windowMax: Int = 0,
+    ) {
         internal val permits = Semaphore(parallel)
         internal val gapLock = Mutex()
         @Volatile internal var next = 0L
+        /** When each read in the current window was sent (oldest first). */
+        internal val sent = ArrayDeque<Long>()
         /** Extra gap while the service says it's running low. */
         @Volatile internal var slowUntil = 0L
     }
 
     private val lanes: List<Pair<String, Lane>> = listOf(
-        // Trakt: 1000 reads every 5 minutes and 1 write a second; bursts trip Cloudflare's block (1015).
-        "api.trakt.tv" to Lane("Trakt", 4, 120, 1000),
+        // Trakt: 500 reads every 5 minutes (per user signed in; per IP otherwise) and 1 write a second;
+        // bursts trip Cloudflare's block (1015). Reads are kept to 450 a window, leaving room to spare.
+        "api.trakt.tv" to Lane("Trakt", 4, 120, 1000, windowMs = 300_000L, windowMax = 450),
         // Simkl: 10 reads and 1 write a second, one request at a time on its uncached (sync) calls.
         "api.simkl.com" to Lane("Simkl", 1, 110, 1100),
         // MDBList: a daily allowance (1,000 a day on free accounts); about 3 reads a second.
         "api.mdblist.com" to Lane("MDBList", 2, 300, 1000),
-        // PunchPlay: 300 reads and 120 writes a minute per user (60 a minute on /me/lists).
-        "punchplay.tv" to Lane("PunchPlay", 3, 200, 550),
+        // PunchPlay: 300 reads and 120 writes a minute per user (60 a minute on /me/lists); kept to 240 reads.
+        "punchplay.tv" to Lane("PunchPlay", 3, 250, 550),
         // Real-Debrid: 250 a minute, refused requests count too.
         "api.real-debrid.com" to Lane("Real-Debrid", 3, 250, 250),
         // TorBox: 300 a minute per key.
@@ -54,13 +63,14 @@ object RateGuard {
         "offcloud.com" to Lane("Offcloud", 3, 120, 120),
         // OpenSubtitles: about 5 a second per IP; downloads have a daily allowance of their own.
         "api.opensubtitles.com" to Lane("OpenSubtitles", 2, 220, 220),
-        // TVmaze: 20 calls every 10 seconds per IP.
-        "api.tvmaze.com" to Lane("TVmaze", 2, 500, 500),
-        // TMDb: no published limit any more, but a cap on connections at once.
-        "api.themoviedb.org" to Lane("TMDb", 16, 0, 0),
+        // TVmaze: 20 calls every 10 seconds per IP; kept to about 18.
+        "api.tvmaze.com" to Lane("TVmaze", 2, 550, 550),
+        // TMDb: its CDN allows about 50 requests a second and 20 connections per IP; kept to 40 a second.
+        "api.themoviedb.org" to Lane("TMDb", 16, 25, 25),
     )
 
-    private class Pause(val until: Long, val reason: String, val daily: Boolean)
+    /** [readsOnly]: our own hold on reads (a full window); writes have their own limit and still go. */
+    private class Pause(val until: Long, val reason: String, val daily: Boolean, val readsOnly: Boolean = false)
     private val pauses = ConcurrentHashMap<String, Pause>()
     private val told = ConcurrentHashMap<String, Long>()
     @Volatile private var app: Context? = null
@@ -73,6 +83,9 @@ object RateGuard {
     private fun laneFor(host: String): Lane? =
         lanes.firstOrNull { (h, _) -> host == h || host.endsWith(".$h") }?.second
 
+    /** Whether [url] is one of the known services (one with a lane), not an add-on or a website. */
+    fun isService(url: String): Boolean = laneFor(hostOf(url)) != null
+
     /** The service name a host belongs to (its own host when it has no lane). */
     fun serviceOf(url: String): String { val h = hostOf(url); return laneFor(h)?.service ?: h }
 
@@ -82,7 +95,7 @@ object RateGuard {
         val lane = laneFor(host)
         val key = lane?.service ?: host
         // Paused: wait a short pause out, answer a long one at once.
-        pauses[key]?.let { p ->
+        pauses[key]?.takeIf { !(write && it.readsOnly) }?.let { p ->
             val left = p.until - System.currentTimeMillis()
             if (left > 0) {
                 if (left > 2_500) return paused(key, p, left)
@@ -95,11 +108,28 @@ object RateGuard {
         return lane.permits.withPermit {
             val gap = if (write) lane.writeGapMs else lane.readGapMs
             val slow = if (System.currentTimeMillis() < lane.slowUntil) 1_000L else 0L
+            var full = 0L
             val wait = lane.gapLock.withLock {
                 val now = System.currentTimeMillis()
-                val slot = maxOf(now, lane.next)
+                var slot = maxOf(now, lane.next)
+                // A rolling window (Trakt): when it's full, the next read waits for the oldest to drop out, or,
+                // if that's more than a moment away, is answered at once like a pause (screens keep what they have).
+                if (!write && lane.windowMax > 0) {
+                    while (lane.sent.isNotEmpty() && lane.sent.first() <= slot - lane.windowMs) lane.sent.removeFirst()
+                    if (lane.sent.size >= lane.windowMax) {
+                        slot = maxOf(slot, lane.sent.first() + lane.windowMs)
+                        if (slot - now > 2_500) { full = slot; return@withLock 0L }
+                    }
+                    lane.sent.addLast(slot)
+                }
                 lane.next = slot + maxOf(gap, slow)
                 slot - now
+            }
+            if (full > 0) {
+                val left = full - System.currentTimeMillis()
+                val p = Pause(full, "${lane.windowMax} reads in ${lane.windowMs / 60_000} minutes, holding back", daily = false, readsOnly = true)
+                if (pauses.putIfAbsent(key, p) == null) AppLog.w("limits", "$key: ${p.reason} for ${left / 1000} s")
+                return@withPermit paused(key, p, left)
             }
             if (wait > 0) delay(wait)
             val first = after(key, lane, write, send())
@@ -164,9 +194,15 @@ object RateGuard {
         // "not allowed" is about one address only, so it isn't pinned on every row of that service.
         if (!r.ok && r.code !in setOf(400, 404, 405, 409, 422))
             problems[key] = Problem(now, if (r.code == -1) "no answer (${r.body.take(100)})" else "HTTP ${r.code} ${r.body.replace('\n', ' ').take(140)}")
-        // Running low: slow this service down until its window resets.
+        // Running low: slow this service down until its window resets. Trakt reports it as one JSON header
+        // (X-Ratelimit: {"limit":500,"remaining":12,"until":"…"}), the others as separate headers.
+        val traktLimits = r.header("x-ratelimit")?.takeIf { it.trimStart().startsWith("{") }
+            ?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
         val remaining = r.header("x-ratelimit-remaining")?.toLongOrNull()
+            ?: traktLimits?.optLong("remaining", -1L)?.takeIf { it >= 0 }
         val limit = r.header("x-ratelimit-limit")?.toLongOrNull()
+            ?: traktLimits?.optLong("limit", 0L)?.takeIf { it > 0 }
+        if (traktLimits != null && !r.ok) AppLog.w("limits", "${lane?.service ?: key} limits: $traktLimits")
         // Daily allowances (Simkl, MDBList): logged every 50 used, and on each new run, so a log shows how
         // fast it goes and when something else (another device or app on the same account) used some.
         if (lane != null && remaining != null && limit != null && limit in 1..100_000 && lane.service in setOf("Simkl", "MDBList")) {
@@ -176,7 +212,9 @@ object RateGuard {
             if (was == null || was != step) AppLog.i("limits", "${lane.service}: $remaining of $limit requests left today")
         }
         if (lane != null && remaining != null && limit != null && limit > 0 && remaining <= maxOf(3L, limit / 20)) {
-            val reset = resetAt(r) ?: (now + 60_000)
+            val reset = resetAt(r) ?: traktLimits?.optString("until")?.let { u ->
+                runCatching { java.time.Instant.parse(u).toEpochMilli() }.getOrNull()
+            } ?: (now + 60_000)
             if (lane.slowUntil < now) AppLog.w("limits", "${lane.service}: $remaining of $limit requests left, slowing down")
             lane.slowUntil = reset
         }
@@ -234,6 +272,9 @@ object RateGuard {
             mapOf("retry-after" to ((left + 999) / 1000).toString()),
         )
     }
+
+    /** Whether [r] is ValFlix's own "wait" answer during a pause, not the service's. */
+    fun ownPause(r: HttpResult): Boolean = r.code == 429 && r.body.startsWith("{\"error\":\"paused\"")
 
     /** Whether [service] is paused right now (for screens that want to say so). */
     fun isPaused(service: String): Boolean = (pauses[service]?.until ?: 0L) > System.currentTimeMillis()

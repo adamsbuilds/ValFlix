@@ -1,5 +1,6 @@
 package com.adamsbuilds.valflix.accounts
 
+import com.adamsbuilds.valflix.core.RateGuard
 import com.adamsbuilds.valflix.core.AppLog
 import com.adamsbuilds.valflix.core.Http
 import com.adamsbuilds.valflix.core.HttpResult
@@ -23,7 +24,7 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
     override val name = "PunchPlay"
     private val base = "https://punchplay.tv/api/platform/v1/"
     private val clientId get() = prefs.punchplayClientId
-    private val reads = Pacer(200)
+    private val reads = Pacer(250)
     private val writes = Pacer(600)
 
     override val linked: Boolean get() = prefs.str("punchplay.token").isNotBlank()
@@ -122,6 +123,7 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
                     SignIn.history(prefs, "PunchPlay", "linked with device id ${deviceId.take(4)}…${deviceId.takeLast(4)} (ValFlix on ${android.os.Build.MODEL})")
                     PollResult.DONE
                 }
+                err == "slow_down" || (r.code == 429 && !RateGuard.ownPause(r)) -> PollResult.SLOW_DOWN
                 err.contains("expired") -> { reason = "The code expired before it was approved. Close this and try again."; PollResult.FAILED }
                 err.contains("denied") -> { reason = "The sign-in was turned down on PunchPlay."; PollResult.FAILED }
                 r.code == 401 && err.contains("client") -> { reason = "PunchPlay rejected ValFlix's app ($err)."; PollResult.FAILED }

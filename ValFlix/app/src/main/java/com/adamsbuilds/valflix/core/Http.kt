@@ -23,6 +23,12 @@ class HttpResult(val code: Int, val body: String, val headers: Map<String, Strin
  * that says "too many requests".
  */
 object Http {
+    /** What ValFlix calls itself to the services it signs in to or uses ("ValFlix/0.1.124 (Android 11)"). */
+    val APP_AGENT: String by lazy {
+        val version = com.adamsbuilds.valflix.BuildConfig.VERSION_NAME.substringBefore('-')
+        val android = runCatching { android.os.Build.VERSION.RELEASE }.getOrNull()
+        if (android.isNullOrBlank()) "ValFlix/$version" else "ValFlix/$version (Android $android)"
+    }
     const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
     private val JSON = "application/json; charset=utf-8".toMediaType()
 
@@ -77,7 +83,11 @@ object Http {
         }
 
     private fun builder(url: String, headers: Map<String, String>): Request.Builder {
-        val b = Request.Builder().url(url).header("User-Agent", USER_AGENT).header("Accept", "application/json")
+        // Known services (Trakt, Simkl, TMDb, the debrids…) are told it's ValFlix, as their docs ask; a browser
+        // name on a request that plainly isn't from a browser can look like a bot to their firewalls. Add-ons and
+        // sites keep the browser name.
+        val ua = if (RateGuard.isService(url)) APP_AGENT else USER_AGENT
+        val b = Request.Builder().url(url).header("User-Agent", ua).header("Accept", "application/json")
         headers.forEach { (k, v) -> b.header(k, v) }
         return b
     }
