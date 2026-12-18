@@ -11,9 +11,10 @@ data class ContentGuide(val rating: String, val lines: List<Pair<String, String>
 /**
  * IMDb's Parents Guide (Sex & nudity, Violence, Language, Alcohol & drugs, Frightening scenes, each None /
  * Mild / Moderate / Severe, the level most IMDb users voted for), asked from IMDb straight from this device.
- * It's unofficial (IMDb's API proper is a paid business licence) and IMDb's firewall may turn requests away,
- * so for now three ways in are each tried and logged, to find the one that gets through. When none do, only
- * these lines go missing (the TMDb age rating still shows).
+ * It's unofficial (IMDb's API proper is a paid business licence) and IMDb's firewall may turn requests away:
+ * the imdb.com website's data cache is asked first, then the data service the way IMDb's Android app asks it
+ * (asked as a desktop browser, that one was blocked). When neither answers, only these lines go missing
+ * (the TMDb age rating still shows). IMDb's Parents Guide web page sends a browser check instead, so isn't used.
  */
 object ParentsGuide {
     private val cache = ConcurrentHashMap<String, List<Pair<String, String>>>()
@@ -49,48 +50,35 @@ object ParentsGuide {
                 "x-imdb-client-name" to "imdb-android", "x-imdb-user-country" to "US", "x-imdb-user-language" to "en-US",
             ))
         },
-        // 3. The Parents Guide web page, whose data is built into the page.
-        Route("Parents Guide page") { id ->
-            Http.get("https://www.imdb.com/title/$id/parentalguide/", timeoutSec = 8, headers = mapOf(
-                "User-Agent" to CHROME, "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                "Accept-Language" to "en-US,en;q=0.9",
-            ))
-        },
     )
 
     /** Category → severity ("Violence" to "Severe"), most severe first; empty when IMDb has nothing to say. */
     suspend fun fetch(imdbId: String): List<Pair<String, String>> {
         if (!imdbId.startsWith("tt") || !imdbId.drop(2).all { it.isDigit() }) return emptyList()
         cache[imdbId]?.let { return it }
-        var found: List<Pair<String, String>>? = null
+        val failed = mutableListOf<String>()
         for (route in routes) {
             val r = runCatching { route.ask(imdbId) }.getOrNull()
-            val verdict = when {
+            val problem = when {
                 r == null -> "failed to send"
                 r.code == -1 -> "no connection (${r.body.take(100)})"
                 !r.ok -> "HTTP ${r.code}${if (r.code == 403) " (blocked)" else ""} ${r.body.take(100).replace(Regex("\\s+"), " ")}"
-                else -> {
-                    val got = read(r.body)
-                    if (got == null) "HTTP 200 but nothing read (${r.body.length} chars: ${peek(r.body)})"
-                    else {
-                        if (found == null) found = got.first
-                        "worked: ${got.second.ifBlank { "no categories" }}"
-                    }
-                }
+                else -> read(r.body)?.let { got ->
+                    // Only worth a line when the first way in failed and this one stepped in.
+                    if (failed.isNotEmpty()) AppLog.i("player", "parents guide for $imdbId came via ${route.name} (${failed.joinToString("; ")})")
+                    cache[imdbId] = got.first
+                    return got.first
+                } ?: "HTTP 200 but nothing read (${r.body.length} chars: ${peek(r.body)})"
             }
-            AppLog.i("player", "parents guide via ${route.name} for $imdbId: $verdict")
+            failed += "${route.name}: $problem"
         }
-        val result = found.orEmpty()
-        if (found != null) cache[imdbId] = result
-        return result
+        AppLog.i("player", "parents guide: IMDb didn't answer for $imdbId (${failed.joinToString("; ")})")
+        return emptyList()
     }
 
-    /** Finds the guide in a data-service answer or in the page's built-in data: (lines, what was seen) or null. */
+    /** Finds the guide in a data-service answer: (lines, what was seen) or null. */
     private fun read(body: String): Pair<List<Pair<String, String>>, String>? {
-        val json = runCatching { org.json.JSONObject(body) }.getOrNull()
-            ?: Regex("<script id=\"__NEXT_DATA__\"[^>]*>(.*?)</script>", RegexOption.DOT_MATCHES_ALL).find(body)
-                ?.groupValues?.get(1)?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
-            ?: return null
+        val json = runCatching { org.json.JSONObject(body) }.getOrNull() ?: return null
         val cats = mutableListOf<org.json.JSONObject>()
         collect(json, cats, 0)
         if (cats.isEmpty()) return null

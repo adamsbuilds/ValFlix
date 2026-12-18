@@ -115,6 +115,7 @@ fun SendSettingsDialog(onDismiss: () -> Unit) {
             submitLabel = "Next",
             busyLabel = "Finding it…",
             placeholder = "6-digit code",
+            numeric = true,
             onDismiss = { if (state == "code") onDismiss() },
             onSubmit = { code ->
                 Relay.findReceiver(code).fold(
