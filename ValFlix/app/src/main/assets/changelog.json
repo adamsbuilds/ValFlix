@@ -1,5 +1,22 @@
 [
   {
+    "version": "0.1.124",
+    "date": "2026-12-18",
+    "notes": [
+      "Faster trailers: trailers start almost instantly",
+      "Blocked trailers open in another app: if trailers are blocked on your connection (this often happens on a VPN), they open in your YouTube or SmartTube app instead of showing an error",
+      "Your place is kept: marking something watched no longer makes the row jump back or sends you up to the top bar when it refreshes",
+      "Cloud downloads play from your cloud: anything you add to your debrid cloud is recognised as that title whatever its file is called, so pressing Play on \"download finished\" or in your cloud rows plays your cloud copy",
+      "Fewer wrong titles: more mislabeled releases for other movies are now hidden from a title's source list",
+      "Add-ons that can't be reached now say \"failed\" instead of \"0 results\", and get a second try if the connection drops for a moment",
+      "Library rows no longer come up empty after you back out of a source that was still loading",
+      "Backing out while a source loads now stops straight away",
+      "Gentler on your accounts: ValFlix keeps more closely to the request limits of Trakt, Simkl, MDBList, PunchPlay, TorBox, TMDb and TVmaze, which lowers the chance of a service turning you away for a while",
+      "MDBList ratings are remembered between restarts, and ValFlix checks MDBList for changes less often. Both save your daily allowance",
+      "TorBox cloud: TorBox only refreshes its download list every few minutes, so a finished TorBox download can take a few extra minutes to show up"
+    ]
+  },
+  {
     "version": "0.1.123",
     "date": "2026-12-17",
     "notes": [
