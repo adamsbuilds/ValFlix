@@ -307,16 +307,9 @@ private fun BrowseTab(key: String, grabFocus: Boolean = false, onGrabbed: () -> 
     LaunchedEffect(key, Rows.version) {
         launch { graph.watch.refresh() }
         // Reloaded while the page is up (something changed, e.g. from a long-press menu): the rows swap in
-        // all at once and focus goes back to the card it was on (or the one now in its place), so the page
-        // doesn't jump back to the start.
+        // all at once, keeping you where you are (see below), so the page doesn't jump back to the start.
         val reloading = loadedOnce && shelves != null
         val midReturn = restoreKey != null && !restoreDone
-        if (reloading && tvLayout && !midReturn) {
-            hero?.let { h ->
-                restoreKey = h.key(); restoreRow = focusRow ?: restoreRow
-                restoreIndex = focusIndex; restoreFirstVisible = -1; restoreDone = false
-            }
-        }
         // Rows show as they come in, except when coming back to a card or reloading: then the page waits
         // for all of them (mostly cached by then), so the rows don't shift under the card that has focus.
         val returning = (restoreKey != null && !restoreDone) || reloading
@@ -328,7 +321,32 @@ private fun BrowseTab(key: String, grabFocus: Boolean = false, onGrabbed: () -> 
                 if (hero == null) hero = partial.firstOrNull { it.items.isNotEmpty() }?.items?.firstOrNull()
             }
         }
-        shelves = loaded
+        var swapped = loaded
+        // Where you are is taken now, when the rows swap, not when the reload began: you may have moved on
+        // since (a mark's refresh comes 5 seconds later, while you're still scrolling the row).
+        val row = focusRow
+        val card = hero
+        val old = shelves
+        if (reloading && tvLayout && !midReturn && row != null && card != null && old != null) {
+            val oldShelf = old.firstOrNull { it.title == row }
+            val newShelf = loaded.firstOrNull { it.title == row }
+            val newItems = newShelf?.let { it.feed?.items ?: it.items }.orEmpty()
+            when {
+                // Still there: its card stays put (cards are kept by title), so focus is left alone.
+                newItems.any { it.key() == card.key() } -> Unit
+                // An endless row you'd scrolled past its first batch: the reload only has that first batch,
+                // so the row you're in is kept as it was (it catches up next time) rather than cut short under you.
+                oldShelf?.feed != null && newShelf != null && focusIndex >= newItems.size -> {
+                    swapped = loaded.map { if (it.title == row) oldShelf else it }
+                }
+                // Gone (cleared from Continue Watching, say): focus goes to the card now in its place.
+                else -> {
+                    restoreKey = card.key(); restoreRow = row
+                    restoreIndex = focusIndex; restoreFirstVisible = -1; restoreDone = false
+                }
+            }
+        }
+        shelves = swapped
         loadedOnce = true
         // Coming back: the info panel and background start on the card you left from (not the first
         // row's first card), so there's no flash of another title's backdrop as the page fades in.

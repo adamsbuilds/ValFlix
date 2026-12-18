@@ -106,7 +106,9 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
         // Services that don't list files with each item are asked for a few of the likeliest only.
         var lookups = 0
         for (item in items(d)) {
-            val itemMatch = NameSearch.releaseMatch(item.name, q)
+            // Its name says which title it is, or ValFlix put it there for this title (names in another
+            // script, like a Chinese release, or not naming the title at all, would otherwise never match).
+            val itemMatch = NameSearch.releaseMatch(item.name, q) ?: if (addedFor(d.id, item, q)) "" else null
             val known = item.files
             if (itemMatch == null && known == null) continue
             val files = when {
@@ -192,6 +194,14 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
             while (l.length() > 500) l.remove(l.keys().next())
             prefs.set("cloud.ledger", l.toString())
         }
+    }
+
+    /** Whether ValFlix added (or found) this item for [q]'s title, and for a show, for this episode or its season. */
+    private fun addedFor(debrid: String, item: CloudItem, q: ScrapeQuery): Boolean {
+        val (ref, eps) = known(debrid, item) ?: return false
+        if (ref.second != q.tmdbId || ref.first != (if (q.isMovie) MediaType.MOVIE else MediaType.TV)) return false
+        if (q.isMovie || eps.isEmpty()) return true
+        return eps.any { it == "${q.season}:${q.episode}" || it == "${q.season}:*" || it == "*" || it == "?" }
     }
 
     /** The ledger's title and episodes for an item, when ValFlix knows it. */

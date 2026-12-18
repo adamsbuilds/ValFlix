@@ -58,7 +58,7 @@ private class Job(
     val name: String,
     val byName: Boolean = false,
     val direct: (suspend () -> List<Source>?)? = null,
-    val run: suspend () -> List<RawHit> = { emptyList() },
+    val run: suspend () -> List<RawHit>? = { emptyList() },
     /** Look up the size of direct links the add-on didn't give one for. */
     val directSizes: Boolean = false,
 )
@@ -282,9 +282,18 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
             else "$base/stream/series/${q.imdbId}:${q.season}:${q.episode}.json"
     }
 
-    private suspend fun searchStremio(base: String, q: ScrapeQuery, timeout: Int): List<RawHit> {
-        val res = Http.get(stremioUrl(base, q), timeoutSec = timeout)
-        if (!res.ok) return emptyList()
+    /**
+     * One add-on's streams; null when it couldn't be asked (logged as "failed", not "0 results"). A request
+     * that never connected (the address couldn't be looked up, the network dropped for a moment) is tried
+     * once more after a second and a half: those blips are brief, and otherwise the whole search comes up empty.
+     */
+    private suspend fun searchStremio(base: String, q: ScrapeQuery, timeout: Int): List<RawHit>? {
+        var res = Http.get(stremioUrl(base, q), timeoutSec = timeout)
+        if (res.code == -1) {
+            kotlinx.coroutines.delay(1_500)
+            res = Http.get(stremioUrl(base, q), timeoutSec = timeout)
+        }
+        if (!res.ok) return if (res.code == 404) emptyList() else null
         return res.obj()?.optJSONArray("streams")?.objects()?.mapNotNull { parseStremioStream(it) }.orEmpty()
     }
 
