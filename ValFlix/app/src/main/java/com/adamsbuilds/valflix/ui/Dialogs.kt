@@ -229,11 +229,14 @@ fun LinkDialog(
         }
         code = c
         val deadline = System.currentTimeMillis() + c.expiresInSec * 1000L
+        var interval = c.intervalSec.coerceAtLeast(2)
         while (System.currentTimeMillis() < deadline) {
             secondsLeft = ((deadline - System.currentTimeMillis()) / 1000).toInt()
-            delay(c.intervalSec.coerceAtLeast(2) * 1000L)
+            delay(interval * 1000L)
             when (runCatching { c.poll() }.getOrDefault(PollResult.PENDING)) {
                 PollResult.DONE -> { onLinked(); onDismiss(); return@LaunchedEffect }
+                // The sign-in standard: "slow_down" means wait 5 seconds longer from now on.
+                PollResult.SLOW_DOWN -> interval += 5
                 PollResult.FAILED -> { message = c.failureReason() ?: "$serviceName didn't accept the link. Close this and try again."; return@LaunchedEffect }
                 PollResult.PENDING -> Unit
             }

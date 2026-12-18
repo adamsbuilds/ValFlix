@@ -1,6 +1,7 @@
 package com.adamsbuilds.valflix.accounts
 
-enum class PollResult { PENDING, DONE, FAILED }
+/** [SLOW_DOWN]: still waiting, and the service asked for slower polling (the wait grows 5 seconds each time). */
+enum class PollResult { PENDING, SLOW_DOWN, DONE, FAILED }
 
 /** Everything the link dialog needs to show a code + QR and poll until the user approves. */
 data class DeviceCode(

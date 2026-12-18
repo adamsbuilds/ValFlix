@@ -1,5 +1,6 @@
 package com.adamsbuilds.valflix.accounts
 
+import com.adamsbuilds.valflix.core.RateGuard
 import com.adamsbuilds.valflix.core.AppLog
 import com.adamsbuilds.valflix.core.Http
 import com.adamsbuilds.valflix.core.Prefs
@@ -111,7 +112,8 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
             // Trakt's device-token status codes: 400 waiting, 429 slow down, the rest are final.
             when {
                 res.ok && res.obj()?.str("access_token") != null -> { save(res.obj()!!); PollResult.DONE }
-                res.code == 400 || res.code == 429 || res.code == -1 -> PollResult.PENDING
+                res.code == 429 -> if (RateGuard.ownPause(res)) PollResult.PENDING else PollResult.SLOW_DOWN
+                res.code == 400 || res.code == -1 -> PollResult.PENDING
                 else -> {
                     reason = when (res.code) {
                         418 -> "Trakt refused that account. While ValFlix's Trakt app is in Development, only the app's owner " +

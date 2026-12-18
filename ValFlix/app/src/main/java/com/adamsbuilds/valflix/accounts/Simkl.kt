@@ -1,6 +1,7 @@
 package com.adamsbuilds.valflix.accounts
 
 import com.adamsbuilds.valflix.BuildConfig
+import com.adamsbuilds.valflix.core.RateGuard
 import com.adamsbuilds.valflix.core.AppLog
 import com.adamsbuilds.valflix.core.Http
 import com.adamsbuilds.valflix.core.HttpResult
@@ -39,6 +40,8 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
     }
 
     private val ua = "ValFlix/${BuildConfig.VERSION_NAME}"
+    /** Simkl asks every request, sign-in ones included, to name the app and its version. */
+    private val appParams = "?app-name=valflix&app-version=${BuildConfig.VERSION_NAME}"
 
     override val needsRelink: Boolean get() = linked && signIn.rejected
 
@@ -48,7 +51,7 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
         earlySec = 86400,
         send = { code ->
             Http.postFormOnce(
-                "${api}oauth2/token",
+                "${api}oauth2/token$appParams",
                 listOf("grant_type" to "refresh_token", "client_id" to clientId, "refresh_token" to code),
                 mapOf("User-Agent" to ua),
             )
@@ -159,7 +162,7 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
     override suspend fun startDeviceLink(): DeviceCode? {
         if (clientId.isBlank()) return null
         val res = Http.postForm(
-            "${api}oauth2/device",
+            "${api}oauth2/device$appParams",
             listOf("client_id" to clientId, "scope" to "media:read media:write"),
             mapOf("User-Agent" to ua),
         )
@@ -177,7 +180,7 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
             failureReason = { reason },
         ) {
             val r = Http.postForm(
-                "${api}oauth2/token",
+                "${api}oauth2/token$appParams",
                 listOf("grant_type" to "urn:ietf:params:oauth:grant-type:device_code", "client_id" to clientId, "device_code" to deviceCode),
                 mapOf("User-Agent" to ua),
             )
@@ -186,7 +189,9 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
             when {
                 r.ok && body?.str("access_token") != null -> { signIn.save(body); PollResult.DONE }
                 // Waiting for approval (Simkl never says "denied": the dialog's own timeout ends it).
-                error == "authorization_pending" || error == "slow_down" || r.code == -1 || r.code == 429 -> PollResult.PENDING
+                error == "slow_down" || (r.code == 429 && !RateGuard.ownPause(r)) -> PollResult.SLOW_DOWN
+                r.code == 429 -> PollResult.PENDING
+                error == "authorization_pending" || r.code == -1 -> PollResult.PENDING
                 error == "expired_token" -> { reason = "The code expired before it was approved. Close this and try again."; PollResult.FAILED }
                 r.code == 401 -> { reason = "Simkl rejected ValFlix's app (${error ?: "HTTP 401"})."; PollResult.FAILED }
                 else -> PollResult.PENDING

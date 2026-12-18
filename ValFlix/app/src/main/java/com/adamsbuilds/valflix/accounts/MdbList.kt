@@ -131,7 +131,8 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
             val body = r.obj()
             when (body?.str("error")) {
                 null -> if (body?.str("access_token") != null) { signIn.save(body); PollResult.DONE } else PollResult.PENDING
-                "authorization_pending", "slow_down" -> PollResult.PENDING
+                "slow_down" -> PollResult.SLOW_DOWN
+                "authorization_pending" -> PollResult.PENDING
                 "expired_token" -> { reason = "The code expired before it was approved. Close this and try again."; PollResult.FAILED }
                 "access_denied" -> { reason = "The sign-in was turned down on MDBList."; PollResult.FAILED }
                 "invalid_client" -> { reason = "MDBList rejected ValFlix's app."; PollResult.FAILED }
@@ -245,9 +246,46 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
 
     // ---- Ratings from other sites ----
 
-    /** Ratings already fetched (they barely move), kept a day so reopening a page costs nothing. */
+    /**
+     * Ratings already fetched (they barely move), kept a day so reopening a page costs nothing, and saved
+     * so a restart doesn't spend the daily allowance on them again.
+     */
     private val ratingCache = object : LinkedHashMap<String, Pair<Long, List<Rating>>>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, List<Rating>>>?) = size > 300
+    }
+    @Volatile private var ratingsLoaded = false
+    private val ratingsFile get() = java.io.File(prefs.filesDir, "mdblist_ratings.json")
+
+    private fun loadRatings() {
+        if (ratingsLoaded) return
+        ratingsLoaded = true
+        runCatching {
+            val f = ratingsFile
+            if (!f.exists()) return
+            val o = JSONObject(f.readText())
+            val now = System.currentTimeMillis()
+            synchronized(ratingCache) {
+                for (k in o.keys()) {
+                    val e = o.optJSONObject(k) ?: continue
+                    val at = e.optLong("at")
+                    if (now - at > 24 * 3_600_000L) continue
+                    val list = e.optJSONArray("r")?.objects().orEmpty().map {
+                        Rating(it.optString("s"), it.optString("l"), it.optString("t"), it.optDouble("v", 0.0))
+                    }
+                    ratingCache[k] = at to list
+                }
+            }
+        }
+    }
+
+    private fun saveRatings() = runCatching {
+        val o = JSONObject()
+        synchronized(ratingCache) {
+            for ((k, v) in ratingCache) o.put(k, JSONObject().put("at", v.first).put("r", org.json.JSONArray(v.second.map {
+                JSONObject().put("s", it.source).put("l", it.label).put("t", it.text).put("v", it.value)
+            })))
+        }
+        ratingsFile.writeText(o.toString())
     }
 
     /**
@@ -277,6 +315,7 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
     suspend fun ratings(type: MediaType, tmdbId: Int): List<Rating> {
         if (!linked) return emptyList()
         val cacheKey = "${type.path}:$tmdbId"
+        if (!ratingsLoaded) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { loadRatings() }
         synchronized(ratingCache) { ratingCache[cacheKey] }?.takeIf { System.currentTimeMillis() - it.first < 24 * 3_600_000L }?.let { return it.second }
         checkQuota()
         if (quotaLow) return emptyList()
@@ -292,6 +331,7 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
         }
         val out = list.distinctBy { it.label }.sortedBy { RATING_ORDER.indexOf(it.source).let { i -> if (i < 0) 99 else i } }
         synchronized(ratingCache) { ratingCache[cacheKey] = System.currentTimeMillis() to out }
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { saveRatings() }
         return out
     }
 
@@ -305,7 +345,9 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
      * simply expire by time as before.
      */
     @Volatile private var activitiesMissing = false
-    private val activity = ChangeStamp(60_000L) stamp@{
+    // Every 5 minutes at most: each look counts against the daily allowance (1,000 on free accounts).
+    // ValFlix's own changes drop it (see changed), so they still show at once.
+    private val activity = ChangeStamp(5 * 60_000L) stamp@{
         if (activitiesMissing || !linked) return@stamp null
         val r = authed { reads.call { Http.get(url("sync/last_activities"), headers(), timeoutSec = 20) } }
         if (r.code == 404) { activitiesMissing = true; AppLog.i("mdblist", "no last activities here: lists refresh by time") }
@@ -466,7 +508,7 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
         emptyList()
     }.orEmpty()
 
-    private fun changed() { watched.drop(); playback.drop(); upNext.drop() }
+    private fun changed() { watched.drop(); playback.drop(); upNext.drop(); activity.drop() }
 
     override suspend fun watchedMovieIds(): Set<Int>? = watchedLib()?.movies?.keys
 
