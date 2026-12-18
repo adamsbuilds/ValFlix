@@ -137,6 +137,8 @@ object Trailers {
 
     /** The last [resolve] failed because YouTube age-restricts that video. */
     @Volatile private var ageRestricted = false
+    /** YouTube wants this connection to sign in to prove it isn't a bot (often a VPN): every trailer will fail the same way. */
+    @Volatile private var blocked = false
 
     /**
      * YouTube videos that look like this title's trailer ("<title> <year> official trailer"): names that
@@ -198,7 +200,12 @@ object Trailers {
             lastError = "Couldn't reach YouTube (${e.message}). Something on your network, like a Pi-hole blocklist, may be blocking it."
             null
         } catch (e: ReCaptchaException) {
-            lastError = "YouTube is asking this device to prove it isn't a bot. Try again later."
+            blocked = true
+            lastError = "YouTube is asking this connection to prove it isn't a bot (this often happens on a VPN)."
+            null
+        } catch (e: org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException) {
+            blocked = true
+            lastError = "YouTube is blocking trailers on this connection until it signs in (this often happens on a VPN)."
             null
         } catch (e: org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException) {
             // YouTube only plays these to signed-in adults: another upload of the trailer usually isn't.
@@ -216,12 +223,41 @@ object Trailers {
     }
 
     /**
+     * When YouTube won't let ValFlix play trailers on this connection: the trailer opens in a YouTube app
+     * instead, where the viewer is usually signed in (so not asked to prove anything). The official app first
+     * (its TV version, then the phone one), then SmartTube, then anything else that opens YouTube links.
+     */
+    private suspend fun openInYouTubeApp(context: Context, key: String): Boolean = withContext(Dispatchers.Main) {
+        val link = android.net.Uri.parse("https://www.youtube.com/watch?v=$key")
+        val apps = listOf(
+            "com.google.android.youtube.tv" to "YouTube",
+            "com.google.android.youtube" to "YouTube",
+            "com.liskovsoft.smarttubetv.beta" to "SmartTube",
+            "com.liskovsoft.smarttubetv" to "SmartTube",
+            "com.teamsmart.videomanager.tv" to "SmartTube",
+            null to "another app",
+        )
+        for ((pkg, name) in apps) {
+            val intent = Intent(Intent.ACTION_VIEW, link).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (pkg != null) intent.setPackage(pkg)
+            val ok = runCatching { context.startActivity(intent) }.isSuccess
+            if (ok) {
+                com.adamsbuilds.valflix.core.AppLog.i("trailer", "opened in $name" + (pkg?.let { " ($it)" } ?: ""))
+                android.widget.Toast.makeText(context, "YouTube is blocking trailers in ValFlix on this connection (often a VPN), so it's opening in $name.", android.widget.Toast.LENGTH_LONG).show()
+                return@withContext true
+            }
+        }
+        false
+    }
+
+    /**
      * Plays a trailer inside ValFlix, trying each of the title's trailers in turn.
      * Returns false (see [lastError]) if none of them would load.
      */
     suspend fun play(context: Context, youtubeKeys: List<String>, title: String, year: String = ""): Boolean {
         lastError = null
         ageRestricted = false
+        blocked = false
         val cap = heightCap(context)
         val wanted = wantedLanguage(context)
         // TMDb's trailers first. If those that failed were age-restricted (red-band trailers, mostly), other
@@ -231,6 +267,8 @@ object Trailers {
         for (k in youtubeKeys) {
             stream = resolve(k, cap, wanted)
             if (stream != null) { key = k; break }
+            // Blocked for this connection: the other trailers would be refused the same way.
+            if (blocked) break
         }
         if (stream == null && ageRestricted) {
             val found = runCatching { searchTrailers(title, year) }.getOrDefault(emptyList()).filter { it !in youtubeKeys }
@@ -239,6 +277,10 @@ object Trailers {
                 stream = resolve(k, cap, wanted)
                 if (stream != null) { key = k; break }
             }
+        }
+        if (stream == null && blocked && youtubeKeys.isNotEmpty()) {
+            com.adamsbuilds.valflix.core.AppLog.w("trailer", "$title: ${lastError.orEmpty()} Handing it to a YouTube app.")
+            if (openInYouTubeApp(context, youtubeKeys.first())) return true
         }
         if (stream != null) {
             context.startActivity(Intent(context, PlayerActivity::class.java).apply {

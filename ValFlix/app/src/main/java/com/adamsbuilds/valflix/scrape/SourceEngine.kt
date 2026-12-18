@@ -93,8 +93,10 @@ class SourceEngine(
     private val collectionName = Regex("""(?i)(?<![a-z])(collection|trilogy|duology|quadrilogy|pentalogy|saga|anthology|complete|boxset|box set|\d+\s?(movies|films))(?![a-z])""")
 
     /** A movie release whose name starts with a different title, or has a year more than one off (collections aside). */
+    // Direct links are left alone (a Plex server's file names are its own), except an add-on's debrid link to
+    // a torrent: that's a release name like any other (a mislabeled one got into Clayface's list that way).
     private fun otherTitle(s: Source, q: ScrapeQuery): Boolean =
-        q.isMovie && q.title.isNotBlank() && s.directUrl == null && s.cloud == null &&
+        q.isMovie && q.title.isNotBlank() && (s.directUrl == null || s.urlHash != null) && s.cloud == null &&
             !collectionName.containsMatchIn(s.name) && NameSearch.releaseMatch(s.name, q) == null
 
     /** Can Autoplay pick this source (Settings › Autoplay limits)? */
@@ -322,6 +324,8 @@ class SourceEngine(
         for (d in ordered) {
             val started = System.currentTimeMillis()
             val tried = runCatching { d.resolve(source, q) }
+            // You left the page: stop here, rather than asking the next debrids and logging it as their error.
+            if (tried.exceptionOrNull() is kotlinx.coroutines.CancellationException) throw tried.exceptionOrNull()!!
             val url = tried.getOrNull()
             if (!url.isNullOrBlank()) return url to d.name
             // Why this debrid gave no link: what it refused with, or that it answered without a playable file.
