@@ -138,8 +138,8 @@ class PlayerActivity : ComponentActivity() {
         val rating = d.certification.ifBlank { d.info.releases.firstOrNull { it.rating.isNotBlank() }?.rating.orEmpty() }
         scope.launch {
             // Never holds anything up: whatever's in within a few seconds is shown.
-            // Long enough for all three IMDb routes being tried while we find the one that gets through.
-            val lines = kotlinx.coroutines.withTimeoutOrNull(25_000L) {
+            // Long enough for IMDb's second way in if the first doesn't answer.
+            val lines = kotlinx.coroutines.withTimeoutOrNull(12_000L) {
                 val id = d.imdbId?.takeIf { it.startsWith("tt") } ?: ImdbLookup.find(graph, d)
                 if (id == null) { AppLog.i("player", "parents guide: no IMDb id for ${d.item.title}"); emptyList() }
                 else ParentsGuide.fetch(id)
@@ -147,14 +147,19 @@ class PlayerActivity : ComponentActivity() {
             if (rating.isBlank() && lines.isEmpty()) return@launch
             AppLog.i("player", "content guide: ${rating.ifBlank { "no rating" }}" +
                 (if (lines.isEmpty()) ", no parents guide" else " · " + lines.joinToString { "${it.first} ${it.second.lowercase()}" }))
-            // The player opens with its controls (and the title, top left) showing: wait for them to go,
-            // then show it in their place. Given up if they're still up after 20 seconds.
-            val clear = kotlinx.coroutines.withTimeoutOrNull(20_000L) {
-                androidx.compose.runtime.snapshotFlow { osd.visible || osd.nextCard != null }.first { !it }
+            // The player opens with its controls (and the title, top left) showing: wait for them to go, however
+            // long they're kept up with button presses, then show it in their place. Given up only if they're
+            // still up two minutes in, when it's no longer "the start".
+            var shown = false
+            kotlinx.coroutines.withTimeoutOrNull(120_000L) {
+                while (true) {
+                    androidx.compose.runtime.snapshotFlow { osd.visible || osd.nextCard != null }.first { !it }
+                    // Settled for a moment, not just between two presses.
+                    kotlinx.coroutines.delay(400L)
+                    if (!osd.visible && osd.nextCard == null) { shown = true; break }
+                }
             }
-            if (clear == null) return@launch
-            kotlinx.coroutines.delay(400L)
-            if (osd.visible) return@launch
+            if (!shown) { AppLog.i("player", "content guide not shown: the controls stayed up"); return@launch }
             osd.guide = ContentGuide(rating, lines.take(5))
             kotlinx.coroutines.delay(6_500L)
             osd.guide = null

@@ -20,6 +20,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard
+import androidx.compose.ui.input.key.type
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -87,6 +90,8 @@ fun InputDialog(
     plain: Boolean = true,
     /** Long text (an add-on link with its settings in it): shown over several lines and scrollable, not cut off. */
     long: Boolean = false,
+    /** Digits only (a pairing code): the number keyboard, and no Paste from phone. */
+    numeric: Boolean = false,
     onSubmit: suspend (String) -> String?,
 ) {
     val l = LocalLayout.current
@@ -151,7 +156,10 @@ fun InputDialog(
                         singleLine = !long,
                         maxLines = if (long) 5 else 1,
                         placeholder = { Text(placeholder, color = VF.TextFaint) },
-                        keyboardOptions = if (plain) KeyboardOptions(
+                        keyboardOptions = if (numeric) KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword,
+                            imeAction = ImeAction.Done,
+                        ) else if (plain) KeyboardOptions(
                             capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
                             autoCorrectEnabled = false,
                             keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri,
@@ -166,7 +174,9 @@ fun InputDialog(
                             focusedTextColor = Color.White, unfocusedTextColor = Color.White,
                             focusedBorderColor = Color.White, unfocusedBorderColor = VF.GlassBorder, cursorColor = Color.White,
                         ),
-                        modifier = Modifier.fillMaxWidth().focusRequester(fieldFocus).onFocusChanged { f ->
+                        modifier = Modifier.fillMaxWidth().focusRequester(fieldFocus)
+                            .tvBackClosesKeyboard(tv) { keyboard?.hide(); editing = false; backToBox = true }
+                            .onFocusChanged { f ->
                             if (f.isFocused) fieldHadFocus = true
                             // Moved off the box on a TV: back to the button form.
                             else if (tv && fieldHadFocus) editing = false
@@ -188,7 +198,7 @@ fun InputDialog(
                     PillButton(if (busy) busyLabel else submitLabel, onClick = { submit() }, primary = true)
                     PillButton("Cancel", onClick = onDismiss, focusRequester = cancelFocus)
                     // Long links and keys are easier to paste on a phone than to type with a remote.
-                    if (plain && !l.isPhone) PillButton("Paste from phone", onClick = { fromPhone = true })
+                    if (plain && !numeric && !l.isPhone) PillButton("Paste from phone", onClick = { fromPhone = true })
                 }
             }
         }
@@ -312,3 +322,16 @@ val LANGUAGES = listOf(
     "zh" to "Chinese", "th" to "Thai", "vi" to "Vietnamese", "id" to "Indonesian", "el" to "Greek",
     "cs" to "Czech", "hu" to "Hungarian", "ro" to "Romanian",
 )
+
+/**
+ * TV: Back while typing closes the keyboard and hands the remote back to the box (as a button), caught before
+ * the keyboard sees it. Left to the keyboard, Back hid it but left the box focused, and some TV keyboards
+ * popped straight back up.
+ */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+fun Modifier.tvBackClosesKeyboard(tv: Boolean, close: () -> Unit): Modifier =
+    if (!tv) this else onPreInterceptKeyBeforeSoftKeyboard { e ->
+        if (e.key != androidx.compose.ui.input.key.Key.Back) return@onPreInterceptKeyBeforeSoftKeyboard false
+        if (e.type == androidx.compose.ui.input.key.KeyEventType.KeyUp) close()
+        true
+    }

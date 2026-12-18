@@ -1,6 +1,9 @@
 package com.adamsbuilds.valflix.ui
 
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -13,6 +16,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +55,14 @@ fun SendLogDialog(onDismiss: () -> Unit) {
     var needText by remember { mutableStateOf(false) }
     val fieldFocus = remember { FocusRequester() }
     val okFocus = remember { FocusRequester() }
+    // On a TV the box is a button until OK is pressed (like the other text boxes): then the keyboard opens on
+    // purpose, and Back or Send closes it and returns to the button, so the keyboard can't pop straight back up.
+    val tv = LocalLayout.current.isTv
+    var editing by remember { mutableStateOf(!tv) }
+    var backToBox by remember { mutableStateOf(false) }
+    val boxFocus = remember { FocusRequester() }
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    fun closeKeyboard() { keyboard?.hide(); editing = false; backToBox = true }
 
     fun send() {
         if (issue.isBlank()) { needText = true; return }
@@ -69,21 +81,49 @@ fun SendLogDialog(onDismiss: () -> Unit) {
             SendStage.ASK -> {
                 Text("What went wrong? A short description helps match the log to the problem.", color = VF.TextDim, fontSize = 15.sp)
                 Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = issue,
-                    onValueChange = { issue = it; if (it.isNotBlank()) needText = false },
-                    placeholder = { Text("e.g. voice search didn't hear me", color = VF.TextFaint) },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { send() }),
-                    maxLines = 4,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White, unfocusedTextColor = Color.White,
-                        focusedBorderColor = Color.White, unfocusedBorderColor = VF.GlassBorder,
-                        focusedContainerColor = VF.Glass, unfocusedContainerColor = VF.Glass, cursorColor = Color.White,
-                    ),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).focusRequester(fieldFocus),
-                )
+                if (!editing) {
+                    Focusable(
+                        onClick = { editing = true },
+                        shape = RoundedCornerShape(12.dp), scale = 1f, ring = false, focusRequester = boxFocus,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { focused ->
+                        Box(
+                            Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                                .border(if (focused) 2.dp else 1.dp, if (focused) Color.White else VF.GlassBorder, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 16.dp, vertical = 17.dp),
+                        ) {
+                            Text(
+                                issue.ifBlank { if (focused) "Press OK to type" else "e.g. voice search didn't hear me" },
+                                color = if (issue.isBlank()) VF.TextFaint else Color.White, fontSize = 16.sp, maxLines = 4,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (backToBox) LaunchedEffect(Unit) { kotlinx.coroutines.delay(50); runCatching { boxFocus.requestFocus() }; backToBox = false }
+                } else {
+                    OutlinedTextField(
+                        value = issue,
+                        onValueChange = { issue = it; if (it.isNotBlank()) needText = false },
+                        placeholder = { Text("e.g. voice search didn't hear me", color = VF.TextFaint) },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { if (tv) closeKeyboard(); send() }),
+                        maxLines = 4,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White, unfocusedTextColor = Color.White,
+                            focusedBorderColor = Color.White, unfocusedBorderColor = VF.GlassBorder,
+                            focusedContainerColor = VF.Glass, unfocusedContainerColor = VF.Glass, cursorColor = Color.White,
+                        ),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).focusRequester(fieldFocus)
+                            .tvBackClosesKeyboard(tv) { closeKeyboard() },
+                    )
+                    if (tv) LaunchedEffect(Unit) {
+                        kotlinx.coroutines.delay(50)
+                        runCatching { fieldFocus.requestFocus() }
+                        kotlinx.coroutines.delay(120)
+                        keyboard?.show()
+                    }
+                }
                 if (needText) {
                     Spacer(Modifier.height(6.dp))
                     Text("Please type what went wrong first.", color = VF.Warn, fontSize = 14.sp)
@@ -96,7 +136,7 @@ fun SendLogDialog(onDismiss: () -> Unit) {
                     Spacer(Modifier.width(12.dp))
                     PillButton("Cancel", onClick = onDismiss)
                 }
-                RequestFocusOnce(fieldFocus)
+                RequestFocusOnce(if (tv) boxFocus else fieldFocus)
             }
             SendStage.SENDING -> Row(verticalAlignment = Alignment.CenterVertically) {
                 Loading()
