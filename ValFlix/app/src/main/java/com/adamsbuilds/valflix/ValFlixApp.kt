@@ -132,7 +132,9 @@ class AppGraph(context: Context) {
     val torrentIndexers = com.adamsbuilds.valflix.scrape.TorrentIndexers(prefs)
     val scrapers = Scrapers(prefs, easynews, usenet, torrentIndexers)
     val subtitles = com.adamsbuilds.valflix.subs.OpenSubtitles(prefs)
-    val sources = SourceEngine(prefs, scrapers, debrids, torbox)
+    val sources = SourceEngine(prefs, scrapers, debrids, torbox) { id ->
+        com.adamsbuilds.valflix.ui.Watchable.outAtHome(tmdb, prefs.filesDir, id)
+    }
 }
 
 val Context.graph: AppGraph get() = (applicationContext as ValFlixApp).graph

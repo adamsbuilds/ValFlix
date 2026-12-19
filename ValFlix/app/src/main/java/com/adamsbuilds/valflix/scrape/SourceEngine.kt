@@ -25,6 +25,8 @@ data class ScrapeResult(
     val hidden: List<Source> = emptyList(),
     /** Only your debrid cloud so far: the scrapers are still searching. */
     val partial: Boolean = false,
+    /** A movie only in theaters: its CAM, telesync and screener copies are in the list (never autoplayed). */
+    val theaterOnly: Boolean = false,
 )
 
 /** Scrape -> debrid cache check -> filter -> sort, the same order Red Light's sources.py uses. */
@@ -33,6 +35,8 @@ class SourceEngine(
     val scrapers: Scrapers,
     private val debrids: List<DebridService>,
     private val torbox: TorBox,
+    /** Whether a movie (TMDb id) is out at home yet; null when not known ([com.adamsbuilds.valflix.ui.Watchable]). */
+    private val outAtHome: suspend (Int) -> Boolean? = { null },
 ) {
     /** Your debrid accounts' own files (Scrape debrid cloud, the cloud rows in Library). */
     val cloud = com.adamsbuilds.valflix.debrid.DebridCloud(prefs, debrids)
@@ -99,8 +103,12 @@ class SourceEngine(
         q.isMovie && q.title.isNotBlank() && (s.directUrl == null || s.urlHash != null) && s.cloud == null &&
             !collectionName.containsMatchIn(s.name) && NameSearch.releaseMatch(s.name, q) == null
 
-    /** Can Autoplay pick this source (Settings › Autoplay limits)? */
+    /**
+     * Can Autoplay pick this source (Settings › Autoplay limits)? Never a quality you've switched off
+     * (the CAM, telesync and screener copies a movie only in theaters gets): those you pick yourself.
+     */
     fun fitsAutoplay(s: Source, q: ScrapeQuery): Boolean =
+        prefs.qualityEnabled(s.quality) &&
         SortPriority.fitsAutoplay(s, prefs.autoplayMaxQuality, prefs.autoplaySizeGb(q.isMovie)) &&
             unwantedRank(s, wantedLanguages(q.originalLanguage), AvoidWords.parse(prefs.avoidWords)) == 0
 
@@ -111,6 +119,9 @@ class SourceEngine(
     suspend fun find(q: ScrapeQuery, everything: Boolean = false): ScrapeResult = coroutineScope {
         AppLog.i("search", "${q.title} (${q.year}) ${q.imdbId}" + (if (q.isMovie) "" else " S${q.season}E${q.episode}") + (if (q.isAnime) " [anime]" else ""))
         val linked = linkedDebrids()
+        // A movie only in theaters (or not out at all): asked alongside the scrape, answered from the
+        // device's saved answers when the rows already looked it up.
+        val atHome = if (q.isMovie && !everything && q.tmdbId > 0) async { runCatching { outAtHome(q.tmdbId) }.getOrNull() } else null
         // Add-on links through a debrid that's linked here ("[RD+]"): played as the torrent through
         // ValFlix's own debrid handling (file picking, packs, cloud), with the add-on's cached mark.
         val found = scrapers.scrape(q).map { s ->
@@ -171,7 +182,15 @@ class SourceEngine(
         if (extras.isNotEmpty()) AppLog.i("search", "hidden as extras: " + extras.entries.take(8).joinToString(" · ") { (h, why) ->
             "${withinSize.first { it.hash == h }.name.take(60)} [$why]"
         } + if (extras.size > 8) " +${extras.size - 8} more" else "")
-        val filtered = withinSize.filter { (everything || prefs.qualityEnabled(it.quality)) && it.hash !in extras }
+        // Only in theaters: the CAM, telesync and screener copies switched off in Settings come in too
+        // (sorted last, as always); for everything else they stay off.
+        val theaterOnly = atHome?.await() == false
+        val lowQualities = setOf("CAM", "TELE", "SCR")
+        if (theaterOnly) AppLog.i("search", "only in theaters: CAM, telesync and screener copies included " +
+            "(${withinSize.count { it.quality in lowQualities && !prefs.qualityEnabled(it.quality) }} found), not autoplayed")
+        val filtered = withinSize.filter {
+            (everything || prefs.qualityEnabled(it.quality) || (theaterOnly && it.quality in lowQualities)) && it.hash !in extras
+        }
         val shownHashes = filtered.map { it.hash }.toSet()
         val couldPlay = withCache.filter { s ->
             s.hash !in shownHashes && when {
@@ -208,6 +227,7 @@ class SourceEngine(
             debridNames = debrids.associate { it.id to it.name },
             noDebrid = linked.isEmpty(),
             hiddenBySize = playable.size - withinSize.size,
+            theaterOnly = theaterOnly,
         )
     }
 

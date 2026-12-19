@@ -189,7 +189,13 @@ fun SourcesScreen(
         val candidates = playable.filter { engine.fitsAutoplay(it, q) }
         if (candidates.isEmpty() && playable.isNotEmpty() && result?.partial != true) {
             autoIndex = -1
-            Toast.makeText(context, "Nothing fits your Autoplay limits (quality, size, language, words to avoid), so pick a source.", Toast.LENGTH_LONG).show()
+            val lowOnly = result?.theaterOnly == true && playable.all { !graph.prefs.qualityEnabled(it.quality) }
+            Toast.makeText(
+                context,
+                if (lowOnly) "It's only in theaters, so there are just CAM, telesync or screener copies. Pick one if you'd like."
+                else "Nothing fits your Autoplay limits (quality, size, language, words to avoid), so pick a source.",
+                Toast.LENGTH_LONG,
+            ).show()
             return
         }
         pickedFrom = null
