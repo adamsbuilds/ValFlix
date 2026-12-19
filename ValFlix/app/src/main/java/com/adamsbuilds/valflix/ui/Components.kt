@@ -148,6 +148,19 @@ fun SmoothVertical(content: @Composable () -> Unit) {
 }
 
 /**
+ * [SmoothVertical] for grids of cards: moving left and right along a line of cards asks the grid to
+ * show each newly focused card, mid-way through its grow animation, and those few-pixel nudges made
+ * the whole grid bounce. They're ignored ([steady]); moving up or down a line is always a bigger move.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun SteadyVertical(content: @Composable () -> Unit) {
+    val base = androidx.compose.foundation.gestures.LocalBringIntoViewSpec.current
+    val spec = remember(base) { steady(base) }
+    androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides spec, content = content)
+}
+
+/**
  * Glides item [index] to the top of the list (where [androidx.compose.foundation.lazy.LazyListState.animateScrollToItem]
  * would put it) with [SmoothScroll]'s feel. Far-off items still jump there directly.
  */

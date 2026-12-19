@@ -985,7 +985,8 @@ object Watchable {
     @Volatile private var dirty = false
 
     suspend fun keep(graph: AppGraph, items: List<MediaItem>): List<MediaItem> {
-        load(graph)
+        val tmdb = graph.tmdb; val dir = graph.prefs.filesDir
+        load(dir)
         val today = java.time.LocalDate.now()
         val cutoff = today.minusMonths(GRACE_MONTHS)
         fun recent(m: MediaItem): Boolean {
@@ -993,14 +994,11 @@ object Watchable {
             val d = runCatching { java.time.LocalDate.parse(m.releaseDate.take(10)) }.getOrNull() ?: return false
             return d.isAfter(cutoff)
         }
-        val now = System.currentTimeMillis()
-        val ask = items.filter { m ->
-            recent(m) && synchronized(verdicts) { verdicts[m.id] }.let { v -> v == null || (!v.first && now - v.second > RECHECK_MS) }
-        }.distinctBy { it.id }
+        val ask = items.filter { recent(it) && needsAsking(it.id) }.distinctBy { it.id }
         if (ask.isNotEmpty()) coroutineScope {
-            ask.map { m -> async { check(graph, m.id, today, cutoff) } }.forEach { it.await() }
+            ask.map { m -> async { check(tmdb, m.id, today, cutoff) } }.forEach { it.await() }
         }
-        if (dirty) save(graph)
+        if (dirty) save(dir)
         val hidden = mutableListOf<String>()
         val out = items.filter { m ->
             val ok = !recent(m) || synchronized(verdicts) { verdicts[m.id] }?.first != false
@@ -1011,9 +1009,30 @@ object Watchable {
         return out
     }
 
-    private suspend fun check(graph: AppGraph, id: Int, today: java.time.LocalDate, cutoff: java.time.LocalDate) {
+    /**
+     * Whether movie [id] is out at home, by the same rule as the rows (asked of TMDb when not known
+     * yet). Null when TMDb didn't answer. Used by the source search: a movie only in theaters gets
+     * its CAM, telesync and screener copies.
+     */
+    suspend fun outAtHome(tmdb: com.adamsbuilds.valflix.tmdb.Tmdb, dir: java.io.File, id: Int): Boolean? {
+        if (id <= 0) return null
+        load(dir)
+        if (needsAsking(id)) {
+            val today = java.time.LocalDate.now()
+            check(tmdb, id, today, today.minusMonths(GRACE_MONTHS))
+            if (dirty) save(dir)
+        }
+        return synchronized(verdicts) { verdicts[id] }?.first
+    }
+
+    private fun needsAsking(id: Int): Boolean {
+        val v = synchronized(verdicts) { verdicts[id] } ?: return true
+        return !v.first && System.currentTimeMillis() - v.second > RECHECK_MS
+    }
+
+    private suspend fun check(tmdb: com.adamsbuilds.valflix.tmdb.Tmdb, id: Int, today: java.time.LocalDate, cutoff: java.time.LocalDate) {
         // No answer from TMDb: the movie stays, and is asked about next time.
-        val dates = graph.tmdb.releaseDates(id) ?: return
+        val dates = tmdb.releaseDates(id) ?: return
         val parsed = dates.mapNotNull { (type, d) -> runCatching { type to java.time.LocalDate.parse(d) }.getOrNull() }
         val out = parsed.isEmpty() ||
             parsed.any { (type, d) -> type in 4..6 && !d.isAfter(today) } ||
@@ -1022,15 +1041,15 @@ object Watchable {
         dirty = true
     }
 
-    private fun file(graph: AppGraph) = java.io.File(graph.prefs.filesDir, "watchable.json")
+    private fun file(dir: java.io.File) = java.io.File(dir, "watchable.json")
 
-    private suspend fun load(graph: AppGraph) {
+    private suspend fun load(dir: java.io.File) {
         if (loaded) return
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             synchronized(verdicts) {
                 if (loaded) return@withContext
                 runCatching {
-                    val f = file(graph)
+                    val f = file(dir)
                     if (f.exists()) {
                         val o = org.json.JSONObject(f.readText())
                         for (k in o.keys()) o.optJSONArray(k)?.let { a -> k.toIntOrNull()?.let { verdicts[it] = a.optBoolean(0) to a.optLong(1) } }
@@ -1041,7 +1060,7 @@ object Watchable {
         }
     }
 
-    private suspend fun save(graph: AppGraph) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    private suspend fun save(dir: java.io.File) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         dirty = false
         val text = synchronized(verdicts) {
             // Old answers about movies that were already out aren't needed again (they're past the 4 months).
@@ -1051,6 +1070,6 @@ object Watchable {
             verdicts.forEach { (id, v) -> o.put(id.toString(), org.json.JSONArray().put(v.first).put(v.second)) }
             o.toString()
         }
-        runCatching { file(graph).writeText(text) }
+        runCatching { file(dir).writeText(text) }
     }
 }

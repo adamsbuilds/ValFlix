@@ -361,7 +361,7 @@ fun MediaGrid(
     val width = if (l.posters) l.posterWidth else l.cardWidth
     // Only once per visit: scrolling away and back later mustn't pull focus to it again.
     var pendingRestore by remember(restoreKey) { mutableStateOf(restoreKey) }
-    SmoothVertical { LazyVerticalGrid(
+    SteadyVertical { LazyVerticalGrid(
         state = state,
         columns = GridCells.Adaptive(width),
         contentPadding = PaddingValues(start = l.edge, end = l.edge, bottom = l.safeV + 20.dp, top = 12.dp),
