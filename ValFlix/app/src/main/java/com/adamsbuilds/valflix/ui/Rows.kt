@@ -40,12 +40,27 @@ private data class TmdbRow(
     val titleMatch: Regex? = null,
     /** A row of title-search results for this, a year at a time (newest first), instead of [paths]. */
     val yearSearch: String? = null,
+    val lang: Lang = Lang.ANY,
 ) {
-    constructor(title: String, path: String) : this("tmdb:$path", title, listOf(path))
+    constructor(title: String, path: String, lang: Lang = Lang.ANY) : this("tmdb:$path", title, listOf(path), lang = lang)
 }
+
+/**
+ * Which titles a TMDb row keeps by original language (Dec 2026): the everyday rows (popular, trending,
+ * in theaters, coming soon, airing, genres) keep English-language titles, from any country; the Foreign
+ * rows keep everything else. Anime, Top Rated, the fantasy rows and UFC keep everything.
+ */
+private enum class Lang { ANY, ENGLISH, FOREIGN }
+
+/** An everyday row, English-language titles only (its id is unchanged, so saved layouts keep it). */
+private fun en(title: String, path: String) = TmdbRow(title, path, Lang.ENGLISH)
+
+/** A Foreign row: the same list, everything not in English. Offered switched off, grouped at the end. */
+private fun foreign(id: String, title: String, path: String) = TmdbRow("tx:$id", title, listOf(path), lang = Lang.FOREIGN)
 
 private const val POP = "sort_by=popularity.desc"
 private fun genre(kind: String, id: Int) = "discover/$kind?with_genres=$id&$POP"
+private fun enGenre(title: String, kind: String, id: Int) = en(title, genre(kind, id))
 
 /** An anime query twice over: by TMDb's anime tag, and as Japanese animation. */
 private fun anime(kind: String, genres: String?, extra: String): List<String> = listOf(
@@ -65,6 +80,14 @@ private const val TRUE_CRIME = 33722
 private const val UFC_FIRST_YEAR = 1993
 
 /** Home's extra TMDb rows (beside [Tmdb.homeShelves]). */
+private val HOME_FOREIGN = listOf(
+    foreign("home_foreign_trending", "Trending Foreign This Week", "trending/all/week"),
+    foreign("home_foreign_movies", "Popular Foreign Movies", "movie/popular"),
+    foreign("home_foreign_shows", "Popular Foreign Shows", "tv/popular"),
+    foreign("home_foreign_theaters", "In Theaters · Foreign", "movie/now_playing"),
+    foreign("home_foreign_on_air", "Airing This Week · Foreign", "tv/on_the_air"),
+)
+
 private val HOME_EXTRA = listOf(
     // The numbered events (the old pay-per-views): "UFC 310: Pantoja vs. Asakura".
     TmdbRow("tx:home_ufc_events", "UFC Events", emptyList(), Regex("^UFC\\s*\\d+", RegexOption.IGNORE_CASE), yearSearch = "UFC"),
@@ -73,59 +96,69 @@ private val HOME_EXTRA = listOf(
 )
 
 private val MOVIE_ROWS = listOf(
-    TmdbRow("Trending Movies", "trending/movie/week"),
-    TmdbRow("Popular", "movie/popular"),
-    TmdbRow("In Theaters", "movie/now_playing"),
-    TmdbRow("Coming Soon", "movie/upcoming"),
+    en("Trending Movies", "trending/movie/week"),
+    en("Popular", "movie/popular"),
+    en("In Theaters", "movie/now_playing"),
+    en("Coming Soon", "movie/upcoming"),
     TmdbRow("Top Rated", "movie/top_rated"),
-    TmdbRow("Action", genre("movie", 28)),
-    TmdbRow("Adventure", genre("movie", 12)),
-    TmdbRow("Animation", genre("movie", 16)),
-    TmdbRow("Comedy", genre("movie", 35)),
-    TmdbRow("Crime", genre("movie", 80)),
+    enGenre("Action", "movie", 28),
+    enGenre("Adventure", "movie", 12),
+    enGenre("Animation", "movie", 16),
+    enGenre("Comedy", "movie", 35),
+    enGenre("Crime", "movie", 80),
     TmdbRow("tx:movie_dark_fantasy", "Dark Fantasy", listOf("discover/movie?with_genres=14&with_keywords=$DARK&without_genres=10751,35,16&$POP")),
-    TmdbRow("Documentary", genre("movie", 99)),
-    TmdbRow("Drama", genre("movie", 18)),
+    enGenre("Documentary", "movie", 99),
+    enGenre("Drama", "movie", 18),
     TmdbRow("tx:movie_epic_fantasy", "Epic Fantasy", listOf("discover/movie?with_genres=14&with_keywords=$EPIC&without_genres=10751,35,16&$POP")),
-    TmdbRow("Family", genre("movie", 10751)),
-    TmdbRow("Fantasy", genre("movie", 14)),
-    TmdbRow("History", genre("movie", 36)),
-    TmdbRow("Horror", genre("movie", 27)),
-    TmdbRow("Music", genre("movie", 10402)),
-    TmdbRow("Mystery", genre("movie", 9648)),
-    TmdbRow("Romance", genre("movie", 10749)),
-    TmdbRow("Science Fiction", genre("movie", 878)),
-    TmdbRow("Thriller", genre("movie", 53)),
-    TmdbRow("tx:movie_true_crime", "True Crime", listOf("discover/movie?with_keywords=$TRUE_CRIME&$POP", "discover/movie?with_genres=99,80&$POP")),
-    TmdbRow("War", genre("movie", 10752)),
-    TmdbRow("Western", genre("movie", 37)),
+    enGenre("Family", "movie", 10751),
+    enGenre("Fantasy", "movie", 14),
+    enGenre("History", "movie", 36),
+    enGenre("Horror", "movie", 27),
+    enGenre("Music", "movie", 10402),
+    enGenre("Mystery", "movie", 9648),
+    enGenre("Romance", "movie", 10749),
+    enGenre("Science Fiction", "movie", 878),
+    enGenre("Thriller", "movie", 53),
+    TmdbRow("tx:movie_true_crime", "True Crime", listOf("discover/movie?with_keywords=$TRUE_CRIME&$POP", "discover/movie?with_genres=99,80&$POP"), lang = Lang.ENGLISH),
+    enGenre("War", "movie", 10752),
+    enGenre("Western", "movie", 37),
+    // Foreign: everything the rows above leave out, grouped at the end of the list.
+    foreign("movie_foreign_trending", "Trending Foreign Movies", "trending/movie/week"),
+    foreign("movie_foreign_popular", "Popular Foreign Movies", "movie/popular"),
+    foreign("movie_foreign_theaters", "In Theaters · Foreign", "movie/now_playing"),
+    foreign("movie_foreign_upcoming", "Coming Soon · Foreign", "movie/upcoming"),
 )
 
 private val TV_ROWS = listOf(
-    TmdbRow("Trending Shows", "trending/tv/week"),
-    TmdbRow("Popular", "tv/popular"),
-    TmdbRow("Airing Today", "tv/airing_today"),
-    TmdbRow("On The Air", "tv/on_the_air"),
+    en("Trending Shows", "trending/tv/week"),
+    en("Popular", "tv/popular"),
+    en("Airing Today", "tv/airing_today"),
+    en("On The Air", "tv/on_the_air"),
     TmdbRow("Top Rated", "tv/top_rated"),
-    TmdbRow("Action & Adventure", genre("tv", 10759)),
-    TmdbRow("Animation", genre("tv", 16)),
-    TmdbRow("Comedy", genre("tv", 35)),
-    TmdbRow("Crime", genre("tv", 80)),
+    enGenre("Action & Adventure", "tv", 10759),
+    enGenre("Animation", "tv", 16),
+    enGenre("Comedy", "tv", 35),
+    enGenre("Crime", "tv", 80),
     TmdbRow("tx:tv_dark_fantasy", "Dark Fantasy", listOf("discover/tv?with_genres=10765&with_keywords=$DARK&without_genres=10751,35,16,10762&$POP")),
-    TmdbRow("Documentary", genre("tv", 99)),
-    TmdbRow("Drama", genre("tv", 18)),
+    enGenre("Documentary", "tv", 99),
+    enGenre("Drama", "tv", 18),
     TmdbRow("tx:tv_epic_fantasy", "Epic Fantasy", listOf("discover/tv?with_genres=10765&with_keywords=$TV_EPIC&without_genres=10751,35,16,10762&$POP")),
-    TmdbRow("Family", genre("tv", 10751)),
-    TmdbRow("Kids", genre("tv", 10762)),
-    TmdbRow("Mystery", genre("tv", 9648)),
-    TmdbRow("News", genre("tv", 10763)),
-    TmdbRow("Reality", genre("tv", 10764)),
-    TmdbRow("Sci-Fi & Fantasy", genre("tv", 10765)),
-    TmdbRow("Soap", genre("tv", 10766)),
-    TmdbRow("Talk", genre("tv", 10767)),
-    TmdbRow("tx:tv_true_crime", "True Crime", listOf("discover/tv?with_keywords=$TRUE_CRIME&$POP", "discover/tv?with_genres=99,80&$POP")),
-    TmdbRow("War & Politics", genre("tv", 10768)),
-    TmdbRow("Western", genre("tv", 37)),
+    enGenre("Family", "tv", 10751),
+    enGenre("Kids", "tv", 10762),
+    enGenre("Mystery", "tv", 9648),
+    enGenre("News", "tv", 10763),
+    enGenre("Reality", "tv", 10764),
+    enGenre("Sci-Fi & Fantasy", "tv", 10765),
+    enGenre("Soap", "tv", 10766),
+    enGenre("Talk", "tv", 10767),
+    TmdbRow("tx:tv_true_crime", "True Crime", listOf("discover/tv?with_keywords=$TRUE_CRIME&$POP", "discover/tv?with_genres=99,80&$POP"), lang = Lang.ENGLISH),
+    enGenre("War & Politics", "tv", 10768),
+    enGenre("Western", "tv", 37),
+    // Foreign: everything the rows above leave out, grouped at the end of the list.
+    foreign("tv_foreign_trending", "Trending Foreign Shows", "trending/tv/week"),
+    foreign("tv_foreign_popular", "Popular Foreign Shows", "tv/popular"),
+    foreign("tv_foreign_today", "Airing Today · Foreign", "tv/airing_today"),
+    foreign("tv_foreign_on_air", "On The Air · Foreign", "tv/on_the_air"),
 )
 
 private const val ANIME_TRENDING = "tx:anime_trending"
@@ -307,7 +340,10 @@ object Rows {
     )
 
     private fun tmdbRows(graph: AppGraph, section: Section): List<TmdbRow> = when (section) {
-        Section.HOME -> graph.tmdb.homeShelves.map { (title, path) -> TmdbRow(title, path) } + HOME_EXTRA
+        // Top Rated keeps every language; the rest of Home's TMDb rows are English-language.
+        Section.HOME -> graph.tmdb.homeShelves.map { (title, path) ->
+            TmdbRow(title, path, if (path.endsWith("/top_rated")) Lang.ANY else Lang.ENGLISH)
+        } + HOME_EXTRA + HOME_FOREIGN
         Section.MOVIES -> MOVIE_ROWS
         Section.TV -> TV_ROWS
         Section.ANIME -> ANIME_ROWS
@@ -367,7 +403,9 @@ object Rows {
         ANIME_TRENDING -> "The anime among TMDb's trending titles this week"
         "tx:home_ufc_events" -> "Numbered UFC events (the pay-per-views), newest first"
         "tx:home_ufc_fight_night" -> "UFC Fight Night and UFC on ESPN/ABC cards, newest first"
+        "tmdb:movie/top_rated", "tmdb:tv/top_rated" -> "From TMDb, every language"
         else -> when {
+            "_foreign_" in id -> "From TMDb: titles in languages other than English"
             id.startsWith("tmdb:") || id.startsWith("tx:") -> "From TMDb"
             id.startsWith("tl:") -> "Your Trakt list"
             id.startsWith("svc:") -> "Your collection on this service, newest first"
@@ -406,7 +444,8 @@ object Rows {
                 off(t("movie/now_playing"), t("tv/on_the_air")) +
                 on(t("movie/top_rated"), t("tv/top_rated")) +
                 off("movies_progress", "movies_recent", "shows_recent", "trakt_lists", "trakt_liked",
-                    "tl:*", "mdblist", "lists:mdblist", "lists:punchplay", "svc:*", "tx:home_ufc_events", "tx:home_ufc_fight_night")
+                    "tl:*", "mdblist", "lists:mdblist", "lists:punchplay", "svc:*", "tx:home_ufc_events", "tx:home_ufc_fight_night") +
+                off(*HOME_FOREIGN.map { it.id }.toTypedArray())
             Section.MOVIES -> on("movies_progress", "movies_recent", "watchlist_movies", t("trending/movie/week"), t("movie/popular")) +
                 off(t("movie/now_playing"), t("movie/upcoming")) +
                 on(t("movie/top_rated"), t(genre("movie", 28))) +
@@ -417,7 +456,8 @@ object Rows {
                 off(t(genre("movie", 10402)), t(genre("movie", 9648))) +
                 on(t(genre("movie", 10749)), t(genre("movie", 878)), t(genre("movie", 53))) +
                 off("tx:movie_true_crime", t(genre("movie", 10752)), t(genre("movie", 37))) +
-                on("recs_movies") + off("mdblist", "svc:*")
+                on("recs_movies") + off("mdblist", "svc:*") +
+                off(*MOVIE_ROWS.filter { it.lang == Lang.FOREIGN }.map { it.id }.toTypedArray())
             Section.TV -> on("shows_next", "shows_recent", "watchlist_shows", t("trending/tv/week"), t("tv/popular"), t("tv/airing_today"),
                 t("tv/on_the_air"), t("tv/top_rated")) +
                 off(t(genre("tv", 10759))) + on(t(genre("tv", 16)), t(genre("tv", 35)), t(genre("tv", 80))) +
@@ -425,7 +465,8 @@ object Rows {
                 off("tx:tv_epic_fantasy", t(genre("tv", 10751)), t(genre("tv", 10762)), t(genre("tv", 9648)), t(genre("tv", 10763))) +
                 on(t(genre("tv", 10764)), t(genre("tv", 10765))) +
                 off(t(genre("tv", 10766)), t(genre("tv", 10767)), "tx:tv_true_crime", t(genre("tv", 10768)), t(genre("tv", 37))) +
-                on("recs_shows") + off("mdblist", "svc:*")
+                on("recs_shows") + off("mdblist", "svc:*") +
+                off(*TV_ROWS.filter { it.lang == Lang.FOREIGN }.map { it.id }.toTypedArray())
             Section.ANIME -> off("continue") + on("shows_next", "anime_recent", "anime_watchlist", ANIME_TRENDING, "tx:anime_popular") +
                 off("tx:anime_today", "tx:anime_season") +
                 on("tx:anime_top", "tx:anime_movies_popular", "tx:anime_movies_top", "anime_recs") +
@@ -564,6 +605,15 @@ object Rows {
     }
 
     /** [keep], without the titles you hid with Hide from Home (browse and recommendation rows). */
+    /** Keeps a row's cards by original language ([Lang]); a card TMDb gave no language stays in the everyday rows. */
+    private fun withLanguage(keep: (suspend (List<MediaItem>) -> List<MediaItem>)?, lang: Lang): (suspend (List<MediaItem>) -> List<MediaItem>)? {
+        if (lang == Lang.ANY) return keep
+        return { items ->
+            val fits = items.filter { val english = it.originalLanguage.isBlank() || it.originalLanguage == "en"; if (lang == Lang.ENGLISH) english else !english }
+            if (keep == null) fits else keep(fits)
+        }
+    }
+
     private fun withoutHidden(graph: AppGraph, keep: (suspend (List<MediaItem>) -> List<MediaItem>)?): (suspend (List<MediaItem>) -> List<MediaItem>)? {
         val hidden = graph.prefs.hiddenTitles.toSet()
         if (hidden.isEmpty()) return keep
@@ -803,9 +853,14 @@ object Rows {
             }
             // Movies/TV Shows: TMDb leaves out what it tags anime; the Japanese animation is picked out after.
             val cutTagged = section != Section.ANIME && animeKeep(graph, section) == false
-            val paths = def.paths.map { p -> resolve(p) + if (cutTagged && p.startsWith("discover/")) "&without_keywords=${AnimeRule.KEYWORD}" else "" }
+            // English-language rows: TMDb's discover can be asked for them directly; the other lists
+            // (popular, trending, in theaters…) can't, so their cards are picked out below.
+            val paths = def.paths.map { p ->
+                resolve(p) + (if (cutTagged && p.startsWith("discover/")) "&without_keywords=${AnimeRule.KEYWORD}" else "") +
+                    (if (def.lang == Lang.ENGLISH && p.startsWith("discover/")) "&with_original_language=en" else "")
+            }
             // A row picked out by title (UFC Events, UFC Fight Night) keeps only the cards whose title fits.
-            val pageKeep = withoutHidden(graph, withTitleMatch(rowKeep, def.titleMatch))
+            val pageKeep = withoutHidden(graph, withTitleMatch(withLanguage(rowKeep, def.lang), def.titleMatch))
             // Trending Anime keeps only a few cards a page, so it asks for 4 pages of each list at a time.
             val pager = if (id == ANIME_TRENDING) TmdbPager(graph.tmdb, paths, pageKeep, maxPagesPerStep = 2, pagesAtOnce = 4)
             else TmdbPager(graph.tmdb, paths, pageKeep, maxPagesPerStep = if (def.titleMatch != null) 8 else 4)
