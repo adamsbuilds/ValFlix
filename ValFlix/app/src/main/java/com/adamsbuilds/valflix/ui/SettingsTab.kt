@@ -948,13 +948,6 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                     }
                 }
                 header("Not out yet")
-                item(key = "ui:hide_unreleased") {
-                    val hide = prefs.hideUnreleasedMovies
-                    SettingRow(
-                        "Unreleased movies", if (hide) "Hidden" else "Shown",
-                        detail = "Movies that aren't out yet, in rows like Trending and in search",
-                    ) { prefs.set("ui.hide_unreleased_movies", !hide) }
-                }
                 item(key = "ui:hide_unaired") {
                     val hide = prefs.hideUnairedEpisodes
                     SettingRow(

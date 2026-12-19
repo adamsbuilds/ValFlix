@@ -106,7 +106,6 @@ class Prefs(context: Context) {
     val progressRowsLandscape: Boolean get() = bool("ui.progress_landscape", true)
 
     /** Leave movies that aren't out yet out of rows and search (off: shown, as before). */
-    val hideUnreleasedMovies: Boolean get() = bool("ui.hide_unreleased_movies", false)
 
     /** Leave episodes that haven't aired yet out of a show's episode list (off: shown, as before). */
     val hideUnairedEpisodes: Boolean get() = bool("ui.hide_unaired_episodes", false)

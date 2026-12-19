@@ -288,6 +288,20 @@ class Tmdb(private val prefs: Prefs) {
 
     suspend fun list(path: String, page: Int = 1): List<MediaItem> = listPage(path, page).first
 
+    /**
+     * A movie's releases in every country as (TMDb release type, date): 1 premiere, 2 limited theatrical,
+     * 3 theatrical, 4 digital, 5 disc, 6 TV. Null when TMDb didn't answer. Not kept in [cache]: the
+     * answer worked out from it is kept by [com.adamsbuilds.valflix.ui.Watchable].
+     */
+    suspend fun releaseDates(id: Int): List<Pair<Int, String>>? {
+        val json = fetch(url("movie/$id/release_dates", "") ?: return null) ?: return null
+        return json.optJSONArray("results")?.objects().orEmpty().flatMap { c ->
+            c.optJSONArray("release_dates")?.objects().orEmpty().mapNotNull { r ->
+                r.optString("release_date").take(10).takeIf { it.length == 10 }?.let { r.optInt("type") to it }
+            }
+        }
+    }
+
     /** One page of a TMDb list, and how many pages it has (0 when the call failed). */
     suspend fun listPage(path: String, page: Int = 1): Pair<List<MediaItem>, Int> {
         val forced = when {

@@ -48,7 +48,7 @@ private data class TmdbRow(
 /**
  * Which titles a TMDb row keeps by original language (Dec 2026): the everyday rows (popular, trending,
  * in theaters, coming soon, airing, genres) keep English-language titles, from any country; the Foreign
- * rows keep everything else. Anime, Top Rated, the fantasy rows and UFC keep everything.
+ * rows keep everything else. Anime, Top Rated Movies, the fantasy rows and UFC keep everything.
  */
 private enum class Lang { ANY, ENGLISH, FOREIGN }
 
@@ -86,6 +86,7 @@ private val HOME_FOREIGN = listOf(
     foreign("home_foreign_shows", "Popular Foreign Shows", "tv/popular"),
     foreign("home_foreign_theaters", "In Theaters · Foreign", "movie/now_playing"),
     foreign("home_foreign_on_air", "Airing This Week · Foreign", "tv/on_the_air"),
+    foreign("home_foreign_top_shows", "Top Rated Foreign Shows", "tv/top_rated"),
 )
 
 private val HOME_EXTRA = listOf(
@@ -134,7 +135,7 @@ private val TV_ROWS = listOf(
     en("Popular", "tv/popular"),
     en("Airing Today", "tv/airing_today"),
     en("On The Air", "tv/on_the_air"),
-    TmdbRow("Top Rated", "tv/top_rated"),
+    en("Top Rated", "tv/top_rated"),
     enGenre("Action & Adventure", "tv", 10759),
     enGenre("Animation", "tv", 16),
     enGenre("Comedy", "tv", 35),
@@ -159,6 +160,7 @@ private val TV_ROWS = listOf(
     foreign("tv_foreign_popular", "Popular Foreign Shows", "tv/popular"),
     foreign("tv_foreign_today", "Airing Today · Foreign", "tv/airing_today"),
     foreign("tv_foreign_on_air", "On The Air · Foreign", "tv/on_the_air"),
+    foreign("tv_foreign_top", "Top Rated Foreign Shows", "tv/top_rated"),
 )
 
 private const val ANIME_TRENDING = "tx:anime_trending"
@@ -340,9 +342,9 @@ object Rows {
     )
 
     private fun tmdbRows(graph: AppGraph, section: Section): List<TmdbRow> = when (section) {
-        // Top Rated keeps every language; the rest of Home's TMDb rows are English-language.
+        // Top Rated Movies keeps every language; the rest of Home's TMDb rows are English-language.
         Section.HOME -> graph.tmdb.homeShelves.map { (title, path) ->
-            TmdbRow(title, path, if (path.endsWith("/top_rated")) Lang.ANY else Lang.ENGLISH)
+            TmdbRow(title, path, if (path == "movie/top_rated") Lang.ANY else Lang.ENGLISH)
         } + HOME_EXTRA + HOME_FOREIGN
         Section.MOVIES -> MOVIE_ROWS
         Section.TV -> TV_ROWS
@@ -403,7 +405,7 @@ object Rows {
         ANIME_TRENDING -> "The anime among TMDb's trending titles this week"
         "tx:home_ufc_events" -> "Numbered UFC events (the pay-per-views), newest first"
         "tx:home_ufc_fight_night" -> "UFC Fight Night and UFC on ESPN/ABC cards, newest first"
-        "tmdb:movie/top_rated", "tmdb:tv/top_rated" -> "From TMDb, every language"
+        "tmdb:movie/top_rated" -> "From TMDb, every language"
         else -> when {
             "_foreign_" in id -> "From TMDb: titles in languages other than English"
             id.startsWith("tmdb:") || id.startsWith("tx:") -> "From TMDb"
@@ -595,16 +597,12 @@ object Rows {
         return { items -> AnimeRule.filter(graph.tmdb, items, keep) }
     }
 
-    /** [keep], without movies that aren't out yet, when Settings › Not out yet › Unreleased movies is Hidden. */
-    private fun withoutUnreleased(graph: AppGraph, keep: (suspend (List<MediaItem>) -> List<MediaItem>)?): (suspend (List<MediaItem>) -> List<MediaItem>)? {
-        if (!graph.prefs.hideUnreleasedMovies) return keep
-        return { items ->
-            val out = items.filter { !Unreleased.isUnreleased(it) }
-            if (keep == null) out else keep(out)
-        }
+    /** [keep], without movies you can't watch at home yet ([Watchable]). */
+    private fun withoutTheaterOnly(graph: AppGraph, keep: (suspend (List<MediaItem>) -> List<MediaItem>)?): (suspend (List<MediaItem>) -> List<MediaItem>) = { items ->
+        val out = Watchable.keep(graph, items)
+        if (keep == null) out else keep(out)
     }
 
-    /** [keep], without the titles you hid with Hide from Home (browse and recommendation rows). */
     /** Keeps a row's cards by original language ([Lang]); a card TMDb gave no language stays in the everyday rows. */
     private fun withLanguage(keep: (suspend (List<MediaItem>) -> List<MediaItem>)?, lang: Lang): (suspend (List<MediaItem>) -> List<MediaItem>)? {
         if (lang == Lang.ANY) return keep
@@ -614,6 +612,7 @@ object Rows {
         }
     }
 
+    /** [keep], without the titles you hid with Hide from Home (browse and recommendation rows). */
     private fun withoutHidden(graph: AppGraph, keep: (suspend (List<MediaItem>) -> List<MediaItem>)?): (suspend (List<MediaItem>) -> List<MediaItem>)? {
         val hidden = graph.prefs.hiddenTitles.toSet()
         if (hidden.isEmpty()) return keep
@@ -743,7 +742,7 @@ object Rows {
 
     private suspend fun loadRow(graph: AppGraph, id: String, section: Section): List<Shelf> {
         val title = title(graph, id, section)
-        val keep = withoutUnreleased(graph, filterFor(graph, animeKeep(graph, section)))
+        val keep = filterFor(graph, animeKeep(graph, section))
         kindsOf(id)?.let { kinds ->
             // Personal rows go stale quickly (you just watched something), so they're cached briefly.
             val key = "p:$id@${section.key}"
@@ -847,9 +846,11 @@ object Rows {
             }
             // Anime's own TMDb rows ask TMDb for anime already; only its trending row needs picking through.
             val rowKeep = when {
-                id == ANIME_TRENDING -> withoutUnreleased(graph, filterFor(graph, true))
-                section == Section.ANIME -> withoutUnreleased(graph, null)
-                else -> keep
+                id == ANIME_TRENDING -> filterFor(graph, true)
+                section == Section.ANIME -> null
+                // Movies only in theaters (or not out yet) belong in In Theaters and Coming Soon alone.
+                def.paths.any { "movie/now_playing" in it || "movie/upcoming" in it } -> keep
+                else -> withoutTheaterOnly(graph, keep)
             }
             // Movies/TV Shows: TMDb leaves out what it tags anime; the Japanese animation is picked out after.
             val cutTagged = section != Section.ANIME && animeKeep(graph, section) == false
@@ -967,12 +968,89 @@ object Rows {
 
 
 /** Movies that aren't out yet: a release date after today, or (with no date) a year after this one. */
-object Unreleased {
-    fun isUnreleased(item: MediaItem): Boolean {
-        if (item.type != MediaType.MOVIE) return false
+/**
+ * Whether a movie can be watched at home yet (Dec 2026). The browse rows (not In Theaters or Coming Soon,
+ * and not Anime) leave out movies that are only in theaters or not out at all. A movie is kept when TMDb
+ * lists a digital, disc or TV release that has passed, in any country, or when its first release of any
+ * kind is over [GRACE_MONTHS] old (TMDb often never adds digital dates for older or smaller films), or
+ * when TMDb has no dates for it at all. Only recent movies are looked up; answers are kept on the device
+ * (a movie that's out stays out; one that isn't is asked about again after [RECHECK_MS]).
+ */
+object Watchable {
+    private const val GRACE_MONTHS = 4L
+    private const val RECHECK_MS = 12 * 3_600_000L
+    private val verdicts = HashMap<Int, Pair<Boolean, Long>>()
+    private val logged = HashSet<Int>()
+    @Volatile private var loaded = false
+    @Volatile private var dirty = false
+
+    suspend fun keep(graph: AppGraph, items: List<MediaItem>): List<MediaItem> {
+        load(graph)
         val today = java.time.LocalDate.now()
-        runCatching { java.time.LocalDate.parse(item.releaseDate.take(10)) }.getOrNull()?.let { return it.isAfter(today) }
-        val year = item.year.toIntOrNull() ?: return false
-        return year > today.year
+        val cutoff = today.minusMonths(GRACE_MONTHS)
+        fun recent(m: MediaItem): Boolean {
+            if (m.type != MediaType.MOVIE) return false
+            val d = runCatching { java.time.LocalDate.parse(m.releaseDate.take(10)) }.getOrNull() ?: return false
+            return d.isAfter(cutoff)
+        }
+        val now = System.currentTimeMillis()
+        val ask = items.filter { m ->
+            recent(m) && synchronized(verdicts) { verdicts[m.id] }.let { v -> v == null || (!v.first && now - v.second > RECHECK_MS) }
+        }.distinctBy { it.id }
+        if (ask.isNotEmpty()) coroutineScope {
+            ask.map { m -> async { check(graph, m.id, today, cutoff) } }.forEach { it.await() }
+        }
+        if (dirty) save(graph)
+        val hidden = mutableListOf<String>()
+        val out = items.filter { m ->
+            val ok = !recent(m) || synchronized(verdicts) { verdicts[m.id] }?.first != false
+            if (!ok && synchronized(logged) { logged.add(m.id) }) hidden += m.title
+            ok
+        }
+        if (hidden.isNotEmpty()) com.adamsbuilds.valflix.core.AppLog.i("rows", "not out at home yet, left to In Theaters/Coming Soon: ${hidden.joinToString()}")
+        return out
+    }
+
+    private suspend fun check(graph: AppGraph, id: Int, today: java.time.LocalDate, cutoff: java.time.LocalDate) {
+        // No answer from TMDb: the movie stays, and is asked about next time.
+        val dates = graph.tmdb.releaseDates(id) ?: return
+        val parsed = dates.mapNotNull { (type, d) -> runCatching { type to java.time.LocalDate.parse(d) }.getOrNull() }
+        val out = parsed.isEmpty() ||
+            parsed.any { (type, d) -> type in 4..6 && !d.isAfter(today) } ||
+            !parsed.minOf { it.second }.isAfter(cutoff)
+        synchronized(verdicts) { verdicts[id] = out to System.currentTimeMillis() }
+        dirty = true
+    }
+
+    private fun file(graph: AppGraph) = java.io.File(graph.prefs.filesDir, "watchable.json")
+
+    private suspend fun load(graph: AppGraph) {
+        if (loaded) return
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            synchronized(verdicts) {
+                if (loaded) return@withContext
+                runCatching {
+                    val f = file(graph)
+                    if (f.exists()) {
+                        val o = org.json.JSONObject(f.readText())
+                        for (k in o.keys()) o.optJSONArray(k)?.let { a -> k.toIntOrNull()?.let { verdicts[it] = a.optBoolean(0) to a.optLong(1) } }
+                    }
+                }
+                loaded = true
+            }
+        }
+    }
+
+    private suspend fun save(graph: AppGraph) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        dirty = false
+        val text = synchronized(verdicts) {
+            // Old answers about movies that were already out aren't needed again (they're past the 4 months).
+            val old = System.currentTimeMillis() - 200L * 24 * 3_600_000L
+            verdicts.entries.removeAll { it.value.second < old }
+            val o = org.json.JSONObject()
+            verdicts.forEach { (id, v) -> o.put(id.toString(), org.json.JSONArray().put(v.first).put(v.second)) }
+            o.toString()
+        }
+        runCatching { file(graph).writeText(text) }
     }
 }
