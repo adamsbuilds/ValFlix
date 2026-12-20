@@ -35,6 +35,12 @@ interface WatchTracker {
     /** Sent once when playback stops: [WatchEvent.progressPct] of 100 (or past the credits) means watched. True when it was taken. */
     suspend fun scrobble(event: WatchEvent): Boolean = true
 
+    /** While playing (WeTrakr's Now Playing): started, resumed or jumped ([playing] true), or paused. */
+    suspend fun playing(event: WatchEvent, playing: Boolean) {}
+
+    /** Playback left before anything worth recording: a session [playing] opened is dropped. */
+    suspend fun dropLive(event: WatchEvent) {}
+
     // ---- What's watched, for check marks and progress bars (null = couldn't tell) ----
 
     /** TMDb ids of every watched movie. */

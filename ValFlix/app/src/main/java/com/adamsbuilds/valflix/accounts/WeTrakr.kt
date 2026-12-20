@@ -183,7 +183,8 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
      * requests). Settings shows the kept line until then.
      */
     override suspend fun status(): String? = try {
-        val held = prefs.str("wetrakr.status").takeIf { it.isNotBlank() && System.currentTimeMillis() - prefs.long("wetrakr.status_at") < 24 * 3_600_000L }
+        // A kept line without the username ("Linked · Free", from before the name was found) is read again.
+        val held = prefs.str("wetrakr.status").takeIf { it.isNotBlank() && !it.startsWith("Linked") && System.currentTimeMillis() - prefs.long("wetrakr.status_at") < 24 * 3_600_000L }
         held ?: readStatus()?.also { if (it != "Linked") prefs.setNow(mapOf("wetrakr.status" to it, "wetrakr.status_at" to System.currentTimeMillis())) }
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
@@ -203,7 +204,8 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         sample("account keys") {
             acct.keys().asSequence().joinToString { k -> acct.optJSONObject(k)?.let { o -> "$k{" + o.keys().asSequence().joinToString(",") + "}" } ?: k }
         }
-        val holders = listOfNotNull(acct.optJSONObject("user"), acct.optJSONObject("account"), acct.optJSONObject("profile"), acct.optJSONObject("data"), acct)
+        // WeTrakr keeps the name under info (info.username, info.display_name).
+        val holders = listOfNotNull(acct.optJSONObject("info"), acct.optJSONObject("user"), acct.optJSONObject("account"), acct.optJSONObject("profile"), acct.optJSONObject("data"), acct)
         val who = holders.firstNotNullOfOrNull { h -> h.str("username") ?: h.str("user_name") ?: h.str("slug") ?: h.str("display_name") ?: h.str("name") }
             ?: prefs.str("wetrakr.user").ifBlank { null }
             ?: run { AppLog.w("wetrakr", "account: no username in the answer (HTTP ${r.code})"); "Linked" }
@@ -226,8 +228,18 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
 
     /** The rows of a list answer: a bare array, or wrapped in items/data/results. */
     private fun rowsOf(r: HttpResult): List<JSONObject>? = r.arr()?.objects() ?: r.obj()?.let { o ->
-        (o.optJSONArray("items") ?: o.optJSONArray("data") ?: o.optJSONArray("results"))?.objects()
+        (o.optJSONArray("items") ?: o.optJSONArray("data") ?: o.optJSONArray("results") ?: o.optJSONArray("entries")
+            ?: o.optJSONArray("journal") ?: o.optJSONArray("changes") ?: o.optJSONArray("rows") ?: o.optJSONArray("lists"))?.objects()
+            // Any other wrapper: its one array of objects.
+            ?: o.keys().asSequence().mapNotNull { k -> o.optJSONArray(k)?.takeIf { a -> a.length() == 0 || a.optJSONObject(0) != null } }
+                .singleOrNull()?.objects()
     }
+
+    /** The shape of an answer (field names only, nothing of their values), for the log. */
+    private fun shapeOf(r: HttpResult): String = r.obj()?.let { o ->
+        "object{" + o.keys().asSequence().joinToString(",") { k -> k + when (o.opt(k)) { is JSONArray -> "[]"; is JSONObject -> "{}"; else -> "" } } + "}"
+    } ?: r.arr()?.let { a -> "array of ${a.length()}" + (a.optJSONObject(0)?.let { f -> " {" + f.keys().asSequence().joinToString(",") + "}" } ?: "") }
+        ?: "not JSON (${r.body.length} chars)"
 
     private fun JSONObject.int(vararg keys: String): Int? = keys.firstNotNullOfOrNull { k ->
         if (has(k) && !isNull(k)) opt(k)?.toString()?.toDoubleOrNull()?.toInt() else null
@@ -285,12 +297,12 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
     }
 
     /** Every row of a paged list (100 a page), up to [maxPages]. Null when the first page failed. */
-    private suspend fun paged(path: String, maxPages: Int = 20): List<JSONObject>? {
+    private suspend fun paged(path: String, maxPages: Int = 20, fetch: (suspend (String) -> HttpResult)? = null): List<JSONObject>? {
         val out = mutableListOf<JSONObject>()
         var page = 1
         while (page <= maxPages) {
             val sep = if ('?' in path) "&" else "?"
-            val r = get("$path${sep}limit=100&page=$page")
+            val r = fetch?.invoke("$path${sep}limit=100&page=$page") ?: get("$path${sep}limit=100&page=$page")
             if (!r.ok) return if (page == 1) null else out
             val rows = rowsOf(r) ?: return if (page == 1) null else out
             out += rows
@@ -410,14 +422,20 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         if (System.currentTimeMillis() - ownWriteAt < 8_000L) return@withLock held
         val stamp = activitiesStamp() ?: return@withLock held
         if (stamp == held.stamp) return@withLock held
+        // One try per change: if it didn't work out, not again on every screen (only when something
+        // else changes, or after 5 minutes).
+        journalTried?.let { (s, at) -> if (s == stamp && System.currentTimeMillis() - at < 5 * 60_000L) return@withLock held }
+        journalTried = stamp to System.currentTimeMillis()
         when (applyJournal(held)) {
-            true -> { held.stamp = stamp; held.version++; saveStore(held); held }
-            false -> full(held) ?: held
+            true -> { held.stamp = stamp; held.version++; saveStore(held); journalTried = null; held }
+            false -> full(held)?.also { journalTried = null } ?: held
             null -> held
         }
     }
 
     @Volatile private var fullFailedAt = 0L
+    /** The last change the journal was asked about, and when (so a failed try isn't repeated at once). */
+    @Volatile private var journalTried: Pair<String, Long>? = null
 
     /** Reads the whole library (first link, or the journal can't help): six requests. */
     private suspend fun full(previous: Store?): Store? = coroutineScope {
@@ -464,8 +482,12 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
             val r = get("sync/journal?from_date=${st.mark.urlEncode()}&category=watched,watching,waiting,planning,dropped,paused&limit=1000&page=$page")
             if (r.code == 400 && r.body.contains("JOURNAL_EXPIRED")) { AppLog.i("wetrakr", "journal expired: reading the library in full"); return false }
             if (!r.ok) return null
-            val rows = rowsOf(r) ?: return null
-            rows.firstOrNull()?.let { e -> sample("journal entry") { e.toString() } }
+            sample("journal answer") { shapeOf(r) }
+            val rows = rowsOf(r) ?: run {
+                AppLog.w("wetrakr", "journal: couldn't read the answer (${shapeOf(r)}): reading the library in full instead")
+                return false
+            }
+            rows.firstOrNull()?.let { e -> sample("journal entry") { e.keys().asSequence().joinToString() } }
             for (e in rows) {
                 if (!applyEntry(st, e)) needFull = true
                 e.str("action_at")?.let { newest = it }
@@ -747,16 +769,52 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
      */
     override suspend fun scrobble(event: WatchEvent): Boolean {
         if (!linked) return false
-        if (event.progressPct < 2) return true
+        val live = liveSession == liveKey(event)
+        liveSession = null
+        if (event.progressPct < 2) { if (live) dropLive(event, already = true); return true }
         val pct = Math.round(event.progressPct.coerceIn(0.0, 100.0) * 10) / 10.0
         fun body() = scrobbleTarget(event.type, event.tmdbId, event.season, event.episode)
             .put("progress", pct).put("app_version", "ValFlix ${com.adamsbuilds.valflix.BuildConfig.VERSION_NAME}")
-        val ok = if (pct >= 80.0) send("POST", "scrobble/stop", body()).ok
+        // Stop: at 80% or more WeTrakr logs the play; below that it keeps the session paused there (the
+        // resume point). Without a session open from this playback, start + pause make one.
+        val ok = if (pct >= 80.0 || live) send("POST", "scrobble/stop", body()).ok
         else send("POST", "scrobble/start", body()).ok && send("POST", "scrobble/pause", body()).ok
         if (ok && pct >= 80.0) watchedHere(event.type, event.tmdbId, event.season, event.episode)
         // The resume points are read again next time (two requests).
         playingFor = -1
         return ok
+    }
+
+    /** The title this playback opened a now-playing session for on WeTrakr. */
+    @Volatile private var liveSession: String? = null
+    private fun liveKey(e: WatchEvent) = "${e.type}:${e.tmdbId}:${e.season}:${e.episode}"
+
+    /**
+     * While playing: WeTrakr's Now Playing follows along. Start when playback begins, resumes or jumps
+     * (a second start only moves the progress), pause when paused. The stop comes from [scrobble].
+     */
+    override suspend fun playing(event: WatchEvent, playing: Boolean) {
+        if (!linked || event.durationMs <= 0) return
+        val key = liveKey(event)
+        if (!playing && liveSession != key) return
+        val pct = Math.round(event.progressPct.coerceIn(0.0, 99.0) * 10) / 10.0
+        val body = scrobbleTarget(event.type, event.tmdbId, event.season, event.episode)
+            .put("progress", pct).put("app_version", "ValFlix ${com.adamsbuilds.valflix.BuildConfig.VERSION_NAME}")
+        val r = send("POST", if (playing) "scrobble/start" else "scrobble/pause", body)
+        if (r.ok && playing) liveSession = key
+        AppLog.i("wetrakr", "now playing: ${if (playing) "playing" else "paused"} at $pct% -> " + if (r.ok) "sent" else "HTTP ${r.code}")
+    }
+
+    /** Backed out at the very start: the now-playing session goes without logging a play. */
+    override suspend fun dropLive(event: WatchEvent) = dropLive(event, already = false)
+
+    private suspend fun dropLive(event: WatchEvent, already: Boolean) {
+        if (!linked) return
+        if (!already && liveSession != liveKey(event)) return
+        liveSession = null
+        val r = send("DELETE", "scrobble/playing", scrobbleTarget(event.type, event.tmdbId, event.season, event.episode))
+        AppLog.i("wetrakr", "now playing: left at the start -> " + if (r.ok || r.code == 404) "cleared" else "HTTP ${r.code}")
+        playingFor = -1
     }
 
     // ---- Watchlist ("Planning") ----
@@ -808,6 +866,57 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
     private val listItemsHeld = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<Ref>>>()
     private fun listsChanged(listId: String? = null) { lists = null; if (listId != null) listItemsHeld.remove(listId) }
 
+    // ---- Public lists: found in Search, sent with ValFlix's app key only (no sign-in, so no user's allowance) ----
+
+    private suspend fun appGet(path: String): HttpResult =
+        kotlinx.coroutines.withContext(RateGuard.AppOnly) { Http.get(base + path, headers(auth = false), timeoutSec = 30) }
+            .also { log("GET (no sign-in) ${path.substringBefore('?')}", it) }
+
+    private fun keysOf(o: JSONObject): String =
+        o.keys().asSequence().joinToString { k -> o.optJSONObject(k)?.let { c -> "$k{" + c.keys().asSequence().joinToString(",") + "}" } ?: k }
+
+    private val searchHeld = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<TraktList>>>()
+
+    /** Public WeTrakr lists matching [query] (works without linking WeTrakr). Kept 30 minutes per search. */
+    override suspend fun searchLists(query: String): List<TraktList> {
+        val q = query.trim().lowercase()
+        if (q.length < 3 || clientId.isBlank()) return emptyList()
+        searchHeld[q]?.takeIf { System.currentTimeMillis() - it.first < 30 * 60_000L }?.let { return it.second }
+        val r = appGet("search?filter_type=list&q=${q.urlEncode()}&limit=20")
+        if (!r.ok) return emptyList()
+        sample("list search answer") { shapeOf(r) }
+        val rows = rowsOf(r).orEmpty()
+        rows.firstOrNull()?.let { f -> sample("list search row keys") { keysOf(f) } }
+        val out = rows.mapNotNull { row ->
+            val o = row.optJSONObject("list") ?: row
+            val lid = o.str("id") ?: return@mapNotNull null
+            if (o.optBoolean("locked")) return@mapNotNull null
+            val u = o.optJSONObject("user") ?: o.optJSONObject("owner")
+            val owner = u?.let { it.optJSONObject("info")?.str("username") ?: it.str("username") ?: it.optJSONObject("info")?.str("display_name") ?: it.str("display_name") ?: it.str("name") }
+                ?: o.str("username") ?: ""
+            val count = o.int("items_count", "total_items", "item_count", "items")
+            if (count == 0) return@mapNotNull null
+            val likes = o.optJSONObject("interactions")?.int("likes", "likes_count") ?: o.int("likes", "likes_count") ?: 0
+            TraktList(o.optString("name").ifBlank { "Untitled list" }, owner, owner, PUBLIC + lid, count ?: 0, likes, o.optString("description"), service = id)
+        }
+        AppLog.i("wetrakr", "list search: ${out.size} public lists (of ${rows.size} found)")
+        searchHeld[q] = System.currentTimeMillis() to out
+        return out
+    }
+
+    /** A public list's titles, 100 a page, kept an hour. */
+    private suspend fun publicItems(listId: String): List<Ref> {
+        listItemsHeld[listId]?.takeIf { System.currentTimeMillis() - it.first < 60 * 60_000L }?.let { return it.second }
+        val wid = listId.removePrefix(PUBLIC)
+        val rows = paged("lists/${wid.urlEncode()}/items/all", maxPages = 20) { appGet(it) } ?: return listItemsHeld[listId]?.second.orEmpty()
+        rows.firstOrNull()?.let { f -> sample("public list item keys") { keysOf(f) } }
+        return rows.mapNotNull { o -> val t = kindOf(o) ?: return@mapNotNull null; tmdbOf(o)?.let { t to it } }.distinct()
+            .also {
+                listItemsHeld[listId] = System.currentTimeMillis() to it
+                AppLog.i("wetrakr", "public list: ${it.size} titles from ${rows.size} items")
+            }
+    }
+
     override suspend fun myLists(): List<TraktList> {
         if (!linked) return emptyList()
         lists?.takeIf { System.currentTimeMillis() - it.first < 10 * 60_000L }?.let { return it.second }
@@ -826,6 +935,7 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
     }
 
     override suspend fun listItems(user: String, listId: String): List<Ref> {
+        if (listId.startsWith(PUBLIC)) return publicItems(listId)
         if (!linked) return emptyList()
         listItemsHeld[listId]?.takeIf { System.currentTimeMillis() - it.first < 10 * 60_000L }?.let { return it.second }
         val rows = paged("sync/lists/${listId.urlEncode()}/items", maxPages = 50) ?: return listItemsHeld[listId]?.second.orEmpty()
@@ -860,5 +970,10 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         val lid = o?.str("id") ?: o?.optJSONObject("list")?.str("id")
         val made = lid?.let { TraktList(name, "", "", it, 0, 0, "", service = id) } ?: myLists().firstOrNull { it.name == name }
         return ListResult(made != null, if (made == null) "WeTrakr made the list but didn't say which" else null) to made
+    }
+
+    companion object {
+        /** The id prefix of a public list (someone else's, from Search): "public-123". */
+        const val PUBLIC = "public-"
     }
 }

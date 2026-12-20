@@ -78,7 +78,7 @@ fun SearchTab() {
     var lastOpened by rememberSaveable { mutableStateOf<String?>(null) }
     var results by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
-    // Lists under the titles: public Trakt and MDBList lists matching the search…
+    // Lists under the titles: public Trakt, MDBList and WeTrakr lists matching the search…
     var publicLists by remember { mutableStateOf<List<Pair<String, List<com.adamsbuilds.valflix.accounts.TraktList>>>>(emptyList()) }
     LaunchedEffect(query) {
         if (query.trim().length < 3) { publicLists = emptyList(); return@LaunchedEffect }
@@ -87,7 +87,9 @@ fun SearchTab() {
         publicLists = kotlinx.coroutines.coroutineScope {
             val trakt = async { runCatching { graph.trakt.searchLists(q) }.getOrDefault(emptyList()) }
             val mdb = async { if (graph.mdblist.linked) runCatching { graph.mdblist.searchLists(q) }.getOrDefault(emptyList()) else emptyList() }
-            listOf("Trakt lists" to trakt.await(), "MDBList lists" to mdb.await()).filter { it.second.isNotEmpty() }
+            // WeTrakr's public lists use ValFlix's own app key, so they show whether or not WeTrakr is linked.
+            val wt = async { runCatching { graph.wetrakr.searchLists(q) }.getOrDefault(emptyList()) }
+            listOf("Trakt lists" to trakt.await(), "MDBList lists" to mdb.await(), "WeTrakr lists" to wt.await()).filter { it.second.isNotEmpty() }
         }
     }
 
