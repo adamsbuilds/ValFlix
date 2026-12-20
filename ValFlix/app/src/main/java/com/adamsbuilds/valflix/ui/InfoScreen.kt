@@ -31,6 +31,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -166,6 +168,7 @@ fun InfoScreen(type: MediaType, id: Int) {
     }
 }
 
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun InfoContent(d: Details) {
     val l = LocalLayout.current
@@ -188,19 +191,45 @@ private fun InfoContent(d: Details) {
             Spacer(Modifier.height(12.dp))
             SectionBody(d, InfoSection.entries[section], Modifier.fillMaxSize())
         } else {
+            // As in Settings: Left from a section's lines comes back to that section (not the nearest one),
+            // and Right from the sections starts at the section's first line.
+            val sectionFocus = remember { List(InfoSection.entries.size) { i -> if (i == 0) first else FocusRequester() } }
+            val firstLine = remember(section) { FirstLine() }
             Row(Modifier.fillMaxSize()) {
-                Column(Modifier.width(220.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    Modifier.width(220.dp)
+                        .focusProperties { enter = { sectionFocus.getOrNull(section) ?: FocusRequester.Default } }
+                        .focusGroup(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     InfoSection.entries.forEachIndexed { i, s ->
                         // Moving onto a section shows it (no need to press OK), as in Settings.
-                        SectionButton(s.title, i == section, if (i == 0) first else null, onFocus = { section = i }) { section = i }
+                        SectionButton(s.title, i == section, sectionFocus[i], onFocus = { section = i }) { section = i }
                     }
                 }
                 Spacer(Modifier.width(28.dp))
-                SectionBody(d, InfoSection.entries[section], Modifier.weight(1f).fillMaxSize())
+                SectionBody(
+                    d, InfoSection.entries[section],
+                    Modifier.weight(1f).fillMaxSize()
+                        .focusProperties {
+                            enter = { dir ->
+                                if (dir == androidx.compose.ui.focus.FocusDirection.Right && firstLine.attached) firstLine.requester
+                                else FocusRequester.Default
+                            }
+                        }
+                        .focusGroup(),
+                    firstLine,
+                )
             }
         }
     }
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+}
+
+/** A section's first line, for Right from the sections (only while it's on screen). */
+private class FirstLine {
+    val requester = FocusRequester()
+    var attached = false
 }
 
 @Composable
@@ -220,8 +249,8 @@ private fun SectionButton(title: String, selected: Boolean, focusRequester: Focu
 
 /** One line of a section: focusable, so the remote can move down a long section and it scrolls. */
 @Composable
-private fun InfoLine(label: String, value: String) {
-    Focusable(onClick = {}, shape = RoundedCornerShape(12.dp), scale = 1.01f, ring = false, modifier = Modifier.fillMaxWidth()) { focused ->
+private fun InfoLine(label: String, value: String, focusRequester: FocusRequester? = null) {
+    Focusable(onClick = {}, focusRequester = focusRequester, shape = RoundedCornerShape(12.dp), scale = 1.01f, ring = false, modifier = Modifier.fillMaxWidth()) { focused ->
         Box(Modifier.fillMaxWidth().background(if (focused) Color.White else VF.Glass).padding(horizontal = 16.dp, vertical = 10.dp)) {
             Fact(label, value, focused = focused)
         }
@@ -229,7 +258,7 @@ private fun InfoLine(label: String, value: String) {
 }
 
 @Composable
-private fun SectionBody(d: Details, s: InfoSection, modifier: Modifier) {
+private fun SectionBody(d: Details, s: InfoSection, modifier: Modifier, firstLine: FirstLine? = null) {
     val graph = LocalContext.current.graph
     val l = LocalLayout.current
     val lines: List<Pair<String, String>> = when (s) {
@@ -243,7 +272,14 @@ private fun SectionBody(d: Details, s: InfoSection, modifier: Modifier) {
     }
     LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = l.safeV + 24.dp)) {
         if (lines.isEmpty()) item { Text("Nothing on TMDb for this yet.", color = VF.TextDim, fontSize = l.body) }
-        items(lines) { (label, value) -> Box(Modifier.widthIn(max = 980.dp)) { InfoLine(label, value) } }
+        itemsIndexed(lines) { i, (label, value) ->
+            val fr = if (i == 0 && firstLine != null) firstLine.requester else null
+            if (fr != null) androidx.compose.runtime.DisposableEffect(firstLine) {
+                firstLine!!.attached = true
+                onDispose { firstLine.attached = false }
+            }
+            Box(Modifier.widthIn(max = 980.dp)) { InfoLine(label, value, fr) }
+        }
     }
 }
 
