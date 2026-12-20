@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.1.128",
+    "date": "2026-12-20",
+    "notes": [
+      "WeTrakr lists in Search now show for people who linked WeTrakr",
+      "WeTrakr lists from Search load as you scroll, so big lists open faster",
+      "WeTrakr: changes from other devices are picked up with far fewer requests, and none are missed if they arrive a few seconds late",
+      "WeTrakr: resume points update right after you stop watching, without reading them all again",
+      "Log submission refinements"
+    ]
+  },
+  {
     "version": "0.1.127",
     "date": "2026-12-20",
     "notes": [

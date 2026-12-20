@@ -87,8 +87,8 @@ fun SearchTab() {
         publicLists = kotlinx.coroutines.coroutineScope {
             val trakt = async { runCatching { graph.trakt.searchLists(q) }.getOrDefault(emptyList()) }
             val mdb = async { if (graph.mdblist.linked) runCatching { graph.mdblist.searchLists(q) }.getOrDefault(emptyList()) else emptyList() }
-            // WeTrakr's public lists use ValFlix's own app key, so they show whether or not WeTrakr is linked.
-            val wt = async { runCatching { graph.wetrakr.searchLists(q) }.getOrDefault(emptyList()) }
+            // WeTrakr's public lists: only for people who linked WeTrakr (they come out of ValFlix's shared allowance).
+            val wt = async { if (graph.wetrakr.linked) runCatching { graph.wetrakr.searchLists(q) }.getOrDefault(emptyList()) else emptyList() }
             listOf("Trakt lists" to trakt.await(), "MDBList lists" to mdb.await(), "WeTrakr lists" to wt.await()).filter { it.second.isNotEmpty() }
         }
     }
@@ -632,6 +632,8 @@ fun GridScreen(title: String, sourceId: String) {
     var done by data::done
     var lastOpened by rememberSaveable(sourceId) { mutableStateOf<String?>(null) }
     val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    // A public WeTrakr list (from Search) loads 100 titles at a time.
+    val wtPublic = sourceId.removePrefix("list:wetrakr:").takeIf { it != sourceId && it.startsWith(com.adamsbuilds.valflix.accounts.WeTrakr.PUBLIC) }
     // One of your own Trakt lists: its cards can be taken off it.
     var ownList by remember(sourceId) {
         mutableStateOf(
@@ -644,7 +646,7 @@ fun GridScreen(title: String, sourceId: String) {
     // One of your MDBList or PunchPlay lists (list:<service>:<id>): its cards can be taken off it too.
     LaunchedEffect(sourceId) {
         val parts = sourceId.split(":", limit = 3)
-        if (parts.size == 3 && parts[0] == "list") {
+        if (parts.size == 3 && parts[0] == "list" && !parts[2].startsWith(com.adamsbuilds.valflix.accounts.WeTrakr.PUBLIC)) {
             val service = graph.listService(parts[1])?.takeIf { it.linked } ?: return@LaunchedEffect
             ownList = runCatching { service.myLists() }.getOrDefault(emptyList()).firstOrNull { it.id == parts[2] }
         }
@@ -695,6 +697,16 @@ fun GridScreen(title: String, sourceId: String) {
                     val got = runCatching { graph.tmdb.basics(batch) }.getOrDefault(emptyList())
                     done += batch.size
                     items.addAll(got)
+                } else if (done >= all.size && last >= have - 24 && wtPublic != null && data.more) {
+                    // A public WeTrakr list: its next 100 titles only when you scroll near the end.
+                    val next = runCatching { graph.wetrakr.publicPage(wtPublic, data.page + 1) }.getOrNull()
+                    if (next == null) data.more = false
+                    else {
+                        data.page++
+                        data.more = next.second
+                        val fresh = next.first.filter { it !in all }
+                        if (fresh.isNotEmpty()) refs = all + fresh
+                    }
                 }
             }
     }
@@ -728,6 +740,9 @@ internal class GridData {
     val items = androidx.compose.runtime.mutableStateListOf<MediaItem>()
     var done by androidx.compose.runtime.mutableIntStateOf(0)
     var removed by androidx.compose.runtime.mutableIntStateOf(0)
+    /** A list loaded a page at a time (public WeTrakr lists): the last page read, and whether there's another. */
+    var page = 1
+    var more = true
 }
 
 internal object GridCache {

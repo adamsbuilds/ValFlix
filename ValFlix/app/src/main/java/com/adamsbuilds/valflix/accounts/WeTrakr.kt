@@ -380,6 +380,21 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
     @Volatile private var sectionsHeld: String? = null
 
     @Volatile private var poolSlow = false
+    /** The last check saw a change the journal doesn't show yet. */
+    @Volatile private var journalBehind = false
+
+    private fun isoMs(s: String?): Long? = s?.let {
+        runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull()
+            ?: runCatching { java.time.OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull()
+    }
+
+    /** The newest time anywhere in a last-activities section. */
+    private fun newestIn(v: Any?): Long = when (v) {
+        is JSONObject -> v.keys().asSequence().maxOfOrNull { newestIn(v.opt(it)) } ?: 0L
+        is JSONArray -> (0 until v.length()).maxOfOrNull { newestIn(v.opt(it)) } ?: 0L
+        is String -> isoMs(v) ?: 0L
+        else -> 0L
+    }
 
     private suspend fun activitiesStamp(): String? {
         val now = System.currentTimeMillis()
@@ -395,6 +410,12 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         if (sectionsHeld == null && sectionsAt != 0L && now - sectionsAt < 30_000L) return null
         val o = if (!linked) null else get("sync/last_activities").takeIf { it.ok }?.obj()
         o?.let { a -> sample("last activities keys") { a.keys().asSequence().joinToString() } }
+        // A change newer than journal_visible_until isn't in the journal yet (it shows about 5 s later).
+        journalBehind = o?.let { a ->
+            val visible = isoMs(a.str("journal_visible_until")) ?: return@let false
+            val newest = listOf("movies", "shows", "episodes").maxOfOrNull { newestIn(a.opt(it)) } ?: 0L
+            newest > visible
+        } ?: false
         sectionsAt = now
         sectionsHeld = o?.let { a -> listOf("movies", "shows", "episodes").joinToString("|") { a.opt(it)?.toString().orEmpty() }.hashCode().toString() }
         return sectionsHeld
@@ -426,14 +447,24 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         // else changes, or after 5 minutes).
         journalTried?.let { (s, at) -> if (s == stamp && System.currentTimeMillis() - at < 5 * 60_000L) return@withLock held }
         journalTried = stamp to System.currentTimeMillis()
+        val behind = journalBehind
         when (applyJournal(held)) {
-            true -> { held.stamp = stamp; held.version++; saveStore(held); journalTried = null; held }
+            true -> {
+                if (journalApplied > 0) held.version++
+                // Not in the journal yet: what's there is kept, the rest is read on a check in about 10 s.
+                if (behind) { sectionsAt = System.currentTimeMillis() - 5 * 60_000L + 10_000L; AppLog.i("wetrakr", "journal: a change isn't in it yet, looking again shortly") }
+                else held.stamp = stamp
+                // (A failed or early try waits: the next one comes after the 10 s, not on every screen meanwhile.)
+                journalTried = if (behind) stamp to (System.currentTimeMillis() - 5 * 60_000L + 10_000L) else null
+                saveStore(held); held
+            }
             false -> full(held)?.also { journalTried = null } ?: held
             null -> held
         }
     }
 
     @Volatile private var fullFailedAt = 0L
+    @Volatile private var journalApplied = 0
     /** The last change the journal was asked about, and when (so a failed try isn't repeated at once). */
     @Volatile private var journalTried: Pair<String, Long>? = null
 
@@ -488,6 +519,10 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
                 return false
             }
             rows.firstOrNull()?.let { e -> sample("journal entry") { e.keys().asSequence().joinToString() } }
+            // Which kinds of change WeTrakr writes (category / status / type, no titles), to map them exactly.
+            if (rows.isNotEmpty()) sample("journal values") {
+                rows.map { "${it.str("category")}/${it.str("action") ?: it.str("status")}/${it.str("type")}" }.distinct().take(12).joinToString()
+            }
             for (e in rows) {
                 if (!applyEntry(st, e)) needFull = true
                 e.str("action_at")?.let { newest = it }
@@ -500,14 +535,28 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         if (needFull) { AppLog.i("wetrakr", "journal: $applied changes, one it can't spell out (a play taken away): reading the library in full"); return false }
         st.mark = newest
         if (applied > 0) AppLog.i("wetrakr", "journal: $applied changes applied")
+        journalApplied = applied
         return true
     }
 
     /** One journal entry. False when it can't be applied exactly (then the library is read in full). */
+    /** What an entry did: added (true), removed (false), or can't tell (null). WeTrakr names it "status". */
+    private fun addedOf(e: JSONObject, category: String): Boolean? {
+        val raw = (e.str("action") ?: e.str("status") ?: e.str("event") ?: e.str("change")).orEmpty().lowercase()
+        return when {
+            raw.isEmpty() -> null
+            "remov" in raw || "delet" in raw || raw == "left" || raw == "unwatched" -> false
+            "add" in raw || "updat" in raw || "creat" in raw || raw == "entered" || raw == category -> true
+            else -> null
+        }
+    }
+
     private fun applyEntry(st: Store, e: JSONObject): Boolean {
         val category = e.str("category").orEmpty().lowercase()
-        val action = (e.str("action") ?: e.str("event")).orEmpty().lowercase()
-        val added = action == "added" || action == "updated"
+        val added = addedOf(e, category) ?: run {
+            AppLog.i("wetrakr", "journal: can't tell what \"$category / ${(e.str("action") ?: e.str("status") ?: e.str("event")).orEmpty()}\" did")
+            return false
+        }
         val type = typeOf(e)
         val at = timeOf(e, "watched_at", "tracked_at", "action_at").takeIf { it > 0 } ?: System.currentTimeMillis()
         val id = tmdbOf(e)
@@ -780,9 +829,23 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         val ok = if (pct >= 80.0 || live) send("POST", "scrobble/stop", body()).ok
         else send("POST", "scrobble/start", body()).ok && send("POST", "scrobble/pause", body()).ok
         if (ok && pct >= 80.0) watchedHere(event.type, event.tmdbId, event.season, event.episode)
-        // The resume points are read again next time (two requests).
-        playingFor = -1
+        // The resume point is set here (WeTrakr now has it the same), instead of reading them all again.
+        if (ok) playedHere(event, if (pct >= 80.0) null else pct) else playingFor = -1
         return ok
+    }
+
+    /** A resume point as WeTrakr now has it after a stop: [pct] paused there, or gone (null, watched). */
+    private fun playedHere(event: WatchEvent, pct: Double?) {
+        val held = playingHeld ?: run { playingFor = -1; return }
+        val mine = { o: JSONObject -> tmdbOf(o) == event.tmdbId && (event.type == MediaType.MOVIE || sxe(o) == (event.season to event.episode)) }
+        val row = pct?.let {
+            val o = JSONObject().put("playback", JSONObject().put("status", "paused").put("progress_percent", it).put("tracked_at", isoNow()))
+            if (event.type == MediaType.MOVIE) o.put("type", "movie").put("ids", JSONObject().put("tmdb", event.tmdbId))
+            else o.put("type", "episode").put("show_ids", JSONObject().put("tmdb", event.tmdbId))
+                .put("season_number", event.season ?: 0).put("number", event.episode ?: 0)
+        }
+        playingHeld = held.filterNot(mine) + listOfNotNull(row)
+        playingFor = store?.version ?: -1
     }
 
     /** The title this playback opened a now-playing session for on WeTrakr. */
@@ -880,8 +943,10 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
     /** Public WeTrakr lists matching [query] (works without linking WeTrakr). Kept 30 minutes per search. */
     override suspend fun searchLists(query: String): List<TraktList> {
         val q = query.trim().lowercase()
-        if (q.length < 3 || clientId.isBlank()) return emptyList()
-        searchHeld[q]?.takeIf { System.currentTimeMillis() - it.first < 30 * 60_000L }?.let { return it.second }
+        // Only for people who linked WeTrakr: each linked user adds to ValFlix's shared daily allowance, and
+        // these come out of it too.
+        if (!linked || q.length < 3 || clientId.isBlank()) return emptyList()
+        searchHeld[q]?.takeIf { System.currentTimeMillis() - it.first < DAY }?.let { return it.second }
         val r = appGet("search?filter_type=list&q=${q.urlEncode()}&limit=20")
         if (!r.ok) return emptyList()
         sample("list search answer") { shapeOf(r) }
@@ -904,17 +969,26 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         return out
     }
 
-    /** A public list's titles, 100 a page, kept an hour. */
-    private suspend fun publicItems(listId: String): List<Ref> {
-        listItemsHeld[listId]?.takeIf { System.currentTimeMillis() - it.first < 60 * 60_000L }?.let { return it.second }
-        val wid = listId.removePrefix(PUBLIC)
-        val rows = paged("lists/${wid.urlEncode()}/items/all", maxPages = 20) { appGet(it) } ?: return listItemsHeld[listId]?.second.orEmpty()
+    /** A public list's first page (100 titles); the grid asks for more with [publicPage] as you scroll. */
+    private suspend fun publicItems(listId: String): List<Ref> = publicPage(listId, 1)?.first.orEmpty()
+
+    private val pagesHeld = java.util.concurrent.ConcurrentHashMap<String, Triple<Long, List<Ref>, Boolean>>()
+
+    /** One page (100 titles) of a public list, and whether there's another. Kept a day. Null when it couldn't be read. */
+    suspend fun publicPage(listId: String, page: Int): Pair<List<Ref>, Boolean>? {
+        if (!listId.startsWith(PUBLIC) || page !in 1..50) return null
+        val key = "$listId#$page"
+        pagesHeld[key]?.takeIf { System.currentTimeMillis() - it.first < DAY }?.let { return it.second to it.third }
+        val r = appGet("lists/${listId.removePrefix(PUBLIC).urlEncode()}/items/all?limit=100&page=$page")
+        if (!r.ok) return null
+        val rows = rowsOf(r) ?: return null
         rows.firstOrNull()?.let { f -> sample("public list item keys") { keysOf(f) } }
-        return rows.mapNotNull { o -> val t = kindOf(o) ?: return@mapNotNull null; tmdbOf(o)?.let { t to it } }.distinct()
-            .also {
-                listItemsHeld[listId] = System.currentTimeMillis() to it
-                AppLog.i("wetrakr", "public list: ${it.size} titles from ${rows.size} items")
-            }
+        val refs = rows.mapNotNull { o -> val t = kindOf(o) ?: return@mapNotNull null; tmdbOf(o)?.let { t to it } }.distinct()
+        val pages = r.header("x-pagination-page-count")?.toIntOrNull() ?: 1
+        val more = rows.isNotEmpty() && page < pages
+        pagesHeld[key] = Triple(System.currentTimeMillis(), refs, more)
+        AppLog.i("wetrakr", "public list: page $page of $pages, ${refs.size} titles")
+        return refs to more
     }
 
     override suspend fun myLists(): List<TraktList> {
@@ -975,5 +1049,6 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
     companion object {
         /** The id prefix of a public list (someone else's, from Search): "public-123". */
         const val PUBLIC = "public-"
+        private const val DAY = 24 * 60 * 60_000L
     }
 }
