@@ -151,12 +151,14 @@ fun SmoothVertical(content: @Composable () -> Unit) {
  * [SmoothVertical] for grids of cards: moving left and right along a line of cards asks the grid to
  * show each newly focused card, mid-way through its grow animation, and those few-pixel nudges made
  * the whole grid bounce. They're ignored ([steady]); moving up or down a line is always a bigger move.
+ * While [state] is still gliding to a new line they're not ignored: stopping the glide dead there
+ * made it overshoot and come back, the bounce on the first move along each new line.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun SteadyVertical(content: @Composable () -> Unit) {
+fun SteadyVertical(state: androidx.compose.foundation.gestures.ScrollableState, content: @Composable () -> Unit) {
     val base = androidx.compose.foundation.gestures.LocalBringIntoViewSpec.current
-    val spec = remember(base) { steady(base) }
+    val spec = remember(base, state) { steady(base) { state.isScrollInProgress } }
     androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides spec, content = content)
 }
 
@@ -191,15 +193,16 @@ fun pinToTop(leadPx: Float): BringIntoViewSpec = object : BringIntoViewSpec {
 
 /**
  * Wraps a scroll spec so the small nudges caused by a card's grow animation are ignored:
- * moving along a row then never makes the page bounce up and down.
+ * moving along a row then never makes the page bounce up and down. When [moving] says a scroll is
+ * still under way, the real distance is kept, so the glide finishes instead of being stopped short.
  */
 @OptIn(ExperimentalFoundationApi::class)
-fun steady(base: BringIntoViewSpec): BringIntoViewSpec = object : BringIntoViewSpec {
+fun steady(base: BringIntoViewSpec, moving: () -> Boolean = { false }): BringIntoViewSpec = object : BringIntoViewSpec {
     @Suppress("OVERRIDE_DEPRECATION")
     override val scrollAnimationSpec: androidx.compose.animation.core.AnimationSpec<Float> get() = SmoothScroll.spec
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
         val d = base.calculateScrollDistance(offset, size, containerSize)
-        return if (kotlin.math.abs(d) < size * 0.15f) 0f else d
+        return if (kotlin.math.abs(d) < size * 0.15f && !moving()) 0f else d
     }
 }
 
