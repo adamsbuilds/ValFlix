@@ -26,6 +26,10 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -347,6 +351,14 @@ internal fun TraktListRow(lists: List<com.adamsbuilds.valflix.accounts.TraktList
 }
 
 /** Titles as a wall of cards, in the card style and size picked in Settings (posters or landscape, Small or Large). */
+/** Where focus is in a [MediaGrid] and the column Up/Down keep to (the one you last moved to sideways). */
+private class GridKeys {
+    var focused = -1
+    var column = -1
+    var vertical = false
+    val requesters = HashMap<Int, FocusRequester>()
+}
+
 @Composable
 fun MediaGrid(
     items: List<MediaItem>,
@@ -361,24 +373,62 @@ fun MediaGrid(
     val width = if (l.posters) l.posterWidth else l.cardWidth
     // Only once per visit: scrolling away and back later mustn't pull focus to it again.
     var pendingRestore by remember(restoreKey) { mutableStateOf(restoreKey) }
+    val shown = remember(items) { items.distinctBy { it.key() } }
+    val g = remember { GridKeys() }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    fun columns(): Int = state.layoutInfo.visibleItemsInfo.filter { it.key != "header" && it.key != "footer" }.maxOfOrNull { it.column + 1 } ?: 1
     SteadyVertical(state) { LazyVerticalGrid(
         state = state,
         columns = GridCells.Adaptive(width),
         contentPadding = PaddingValues(start = l.edge, end = l.edge, bottom = l.safeV + 20.dp, top = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(l.gap),
         verticalArrangement = Arrangement.spacedBy(l.gap),
-        modifier = Modifier.fillMaxSize(),
+        // Up and Down go straight to the card in the same column, held down too: the grid's own focus
+        // search, once fast scrolling outran it, landed on whatever card was nearest.
+        modifier = Modifier.fillMaxSize().onPreviewKeyEvent { e ->
+            if (e.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            val down = e.key == androidx.compose.ui.input.key.Key.DirectionDown
+            val up = e.key == androidx.compose.ui.input.key.Key.DirectionUp
+            if (!down && !up) { g.vertical = false; return@onPreviewKeyEvent false }
+            g.vertical = true
+            val at = g.focused
+            if (at !in shown.indices) return@onPreviewKeyEvent false
+            val c = columns()
+            val col = if (g.column in 0 until c) g.column else at % c
+            val lineStart = at - at % c + if (down) c else -c
+            if (lineStart < 0 || lineStart >= shown.size) return@onPreviewKeyEvent false
+            // The last line can be short: then its last card.
+            val target = minOf(lineStart + col, shown.size - 1)
+            val fr = g.requesters[target] ?: return@onPreviewKeyEvent false
+            runCatching { fr.requestFocus() }.isSuccess
+        },
     ) {
         if (header != null) item(key = "header", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { header() }
-        items(items.distinctBy { it.key() }, key = { it.key() }) { item ->
+        itemsIndexed(shown, key = { _, it -> it.key() }) { pos, item ->
+            val fr = remember { FocusRequester() }
+            androidx.compose.runtime.DisposableEffect(fr, pos) {
+                g.requesters[pos] = fr
+                onDispose { if (g.requesters[pos] === fr) g.requesters.remove(pos) }
+            }
             val restore = pendingRestore != null && pendingRestore == item.key()
-            val fr = if (restore) remember { FocusRequester() } else null
-            if (fr != null) LaunchedEffect(Unit) {
+            if (restore) LaunchedEffect(Unit) {
                 delay(80)
                 if (runCatching { fr.requestFocus() }.isSuccess) pendingRestore = null
             }
-            if (l.posters) PosterCard(item, width, { onClick(item) }, focusRequester = fr)
-            else LandscapeCard(item, width, { onClick(item) }, focusRequester = fr)
+            Box(Modifier.onFocusChanged { f ->
+                if (!f.hasFocus) return@onFocusChanged
+                g.focused = pos
+                val c = columns()
+                if (!g.vertical || g.column !in 0 until c) { g.column = pos % c; return@onFocusChanged }
+                // Landed in another column (the line below wasn't on screen yet): over to the one you were in.
+                if (pos % c != g.column) {
+                    val target = pos - pos % c + g.column
+                    if (target < shown.size) g.requesters[target]?.let { scope.launch { runCatching { it.requestFocus() } } }
+                }
+            }) {
+                if (l.posters) PosterCard(item, width, { onClick(item) }, focusRequester = fr)
+                else LandscapeCard(item, width, { onClick(item) }, focusRequester = fr)
+            }
         }
         if (footer != null) item(key = "footer", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { footer() }
     } }

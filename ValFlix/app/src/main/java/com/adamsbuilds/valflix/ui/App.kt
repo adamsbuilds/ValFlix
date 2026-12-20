@@ -127,6 +127,16 @@ fun App() {
 
     BackHandler(enabled = stack.size > 1) { nav.back() }
 
+    // A page you closed opens fresh next time (at the top, focus where a new one puts it). One that's
+    // still underneath (you went on to its Info, collection, sources or a cast member) keeps its place.
+    val open = stack.map { it.key }.toSet()
+    val kept = remember { HashSet<String>() }
+    LaunchedEffect(open) {
+        (kept - open).forEach { if (it != Screen.Main.key) holder.removeState(it) }
+        kept.retainAll(open)
+        kept.addAll(open)
+    }
+
     // Opened from the TV's home row, TV search or a link: show that title; a search goes to Search.
     val launch = com.adamsbuilds.valflix.tv.Launch.request
     LaunchedEffect(launch) {
