@@ -395,7 +395,16 @@ class PlayerActivity : ComponentActivity() {
 
         playerListener = object : Player.Listener {
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
-                if (reason == Player.DISCONTINUITY_REASON_SEEK) lastSeekAt = System.currentTimeMillis()
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    lastSeekAt = System.currentTimeMillis()
+                    // A jump while playing: Now Playing's progress moves to it.
+                    if (liveSent == true) liveUpdate(force = true)
+                }
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                // Paused or resumed by you (not a stall: that keeps playWhenReady on).
+                if (liveSent != null) liveUpdate()
             }
 
             override fun onPlaybackStateChanged(state: Int) {
@@ -427,6 +436,8 @@ class PlayerActivity : ComponentActivity() {
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 osd.playing = isPlaying
+                // Really playing for the first time: Now Playing starts.
+                if (isPlaying && liveSent == null) liveUpdate()
                 // Paused: keep the controls up.
                 if (!isPlaying && cur().playbackState == Player.STATE_READY && osd.nextCard == null) showOsd()
             }
@@ -2535,11 +2546,40 @@ class PlayerActivity : ComponentActivity() {
         return if (lastDur > 0) lastPos to lastDur else null
     }
 
+    /** What Now Playing was last told: playing, paused, or nothing yet (null). */
+    private var liveSent: Boolean? = null
+    private var liveJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * Tells the services that follow along live (WeTrakr's Now Playing) that playback started, paused,
+     * resumed or jumped. Waits 2.5 s for things to settle (a quick pause and play, a run of jumps) and
+     * sends only a change, or the new spot after a jump ([force]).
+     */
+    private fun liveUpdate(force: Boolean = false) {
+        if (trailer || tmdbId < 0 || superseded || reported || castTarget != null) return
+        liveJob?.cancel()
+        liveJob = scope.launch {
+            delay(2_500)
+            if (reported || superseded) return@launch
+            val p = player ?: return@launch
+            val playing = p.playWhenReady
+            if (!force && liveSent == playing) return@launch
+            if (liveSent == null && !playing) return@launch
+            val (pos, dur) = spot() ?: return@launch
+            if (dur <= 0) return@launch
+            liveSent = playing
+            val event = WatchEvent(type, tmdbId, season, episode, pos * 100.0 / dur, pos, dur)
+            val providers = graph.providers
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { runCatching { providers.playing(event, playing) } }
+        }
+    }
+
     private fun reportWatch() {
         // Unmatched cloud files (negative ids) aren't a title any service knows.
         if (reported || trailer || tmdbId < 0 || superseded) return
         val (pos, dur) = spot() ?: return
         reported = true
+        liveJob?.cancel()
         // Stopped at the credits: sent as fully watched, so the watch provider marks it watched too.
         val pct = if (isFinished(pos, dur)) 100.0 else pos * 100.0 / dur
         val event = WatchEvent(type, tmdbId, season, episode, pct, if (pct >= 100.0) dur else pos, dur)

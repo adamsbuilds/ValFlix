@@ -107,11 +107,19 @@ object RateGuard {
     /** The service name a host belongs to (its own host when it has no lane). */
     fun serviceOf(url: String): String { val h = hostOf(url); return laneFor(h)?.service ?: h }
 
+    /**
+     * Marks requests sent with the app's key only, no user signed in (WeTrakr's public lists): they count
+     * against the app, not a user, so they're counted, limited and paused apart ("WeTrakr app").
+     */
+    object AppOnly : kotlin.coroutines.AbstractCoroutineContextElement(AppOnlyKey)
+    object AppOnlyKey : kotlin.coroutines.CoroutineContext.Key<AppOnly>
+
     /** Runs one request for [url] inside its service's limits. */
     suspend fun run(url: String, write: Boolean, send: suspend () -> HttpResult): HttpResult {
         val host = hostOf(url)
         val lane = laneFor(host)
-        val key = lane?.service ?: host
+        val appOnly = kotlin.coroutines.coroutineContext[AppOnlyKey] != null
+        val key = (lane?.service ?: host) + if (appOnly && lane != null) " app" else ""
         // The sign-in addresses (WeTrakr's /oauth/…) aren't held by a pause: linking again, or renewing the
         // sign-in, must still work while the account's own allowance is used up.
         val signIn = "/oauth/" in url
@@ -122,7 +130,7 @@ object RateGuard {
             val now = System.currentTimeMillis()
             val left = p.until - now
             if (left > 0) {
-                val tryNow = key == "WeTrakr" && p.daily && synchronized(p) {
+                val tryNow = key.startsWith("WeTrakr") && p.daily && synchronized(p) {
                     (now - p.probedAt >= PROBE_MS).also { if (it) p.probedAt = now }
                 }
                 if (tryNow) {
@@ -198,7 +206,7 @@ object RateGuard {
     private val allowanceSeen = ConcurrentHashMap<String, Long>()
 
     /** Services with a daily allowance, whose requests are counted by address for the log report. */
-    private val counted = setOf("Simkl", "MDBList", "WeTrakr")
+    private val counted = setOf("Simkl", "MDBList", "WeTrakr", "WeTrakr app")
     private val requestCounts = ConcurrentHashMap<String, ConcurrentHashMap<String, Int>>()
 
     private fun count(service: String, url: String, write: Boolean) {
@@ -262,7 +270,7 @@ object RateGuard {
             ?: traktLimits?.optLong("limit", 0L)?.takeIf { it > 0 }
             ?: lead("ratelimit-limit")
         // A lane that follows the account's limit: space requests to fit it, with 10% to spare.
-        if (lane != null && lane.followsLimit && accountLimits && limit != null && limit in 1..100_000) {
+        if (lane != null && lane.followsLimit && accountLimits && key == lane.service && limit != null && limit in 1..100_000) {
             val gap = (60_000.0 * 1.1 / limit).toLong().coerceIn(40L, 2_000L)
             val was = if (write) lane.seenWriteLimit else lane.seenReadLimit
             if (was != limit) {
@@ -278,13 +286,20 @@ object RateGuard {
                 val left = r.header("$prefix-remaining")?.trim()?.toLongOrNull() ?: return
                 val of = r.header("$prefix-limit")?.trim()?.toLongOrNull()
                 allowanceNow[label] = Triple(left, of ?: -1L, now)
-                if (prefix == "x-app-quota") appPool = left to of
+                if (prefix == "x-app-quota" && key == "WeTrakr") appPool = left to of
                 val step = left / 50
                 val was = allowanceSeen.put(label, step)
                 if (was == null || was != step) AppLog.i("limits", "$label: $left${of?.let { " of $it" } ?: ""} requests left today $what")
             }
-            daily("x-quota", lane.service, "for this account")
-            if (lane.service == "WeTrakr") {
+            if (key == "WeTrakr app") {
+                // The app's own requests (no user): whatever daily counts they carry, logged under their own names.
+                daily("x-quota", "WeTrakr app", "for requests without a sign-in")
+                daily("x-app-quota", "WeTrakr app shared", "(seen on a request without a sign-in)")
+                if (limitNamesLogged.add(key)) AppLog.i("limits", "WeTrakr app limit headers: " +
+                    r.headers.entries.filter { (k, _) -> "quota" in k || "ratelimit" in k || k == "retry-after" }
+                        .sortedBy { it.key }.joinToString { "${it.key}: ${it.value}" })
+            } else daily("x-quota", lane.service, "for this account")
+            if (key == "WeTrakr") {
                 daily("x-app-quota", "WeTrakr shared", "for all ValFlix users together")
                 daily("x-app-user-quota", "WeTrakr yours", "for this user in ValFlix")
                 // Once a run: which limit headers WeTrakr sends (names only), in case they change.
@@ -314,7 +329,7 @@ object RateGuard {
         val body = r.body.take(300)
         val daily = isDaily(key, r)
         // WeTrakr: every limit header it sent with the refusal, so a log shows which limit it was.
-        if (key == "WeTrakr") AppLog.w("limits", "WeTrakr refused (HTTP ${r.code}) · " +
+        if (key.startsWith("WeTrakr")) AppLog.w("limits", "$key refused (HTTP ${r.code}) · " +
             r.headers.entries.filter { (k, _) -> k.lowercase().let { "quota" in it || "ratelimit" in it || it == "retry-after" } }
                 .sortedBy { it.key.lowercase() }.joinToString { "${it.key.lowercase()}: ${it.value}" }.ifBlank { "no limit headers" })
         val waitMs = when {
@@ -339,7 +354,8 @@ object RateGuard {
         if (key != "WeTrakr") return null
         return when {
             r.header("x-app-quota-remaining")?.trim() == "0" || r.body.contains("APP_QUOTA_EXCEEDED") -> SHARED
-            r.header("x-app-user-quota-remaining")?.trim() == "0" || r.header("x-quota-remaining")?.trim() == "0" -> OWN
+            // The account's own X-Quota is a test count WeTrakr doesn't enforce yet: only this user's part of ValFlix's.
+            r.header("x-app-user-quota-remaining")?.trim() == "0" -> OWN
             else -> null
         }
     }
@@ -357,7 +373,8 @@ object RateGuard {
         "MDBList" -> quotaRefusal(key, r) || r.body.contains("daily", ignoreCase = true)
         // WeTrakr's daily allowances (ValFlix's shared pool: 300 per linked user, at least 4,000; each user's
         // part of it; and each account's own), reset at midnight UTC.
-        "WeTrakr" -> r.body.contains("QUOTA_EXCEEDED") || r.header("x-quota-remaining")?.trim() == "0" ||
+        // (The account's own X-Quota is a test count WeTrakr doesn't enforce: an account at 0 still gets answers.)
+        "WeTrakr", "WeTrakr app" -> r.body.contains("QUOTA_EXCEEDED") ||
             r.header("x-app-quota-remaining")?.trim() == "0" || r.header("x-app-user-quota-remaining")?.trim() == "0" ||
             (retryAfterMs(r) ?: 0L) > 3_600_000L
         "OpenSubtitles" -> r.body.contains("download", ignoreCase = true) && r.body.contains("limit", ignoreCase = true)
@@ -402,6 +419,8 @@ object RateGuard {
         told[key] = now
         val text = when {
             daily && key == "OpenSubtitles" -> "OpenSubtitles' daily download limit is reached. Sign in to OpenSubtitles in Settings for more."
+            daily && key == "WeTrakr app" -> "WeTrakr's public lists are unavailable until " +
+                java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(pauses[key]?.until ?: now)) + "."
             daily && key == "WeTrakr" -> {
                 val at = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(pauses[key]?.until ?: now))
                 when (reason) {

@@ -125,6 +125,7 @@ class WatchProviders(
         val pct = "%.0f%%".format(java.util.Locale.US, event.progressPct)
         // Backed out straight away: nothing worth recording (services refuse it anyway).
         if (event.progressPct < 1.0) {
+            writeTargets().forEach { t -> runCatching { t.dropLive(event) } }
             com.adamsbuilds.valflix.core.AppLog.i("watch", "${current.name}: stopped ${what(event.type, event.tmdbId, event.season, event.episode)} at $pct -> not sent (under 1%)")
             return
         }
@@ -132,6 +133,11 @@ class WatchProviders(
             val ok = runCatching { t.scrobble(event) }.getOrDefault(false)
             note(t, "stopped ${what(event.type, event.tmdbId, event.season, event.episode)} at $pct", ok)
         }
+    }
+
+    /** While playing: to the services that follow along live (WeTrakr's Now Playing). */
+    suspend fun playing(event: WatchEvent, playing: Boolean) {
+        writeTargets().forEach { t -> runCatching { t.playing(event, playing) } }
     }
 
     companion object {

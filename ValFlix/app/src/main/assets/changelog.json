@@ -1,5 +1,17 @@
 [
   {
+    "version": "0.1.127",
+    "date": "2026-12-20",
+    "notes": [
+      "Search: public WeTrakr lists now show up next to Trakt and MDBList lists, even if you haven't linked WeTrakr",
+      "WeTrakr: Now Playing on wetrakr.com follows along while you watch, including pausing, resuming and skipping",
+      "WeTrakr: fixed extra requests while keeping up with changes from other devices",
+      "WeTrakr: your username now shows in Settings › Accounts",
+      "WeTrakr: a short busy moment no longer pauses it for the rest of the day",
+      "Log submission refinements"
+    ]
+  },
+  {
     "version": "0.1.126",
     "date": "2026-12-20",
     "notes": [
