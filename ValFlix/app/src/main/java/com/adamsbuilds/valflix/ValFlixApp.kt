@@ -95,7 +95,17 @@ object CrashLog {
     /** The saved crash report, if ValFlix crashed since it was last shown. */
     fun read(context: Context): String? = file(context).takeIf { it.exists() }?.readText()?.ifBlank { null }
 
-    fun clear(context: Context) { file(context).delete() }
+    /** Shown: kept for a day as the one a log includes (it used to be deleted, so a log sent after it had none). */
+    fun clear(context: Context) {
+        val shown = java.io.File(context.filesDir, "last_crash_shown.txt")
+        shown.delete()
+        if (!file(context).renameTo(shown)) file(context).delete()
+    }
+
+    /** The last crash for a log: one not shown yet, or one shown in the last day. */
+    fun forLog(context: Context): String? = read(context)
+        ?: java.io.File(context.filesDir, "last_crash_shown.txt").takeIf { it.exists() && System.currentTimeMillis() - it.lastModified() < 24 * 3_600_000L }
+            ?.readText()?.ifBlank { null }
 }
 
 class AppGraph(context: Context) {

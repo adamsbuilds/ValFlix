@@ -109,8 +109,11 @@ object RateGuard {
         val host = hostOf(url)
         val lane = laneFor(host)
         val key = lane?.service ?: host
+        // The sign-in addresses (WeTrakr's /oauth/…) aren't held by a pause: linking again, or renewing the
+        // sign-in, must still work while the account's own allowance is used up.
+        val signIn = "/oauth/" in url
         // Paused: wait a short pause out, answer a long one at once.
-        pauses[key]?.takeIf { !(write && it.readsOnly) }?.let { p ->
+        if (!signIn) pauses[key]?.takeIf { !(write && it.readsOnly) }?.let { p ->
             val left = p.until - System.currentTimeMillis()
             if (left > 0) {
                 if (left > 2_500) return paused(key, p, left)
@@ -119,7 +122,7 @@ object RateGuard {
             pauses.remove(key, p)
         }
         // The sign-in addresses (WeTrakr's /oauth/…) have limits of their own (5 codes in 15 minutes), not the account's.
-        val accountLimits = "/oauth/" !in url
+        val accountLimits = !signIn
         if (lane == null) return after(key, null, write, send())
         if (key in counted) count(key, url, write)
         return lane.permits.withPermit {
@@ -168,7 +171,7 @@ object RateGuard {
     private val allowanceSeen = ConcurrentHashMap<String, Long>()
 
     /** Services with a daily allowance, whose requests are counted by address for the log report. */
-    private val counted = setOf("Simkl", "MDBList")
+    private val counted = setOf("Simkl", "MDBList", "WeTrakr")
     private val requestCounts = ConcurrentHashMap<String, ConcurrentHashMap<String, Int>>()
 
     private fun count(service: String, url: String, write: Boolean) {
@@ -236,7 +239,13 @@ object RateGuard {
         if (lane != null) {
             val qLeft = r.header("x-quota-remaining")?.toLongOrNull()
             val qLimit = r.header("x-quota-limit")?.toLongOrNull()
-            if (qLeft != null && qLimit != null && qLimit > 0) allowanceNow["${lane.service} (test phase, not enforced)"] = Triple(qLeft, qLimit, now)
+            if (qLeft != null && qLimit != null && qLimit > 0) {
+                allowanceNow[lane.service] = Triple(qLeft, qLimit, now)
+                // Logged every 50 used (and on each new run), so a log shows how fast it goes.
+                val step = qLeft / 50
+                val was = allowanceSeen.put(lane.service, step)
+                if (was == null || was != step) AppLog.i("limits", "${lane.service}: $qLeft of $qLimit requests left today for this account")
+            }
         }
         if (traktLimits != null && !r.ok) AppLog.w("limits", "${lane?.service ?: key} limits: $traktLimits")
         // Daily allowances (Simkl, MDBList): logged every 50 used, and on each new run, so a log shows how
@@ -255,10 +264,13 @@ object RateGuard {
             lane.slowUntil = reset
         }
         if (r.code != 429 && !quotaRefusal(key, r)) return r
+        // A refused sign-in call doesn't pause the account's requests (or the other way round).
+        if (!accountLimits) return r
         val body = r.body.take(300)
         val daily = isDaily(key, r)
         val waitMs = when {
-            daily -> retryAfterMs(r) ?: resetAt(r)?.minus(now) ?: untilMidnightEastern()
+            daily -> retryAfterMs(r) ?: r.header("x-quota-reset")?.trim()?.toLongOrNull()?.times(1000)
+                ?: resetAt(r)?.minus(now) ?: untilMidnightEastern()
             // Simkl's per-second burst: about a second (its Retry-After is only for the daily allowance).
             key == "Simkl" && body.contains("rate_limit") -> 1_000L
             else -> retryAfterMs(r) ?: resetAt(r)?.minus(now)
@@ -267,7 +279,8 @@ object RateGuard {
         }.coerceIn(1_000L, 24 * 3_600_000L)
         val reason = if (daily) "daily allowance used up" else "too many requests (HTTP ${r.code}${if (body.contains("1015")) ", Cloudflare 1015" else ""})"
         pauses[key] = Pause(now + waitMs, reason, daily)
-        AppLog.w("limits", "$key: $reason, paused ${waitMs / 1000} s" + if (write) " (a write)" else "")
+        AppLog.w("limits", "$key: $reason, paused ${waitMs / 1000} s" + (if (write) " (a write)" else "") +
+            " · ${body.replace('\n', ' ').take(160)}")
         if (waitMs > 2_500) tell(key, daily)
         return r
     }
@@ -280,6 +293,9 @@ object RateGuard {
     private fun isDaily(key: String, r: HttpResult): Boolean = when (key) {
         "Simkl" -> r.body.contains("user_limit_exceeded") || r.body.contains("app_limit_exceeded")
         "MDBList" -> quotaRefusal(key, r) || r.body.contains("daily", ignoreCase = true)
+        // WeTrakr's daily allowance per account (free: 1,000 a day), reset at midnight UTC.
+        "WeTrakr" -> r.body.contains("QUOTA_EXCEEDED") || r.header("x-quota-remaining") == "0" ||
+            (retryAfterMs(r) ?: 0L) > 3_600_000L
         "OpenSubtitles" -> r.body.contains("download", ignoreCase = true) && r.body.contains("limit", ignoreCase = true)
         else -> false
     }
@@ -322,6 +338,9 @@ object RateGuard {
         told[key] = now
         val text = when {
             daily && key == "OpenSubtitles" -> "OpenSubtitles' daily download limit is reached. Sign in to OpenSubtitles in Settings for more."
+            daily && key == "WeTrakr" -> "WeTrakr's daily limit for your account is used up. It resets at " +
+                java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(pauses[key]?.until ?: now)) +
+                "; your saved WeTrakr data is shown until then."
             daily -> "$key's daily limit is reached. It resumes tomorrow; your saved data is shown meanwhile."
             else -> "$key is busy right now, showing your saved data."
         }

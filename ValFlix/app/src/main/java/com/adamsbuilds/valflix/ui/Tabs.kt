@@ -424,15 +424,22 @@ fun MediaGrid(
         // The first line: back to the very top, so the title above the grid shows too.
         if (pos < columns()) {
             val first = info.visibleItemsInfo.firstOrNull { it.index == 0 }
-            if (first != null) state.glideBy((first.offset.y - info.viewportStartOffset).toFloat()) else state.animateScrollToItem(0)
+            if (first != null) state.glideBy(first.offset.y.toFloat()) else state.animateScrollToItem(0)
             return
         }
-        val margin = card.size.height * 0.06f + marginPx
-        val top = card.offset.y - margin
-        val bottom = card.offset.y + card.size.height + margin
+        // Lines snap to one spot at the top: the line above is then wholly out of sight (a sliver of its
+        // titles and progress bars showed before), and the focused card still has room to grow.
+        val gap = info.mainAxisItemSpacing
+        val lineTop = info.viewportStartOffset + gap - 1f
+        val pitch = card.size.height + gap
+        val grow = card.size.height * 0.06f
         val d = when {
-            top < info.viewportStartOffset -> top - info.viewportStartOffset
-            bottom > info.viewportEndOffset -> bottom - info.viewportEndOffset
+            card.offset.y < lineTop - 1f -> card.offset.y - lineTop
+            card.offset.y + card.size.height + grow > info.viewportEndOffset -> {
+                // Down past the bottom: this line becomes the last whole one, the top still on the snap spot.
+                val fit = ((info.viewportEndOffset - lineTop - grow + gap) / pitch).toInt().coerceAtLeast(1)
+                card.offset.y - (fit - 1) * pitch - lineTop
+            }
             else -> 0f
         }
         if (kotlin.math.abs(d) >= 1f) state.glideBy(d)
