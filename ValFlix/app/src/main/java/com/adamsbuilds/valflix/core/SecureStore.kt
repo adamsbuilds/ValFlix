@@ -20,7 +20,7 @@ object SecureStore {
     private const val TRANSFORM = "AES/GCM/NoPadding"
 
     /** Settings keys that hold secrets. */
-    private val secretKey = Regex("""^(trakt|simkl|punchplay|rd|pm|ad|tb|oc|mdblist|opensubtitles|easynews|nzb\d+)\.(token|refresh|secret|key|pass)$""")
+    private val secretKey = Regex("""^(trakt|simkl|punchplay|wetrakr|rd|pm|ad|tb|oc|mdblist|opensubtitles|easynews|nzb\d+)\.(token|refresh|secret|key|pass)$""")
     fun isSecret(key: String) = key == "api.tmdb" || secretKey.matches(key)
 
     fun isEncrypted(value: String) = value.startsWith(PREFIX)

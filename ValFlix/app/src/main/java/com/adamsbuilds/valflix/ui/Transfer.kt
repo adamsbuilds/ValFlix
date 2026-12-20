@@ -94,7 +94,7 @@ fun PhonePasteDialog(onText: (String) -> Unit, onDismiss: () -> Unit) {
 /** Sign-ins a new device has to make itself: they renew themselves, so only one device can hold each. */
 private fun mustRelink(graph: com.adamsbuilds.valflix.AppGraph, t: Linkable): Boolean =
     t.linked && when (t.id) {
-        "trakt", "simkl", "punchplay", "rd" -> true
+        "trakt", "simkl", "punchplay", "wetrakr", "rd" -> true
         // MDBList linked with a personal API key comes across; a code sign-in doesn't.
         "mdblist" -> graph.prefs.str("mdblist.key").isBlank()
         else -> false

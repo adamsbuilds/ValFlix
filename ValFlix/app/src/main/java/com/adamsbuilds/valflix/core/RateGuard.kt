@@ -32,9 +32,19 @@ object RateGuard {
      * on reads within a rolling window ([windowMax] every [windowMs]) for services that count that way.
      */
     class Lane(
-        val service: String, val parallel: Int, val readGapMs: Long, val writeGapMs: Long,
+        val service: String, val parallel: Int, readGapMs: Long, writeGapMs: Long,
         val windowMs: Long = 0L, val windowMax: Int = 0,
+        /**
+         * The gaps follow what the service says each account may send (WeTrakr: RateLimit-Limit per minute,
+         * so a VIP member is paced to VIP's limits and a free account to the free ones).
+         */
+        val followsLimit: Boolean = false,
     ) {
+        @Volatile var readGapMs: Long = readGapMs
+        @Volatile var writeGapMs: Long = writeGapMs
+        /** The per-minute limits last applied ([followsLimit]), so a change is logged once. */
+        @Volatile internal var seenReadLimit = 0L
+        @Volatile internal var seenWriteLimit = 0L
         internal val permits = Semaphore(parallel)
         internal val gapLock = Mutex()
         @Volatile internal var next = 0L
@@ -54,6 +64,10 @@ object RateGuard {
         "api.mdblist.com" to Lane("MDBList", 2, 300, 1000),
         // PunchPlay: 300 reads and 120 writes a minute per user (60 a minute on /me/lists); kept to 240 reads.
         "punchplay.tv" to Lane("PunchPlay", 3, 250, 550),
+        // WeTrakr: per user once signed in, 200 reads and 60 writes a minute on a free account, far more on VIP
+        // (ValFlix's key is a production key, so VIP limits apply). Starts at the free pace and follows the
+        // RateLimit-Limit WeTrakr sends back.
+        "api.wetrakr.com" to Lane("WeTrakr", 3, 330, 1100, followsLimit = true),
         // Real-Debrid: 250 a minute, refused requests count too.
         "api.real-debrid.com" to Lane("Real-Debrid", 3, 250, 250),
         // TorBox: 300 a minute per key.
@@ -199,10 +213,29 @@ object RateGuard {
         // (X-Ratelimit: {"limit":500,"remaining":12,"until":"…"}), the others as separate headers.
         val traktLimits = r.header("x-ratelimit")?.takeIf { it.trimStart().startsWith("{") }
             ?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
+        // WeTrakr uses the standard names without X- ("RateLimit-Limit: 200", sometimes "200;w=60").
+        fun lead(h: String) = r.header(h)?.trim()?.takeWhile { it.isDigit() }?.toLongOrNull()
         val remaining = r.header("x-ratelimit-remaining")?.toLongOrNull()
             ?: traktLimits?.optLong("remaining", -1L)?.takeIf { it >= 0 }
+            ?: lead("ratelimit-remaining")
         val limit = r.header("x-ratelimit-limit")?.toLongOrNull()
             ?: traktLimits?.optLong("limit", 0L)?.takeIf { it > 0 }
+            ?: lead("ratelimit-limit")
+        // A lane that follows the account's limit: space requests to fit it, with 10% to spare.
+        if (lane != null && lane.followsLimit && limit != null && limit in 1..100_000) {
+            val gap = (60_000.0 * 1.1 / limit).toLong().coerceIn(40L, 2_000L)
+            val was = if (write) lane.seenWriteLimit else lane.seenReadLimit
+            if (was != limit) {
+                if (write) { lane.seenWriteLimit = limit; lane.writeGapMs = gap } else { lane.seenReadLimit = limit; lane.readGapMs = gap }
+                AppLog.i("limits", "${lane.service}: ${if (write) "writes" else "reads"} allowed $limit a minute for this account, spacing them ${gap} ms")
+            }
+        }
+        // WeTrakr's daily quota (test phase; production keys have none): kept for the log report.
+        if (lane != null) {
+            val qLeft = r.header("x-quota-remaining")?.toLongOrNull()
+            val qLimit = r.header("x-quota-limit")?.toLongOrNull()
+            if (qLeft != null && qLimit != null && qLimit > 0) allowanceNow[lane.service] = Triple(qLeft, qLimit, now)
+        }
         if (traktLimits != null && !r.ok) AppLog.w("limits", "${lane?.service ?: key} limits: $traktLimits")
         // Daily allowances (Simkl, MDBList): logged every 50 used, and on each new run, so a log shows how
         // fast it goes and when something else (another device or app on the same account) used some.
@@ -254,7 +287,7 @@ object RateGuard {
 
     /** X-RateLimit-Reset, as epoch seconds (PunchPlay) or seconds from now (small numbers). */
     private fun resetAt(r: HttpResult): Long? {
-        val v = r.header("x-ratelimit-reset")?.trim()?.toDoubleOrNull()?.toLong() ?: return null
+        val v = (r.header("x-ratelimit-reset") ?: r.header("ratelimit-reset"))?.trim()?.takeWhile { it.isDigit() || it == '.' }?.toDoubleOrNull()?.toLong() ?: return null
         return if (v > 1_000_000_000L) v * 1000 else System.currentTimeMillis() + v * 1000
     }
 

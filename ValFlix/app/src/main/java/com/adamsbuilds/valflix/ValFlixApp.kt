@@ -8,6 +8,7 @@ import com.adamsbuilds.valflix.accounts.MdbListAccount
 import com.adamsbuilds.valflix.accounts.MetaAccount
 import com.adamsbuilds.valflix.accounts.PersonalRows
 import com.adamsbuilds.valflix.accounts.PunchPlay
+import com.adamsbuilds.valflix.accounts.WeTrakr
 import com.adamsbuilds.valflix.accounts.Simkl
 import com.adamsbuilds.valflix.accounts.Trakt
 import com.adamsbuilds.valflix.accounts.WatchProviders
@@ -105,9 +106,10 @@ class AppGraph(context: Context) {
     val simkl = Simkl(prefs, tmdb)
     val mdblist = MdbListAccount(prefs, tmdb)
     val punchplay = PunchPlay(prefs, tmdb)
-    val metaAccounts: List<MetaAccount> = listOf(trakt, simkl, mdblist, punchplay)
-    /** The watch provider (ValFlix, Trakt, Simkl, MDBList or PunchPlay) and where watched changes go. */
-    val providers = WatchProviders(prefs, listOf(trakt, simkl, mdblist, punchplay), LocalTracker(prefs, tmdb))
+    val wetrakr = WeTrakr(prefs, tmdb)
+    val metaAccounts: List<MetaAccount> = listOf(trakt, simkl, mdblist, punchplay, wetrakr)
+    /** The watch provider (ValFlix, Trakt, Simkl, MDBList, PunchPlay or WeTrakr) and where watched changes go. */
+    val providers = WatchProviders(prefs, listOf(trakt, simkl, mdblist, punchplay, wetrakr), LocalTracker(prefs, tmdb))
     val watch = WatchState(prefs, providers, tmdb)
     /** Exact air times for upcoming episodes (TVmaze, else Trakt or Simkl; TMDb only has dates). */
     val airTimes = com.adamsbuilds.valflix.accounts.AirTimes(trakt, simkl, providers, tmdb)
@@ -116,8 +118,8 @@ class AppGraph(context: Context) {
     val favorites = com.adamsbuilds.valflix.core.Favorites(prefs)
     val collectionFavorites = com.adamsbuilds.valflix.core.CollectionFavorites(prefs)
     /** Every linked service with lists. */
-    fun listServices(): List<ListService> = listOf<ListService>(trakt, mdblist, punchplay).filter { it.linked }
-    fun listService(id: String): ListService? = listOf<ListService>(trakt, mdblist, punchplay).firstOrNull { it.id == id }
+    fun listServices(): List<ListService> = listOf<ListService>(trakt, mdblist, punchplay, wetrakr).filter { it.linked }
+    fun listService(id: String): ListService? = listOf<ListService>(trakt, mdblist, punchplay, wetrakr).firstOrNull { it.id == id }
     val updater = Updater(prefs)
 
     val torbox = TorBox(prefs)

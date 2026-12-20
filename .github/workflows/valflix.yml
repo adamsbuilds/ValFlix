@@ -30,6 +30,7 @@ jobs:
       OPENSUBTITLES_API_KEY: ${{ secrets.OPENSUBTITLES_API_KEY }}
       PUNCHPLAY_CLIENT_ID: ${{ secrets.PUNCHPLAY_CLIENT_ID }}
       MDBLIST_CLIENT_ID: ${{ secrets.MDBLIST_CLIENT_ID }}
+      WETRAKR_CLIENT_ID: ${{ secrets.WETRAKR_CLIENT_ID }}
       LOG_UPLOAD_KEY: ${{ secrets.LOG_UPLOAD_KEY }}
       KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
     defaults:

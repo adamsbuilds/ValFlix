@@ -207,6 +207,8 @@ class Prefs(context: Context) {
     val simklClientId: String get() = str("api.simkl_id").ifBlank { BuildConfig.SIMKL_CLIENT_ID }
     /** ValFlix's own PunchPlay app, so PunchPlay's sign-in page names ValFlix. */
     val punchplayClientId: String get() = BuildConfig.PUNCHPLAY_CLIENT_ID
+    /** ValFlix's own WeTrakr app (a production key), so WeTrakr's sign-in page names ValFlix. */
+    val wetrakrClientId: String get() = BuildConfig.WETRAKR_CLIENT_ID
     /** ValFlix's own MDBList app, so MDBList's sign-in page names ValFlix. */
     val mdblistClientId: String get() = BuildConfig.MDBLIST_CLIENT_ID
 
@@ -431,7 +433,7 @@ class Prefs(context: Context) {
 
     companion object {
         /** Sign-ins that renew themselves: never copied, linked again on the new device. */
-        private val RENEWING = Regex("""^(trakt|simkl|punchplay|rd|mdblist)\.(token|refresh|expires|client|client_id|secret|user|username|dead|rejected)$""")
+        private val RENEWING = Regex("""^(trakt|simkl|punchplay|wetrakr|rd|mdblist)\.(token|refresh|expires|client|client_id|secret|user|username|dead|rejected)$""")
         /** This device's own: its id with services, update state, Watch Next entries, caches, logs. */
         // Visual Style stays with each device: a phone's Touch Device style sent to a TV (or the other way)
         // would leave it unusable. PunchPlay's change-feed cursor belongs to this install's sign-in.

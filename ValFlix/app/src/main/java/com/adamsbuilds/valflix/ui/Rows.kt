@@ -446,7 +446,7 @@ object Rows {
                 off(t("movie/now_playing"), t("tv/on_the_air")) +
                 on(t("movie/top_rated"), t("tv/top_rated")) +
                 off("movies_progress", "movies_recent", "shows_recent", "trakt_lists", "trakt_liked",
-                    "tl:*", "mdblist", "lists:mdblist", "lists:punchplay", "svc:*", "tx:home_ufc_events", "tx:home_ufc_fight_night") +
+                    "tl:*", "mdblist", "lists:mdblist", "lists:punchplay", "lists:wetrakr", "svc:*", "tx:home_ufc_events", "tx:home_ufc_fight_night") +
                 off(*HOME_FOREIGN.map { it.id }.toTypedArray())
             Section.MOVIES -> on("movies_progress", "movies_recent", "watchlist_movies", t("trending/movie/week"), t("movie/popular")) +
                 off(t("movie/now_playing"), t("movie/upcoming")) +
@@ -477,7 +477,7 @@ object Rows {
                     "tx:anime_romance_movies", "tx:anime_scifi", "mdblist", "svc:*")
             Section.LIBRARY -> on("fav_movies", "fav_shows", "fav_anime", "fav_collections", "cloud:*", "continue", "watchlist_movies", "watchlist_shows") +
                 off("shows_next", "shows_recent", "movies_progress", "movies_recent", "recs_movies", "recs_shows",
-                    "svc:*", "trakt_lists", "trakt_liked", "tl:*", "mdblist", "lists:mdblist", "lists:punchplay")
+                    "svc:*", "trakt_lists", "trakt_liked", "tl:*", "mdblist", "lists:mdblist", "lists:punchplay", "lists:wetrakr")
         }
     }
 
