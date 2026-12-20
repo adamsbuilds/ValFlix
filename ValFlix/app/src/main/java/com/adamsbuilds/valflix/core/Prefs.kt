@@ -433,7 +433,7 @@ class Prefs(context: Context) {
 
     companion object {
         /** Sign-ins that renew themselves: never copied, linked again on the new device. */
-        private val RENEWING = Regex("""^(trakt|simkl|punchplay|wetrakr|rd|mdblist)\.(token|refresh|expires|client|client_id|secret|user|username|dead|rejected)$""")
+        private val RENEWING = Regex("""^(trakt|simkl|punchplay|wetrakr|rd|mdblist)\.(token|refresh|expires|client|client_id|secret|user|username|dead|rejected|status|status_at)$""")
         /** This device's own: its id with services, update state, Watch Next entries, caches, logs. */
         // Visual Style stays with each device: a phone's Touch Device style sent to a TV (or the other way)
         // would leave it unusable. PunchPlay's change-feed cursor belongs to this install's sign-in.

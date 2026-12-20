@@ -257,7 +257,8 @@ private fun RemoveFromCloudDialog(item: MediaItem, debrid: String) {
 
 /**
  * Add to debrid cloud: searches as the sources page does, takes the best cached source that really is
- * this title (name and year checked; a show's season pack when there's one of the same quality), then
+ * this title (name and year checked; a show's season pack when there's one of the same quality; with
+ * Autoplay on, the best one Autoplay would play), then
  * asks which cloud to put it in when more than one debrid has it (your top service first).
  */
 @Composable
@@ -297,11 +298,21 @@ private fun AddToCloudDialog(t: CardMenu.Target) {
         val found = runCatching { graph.sources.find(q) }.getOrNull()
         if (found == null) { message = "The search didn't work. Try again."; busy = false; return@LaunchedEffect }
         // Only sources whose name is this title (and year, for a movie): scrapers sometimes list another one.
-        val candidates = found.sources.filter { s ->
+        val matching = found.sources.filter { s ->
             s.cloud == null && s.cachedOn.any { id -> active.any { it.id == id } } && com.adamsbuilds.valflix.scrape.NameSearch.releaseMatch(s.name, q) != null
         }
+        // With Autoplay on, only a source Autoplay would pick (its quality, size and language limits): what's
+        // in your cloud is then what plays, instead of a copy Autoplay passes over for another.
+        val autoplay = graph.prefs.autoplay
+        val candidates = if (autoplay) matching.filter { graph.sources.fitsAutoplay(it, q) } else matching
         val best = candidates.firstOrNull()
-        if (best == null) { message = "Nothing cached on your cloud debrids that's clearly this title."; busy = false; return@LaunchedEffect }
+        if (best == null) {
+            message = if (autoplay && matching.isNotEmpty()) "Nothing cached fits your Autoplay limits (quality, size, language), so nothing was added. " +
+                "Pick one yourself from the title's sources if you'd like."
+            else "Nothing cached on your cloud debrids that's clearly this title."
+            busy = false
+            return@LaunchedEffect
+        }
         val chosen = if (ep == null) best else candidates.firstOrNull { it.pack.isNotEmpty() && it.quality == best.quality } ?: best
         val order = graph.prefs.servicePriority
         val ds = active.filter { it.id in chosen.cachedOn }.sortedBy { order.indexOf(it.id).let { i -> if (i < 0) 99 else i } }
