@@ -63,6 +63,12 @@ class Cached<T>(private val maxAgeMs: Long, private val stamp: ChangeStamp? = nu
         fresh
     }
 
+    /**
+     * A value kept from an earlier run (with the stamp it was read at), used while the service says nothing
+     * changed since. Only when nothing is held yet.
+     */
+    fun seed(v: T, s: String?) { if (value == null) { value = 0L to v; valueStamp = s } }
+
     /** Read it again next time (after a change ValFlix made itself). */
     fun drop() { value = null; valueStamp = null; stamp?.drop() }
 

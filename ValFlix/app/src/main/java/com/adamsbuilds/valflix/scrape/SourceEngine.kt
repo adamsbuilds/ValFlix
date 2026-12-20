@@ -116,7 +116,9 @@ class SourceEngine(
      * [everything]: "Choose source (show everything)" from a card's menu, for this one search: no
      * size limits, quality switches, best-of-each-quality cut, or hidden 3D/trailers.
      */
-    suspend fun find(q: ScrapeQuery, everything: Boolean = false): ScrapeResult = coroutineScope {
+    // Off the main thread: sorting and filtering a big search (965 results) froze the screen for about
+    // 5 seconds right as the sources came in (Android logged 300 skipped frames), which held up autoplay too.
+    suspend fun find(q: ScrapeQuery, everything: Boolean = false): ScrapeResult = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { coroutineScope {
         AppLog.i("search", "${q.title} (${q.year}) ${q.imdbId}" + (if (q.isMovie) "" else " S${q.season}E${q.episode}") + (if (q.isAnime) " [anime]" else ""))
         val linked = linkedDebrids()
         // A movie only in theaters (or not out at all): asked alongside the scrape, answered from the
@@ -229,7 +231,7 @@ class SourceEngine(
             hiddenBySize = playable.size - withinSize.size,
             theaterOnly = theaterOnly,
         )
-    }
+    } }
 
     /**
      * The audio languages you'd be happy with for a title in [originalLanguage]: yours, your second

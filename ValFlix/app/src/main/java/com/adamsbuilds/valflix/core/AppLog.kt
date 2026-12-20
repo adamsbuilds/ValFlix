@@ -37,6 +37,33 @@ object AppLog {
         out = java.io.FileWriter(java.io.File(d, "app.log"), true).buffered()
         written = 0
         i("app", "session started · ${com.adamsbuilds.valflix.update.Updater.versionLabel}")
+        lastExit(context)
+    }
+
+    /**
+     * How the last session ended, as Android tells it (Android 11 and up): a crash that ValFlix's own
+     * crash report can't catch (one inside the video or audio decoder), Android closing it for memory,
+     * or it freezing. Ordinary closes aren't logged.
+     */
+    private fun lastExit(context: Context) {
+        if (android.os.Build.VERSION.SDK_INT < 30) return
+        runCatching {
+            val am = context.getSystemService(android.app.ActivityManager::class.java) ?: return
+            val e = am.getHistoricalProcessExitReasons(context.packageName, 0, 1).firstOrNull() ?: return
+            val why = when (e.reason) {
+                android.app.ApplicationExitInfo.REASON_CRASH -> "crashed"
+                android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "crashed inside native code (a decoder or the system)"
+                android.app.ApplicationExitInfo.REASON_ANR -> "froze and Android closed it"
+                android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> "closed by Android for memory"
+                android.app.ApplicationExitInfo.REASON_SIGNALED -> "stopped by a signal (${e.status})"
+                android.app.ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "closed for using too much"
+                android.app.ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "failed to start"
+                else -> return
+            }
+            val at = java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date(e.timestamp))
+            w("app", "last session $why at $at" + (e.description?.takeIf { it.isNotBlank() }?.let { " · ${it.take(200)}" } ?: "") +
+                " · memory ${e.pss / 1024} MB")
+        }
     }
 
     /** Snapshot of the system log for this session (when ValFlix goes to the background, or crashes). */
@@ -136,7 +163,7 @@ object AppLog {
         sb.appendLine()
         sb.appendLine("== ValFlix log (this session)")
         synchronized(lines) { lines.forEach { sb.appendLine(it) } }
-        CrashLog.read(context)?.let {
+        CrashLog.forLog(context)?.let {
             sb.appendLine()
             sb.appendLine("== Last crash")
             sb.appendLine(it)

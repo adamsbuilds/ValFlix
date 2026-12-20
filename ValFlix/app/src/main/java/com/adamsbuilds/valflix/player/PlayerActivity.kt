@@ -942,7 +942,9 @@ class PlayerActivity : ComponentActivity() {
             AppLog.i("player", "length ${formatMs(durationMs)}" +
                 (segments.intro?.let { ", intro ${formatMs(it.start)}–${formatMs(it.end)}" } ?: if (type == MediaType.MOVIE) "" else ", no intro found") +
                 (segments.recap?.let { ", recap ${formatMs(it.start)}–${formatMs(it.end)}" } ?: "") +
-                (segments.creditsStart?.let { ", credits at ${formatMs(it)}" } ?: ""))
+                (segments.creditsStart?.let { ", credits at ${formatMs(it)}" } ?: "") +
+                // A file with no index to jump by (some MKVs): skipping and seeking start it over instead.
+                (if (player?.isCurrentMediaItemSeekable == false) " · this file can't be jumped around in (no seek index)" else ""))
         }
     }
 

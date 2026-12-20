@@ -12,6 +12,7 @@ import com.adamsbuilds.valflix.tmdb.MediaType
 import com.adamsbuilds.valflix.tmdb.Tmdb
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -29,8 +30,8 @@ import org.json.JSONObject
  * - Limits are per user once signed in (free: 200 reads and 60 writes a minute; VIP many more). ValFlix's
  *   key is a production key, so a VIP member gets VIP limits: [RateGuard] reads WeTrakr's RateLimit
  *   headers and paces to whatever that account is allowed.
- * - "Anything changed?" is /sync/last_activities, asked at most once a minute; the library is only read
- *   again when it moved. Big lists are read as compact pages (5,000 a page, by cursor).
+ * - Each account has a daily allowance per app. The library is kept on the device and kept current from
+ *   WeTrakr's journal (see [Store]): one request says whether anything changed, one more says what. Big lists are read as compact pages (5,000 a page, by cursor).
  * - Plan refusals (420 over a free quota, 426 VIP only) are never retried; their message is shown.
  *
  * Some answer shapes aren't spelled out in the docs, so they're read leniently, and the first one of each
@@ -41,14 +42,15 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
     override val name = "WeTrakr"
     private val base = "https://api.wetrakr.com/"
     private val clientId get() = prefs.wetrakrClientId
-    private val reads = Pacer(0)
-    private val writes = Pacer(0)
 
     override val linked: Boolean get() = prefs.str("wetrakr.token").isNotBlank()
     override fun unlink() {
         prefs.remove("wetrakr.token", "wetrakr.refresh", "wetrakr.expires", "wetrakr.user")
         signIn.forget()
-        library.drop(); playing.drop(); planning.drop(); watching.drop()
+        store = null; storeLoaded = true; sectionsHeld = null; sectionsAt = 0L
+        playingHeld = null; playingFor = -1
+        runCatching { storeFile.delete() }
+        lists = null; listItemsHeld.clear()
     }
 
     override val needsRelink: Boolean get() = linked && signIn.rejected
@@ -103,13 +105,14 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
     }
 
     private suspend fun get(path: String): HttpResult =
-        signIn.call { reads.call { Http.get(base + path, headers(), timeoutSec = 30) } }.also { log("GET ${path.substringBefore('?')}", it) }
+        // No retry on "too many requests" here: each one counts against the account's daily allowance too.
+        signIn.call { Http.get(base + path, headers(), timeoutSec = 30) }.also { log("GET ${path.substringBefore('?')}", it) }
 
     private suspend fun send(method: String, path: String, body: JSONObject): HttpResult {
         // One key per write, kept across the renewal retry inside [SignIn.call].
         val h = headers(idempotent = true)
         return signIn.call {
-            writes.call { Http.postJson(base + path, body.toString(), h + (headers().filterKeys { it == "Authorization" }), method = method) }
+            Http.postJson(base + path, body.toString(), h + (headers().filterKeys { it == "Authorization" }), method = method)
         }.also { log("$method $path", it) }
     }
 
@@ -199,7 +202,7 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         val who = holders.firstNotNullOfOrNull { h -> h.str("username") ?: h.str("user_name") ?: h.str("slug") ?: h.str("display_name") ?: h.str("name") }
             ?: prefs.str("wetrakr.user").ifBlank { null }
             ?: run { AppLog.w("wetrakr", "account: no username in the answer (HTTP ${r.code})"); "Linked" }
-        prefs.set("wetrakr.user", who)
+        if (who != "Linked" && prefs.str("wetrakr.user") != who) prefs.set("wetrakr.user", who)
         val plan = get("account/plan-usage").obj()
         if (plan != null) sample("plan-usage keys") { plan.keys().asSequence().joinToString() }
         val vip = (listOfNotNull(plan) + holders).firstNotNullOfOrNull { p ->
@@ -266,8 +269,12 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
             val sep = if ('?' in path) "&" else "?"
             val r = get(path + sep + "compact=true&limit=5000" + (after?.let { "&after=${it.urlEncode()}" } ?: ""))
             if (!r.ok) return null
-            out += rowsOf(r) ?: return null
-            after = r.header("x-pagination-next")?.takeIf { it.isNotBlank() }
+            val rows = rowsOf(r) ?: return null
+            out += rows
+            // WeTrakr sends a next cursor even on the last page: following it read up to 40 empty pages of
+            // every list, every time (thousands of requests a day). A page that isn't full is the last one.
+            val next = r.header("x-pagination-next")?.takeIf { it.isNotBlank() && it != after }
+            after = if (rows.size < 5000) null else next
         } while (after != null && ++pages < 40)
         return out
     }
@@ -289,80 +296,252 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         return out
     }
 
-    // ---- What changed ----
+    // ---- Your library, kept on the device and brought up to date from WeTrakr's journal ----
 
     /**
-     * WeTrakr's last activities, asked at most once a minute and shared by everything that reads WeTrakr.
-     * journal_visible_until moves on every call, so it's left out of the stamp.
+     * Everything ValFlix shows from WeTrakr: watched movies and episodes, the Planning list (the Watchlist),
+     * the shows you're watching, and where the journal was last read. Kept on the device (wetrakr_store.json).
+     *
+     * How it stays current, the way WeTrakr's docs ask (each request counts against the account's daily
+     * allowance, so nothing is read again that doesn't need to be):
+     * 1. Last activities (one request, at most every 5 minutes) says whether anything moved.
+     * 2. If it did, the journal (one request) says which titles changed and how, and only those are applied.
+     * 3. A whole list is read again only the first time, when the journal has expired (30 days), or for a
+     *    change the journal can't spell out (a play taken away: other plays of it may remain).
+     * ValFlix's own marks are applied to the kept copy straight away, so they need no reading at all.
      */
-    private val activity = ChangeStamp(60_000L) stamp@{
-        if (!linked) return@stamp null
-        val o = get("sync/last_activities").obj() ?: return@stamp null
-        o.remove("journal_visible_until")
-        sample("last activities keys") { o.keys().asSequence().joinToString() }
-        "wetrakr:" + o.toString().hashCode()
+    private class Store(
+        val movies: HashMap<Int, Long> = HashMap(),
+        val episodes: HashMap<Int, HashMap<String, Long>> = HashMap(),
+        /** "m:<tmdb>" or "t:<tmdb>" -> the Watchlist entry, in WeTrakr's order. */
+        val planning: LinkedHashMap<String, RowEntry> = LinkedHashMap(),
+        val watching: LinkedHashSet<Int> = LinkedHashSet(),
+        /** The journal is read from here (ISO time of the last entry applied). */
+        var mark: String = "",
+        /** Last activities as last applied (only the parts that matter here). */
+        var stamp: String? = null,
+        /** Bumps on every change, so screens know to redraw. */
+        var version: Int = 0,
+    )
+
+    private val storeLock = kotlinx.coroutines.sync.Mutex()
+    @Volatile private var store: Store? = null
+    @Volatile private var storeLoaded = false
+    /** When ValFlix last changed something itself: the journal shows it a few seconds later, so it isn't read before then. */
+    @Volatile private var ownWriteAt = 0L
+
+    private val storeFile get() = java.io.File(prefs.filesDir, "wetrakr_store.json")
+
+    private fun saveStore(st: Store) = runCatching {
+        val o = JSONObject().put("mark", st.mark).put("stamp", st.stamp ?: "").put("version", st.version)
+        o.put("movies", JSONObject().apply { st.movies.forEach { (k, v) -> put(k.toString(), v) } })
+        o.put("episodes", JSONObject().apply { st.episodes.forEach { (show, eps) -> put(show.toString(), JSONObject().apply { eps.forEach { (k, v) -> put(k, v) } }) } })
+        o.put("planning", JSONArray().apply { st.planning.values.forEach { e -> put(JSONArray().put(if (e.type == MediaType.MOVIE) "m" else "t").put(e.tmdbId).put(e.at)) } })
+        o.put("watching", JSONArray().apply { st.watching.forEach { put(it) } })
+        storeFile.writeText(o.toString())
     }
 
-    override suspend fun activityStamp(): String? = if (linked) activity.current() else null
+    private fun loadStore(): Store? = runCatching {
+        if (!storeFile.exists()) return null
+        val o = JSONObject(storeFile.readText())
+        val st = Store(mark = o.optString("mark"), stamp = o.optString("stamp").ifBlank { null }, version = o.optInt("version"))
+        o.optJSONObject("movies")?.let { m -> m.keys().forEach { k -> k.toIntOrNull()?.let { st.movies[it] = m.optLong(k) } } }
+        o.optJSONObject("episodes")?.let { e -> e.keys().forEach { k ->
+            val eps = e.optJSONObject(k) ?: return@forEach
+            k.toIntOrNull()?.let { show -> st.episodes[show] = HashMap(eps.keys().asSequence().associateWith { eps.optLong(it) }) }
+        } }
+        o.optJSONArray("planning")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONArray(it) }.forEach { p ->
+            val t = if (p.optString(0) == "m") MediaType.MOVIE else MediaType.TV
+            st.planning["${p.optString(0)}:${p.optInt(1)}"] = RowEntry(t, p.optInt(1), at = p.optLong(2))
+        } }
+        o.optJSONArray("watching")?.let { a -> (0 until a.length()).forEach { st.watching += a.optInt(it) } }
+        if (st.mark.isBlank()) null else st
+    }.getOrNull()
 
-    // ---- The library ----
+    /** Last activities, kept 5 minutes; only the parts the library follows make up its stamp. */
+    @Volatile private var sectionsAt = 0L
+    @Volatile private var sectionsHeld: String? = null
 
-    private class Library(val movies: Map<Int, Long>, val episodes: Map<Int, Map<String, Long>>)
+    private suspend fun activitiesStamp(): String? {
+        val now = System.currentTimeMillis()
+        sectionsHeld?.takeIf { now - sectionsAt < 5 * 60_000L }?.let { return it }
+        // No answer a moment ago (paused, offline): not asked again for 30 seconds.
+        if (sectionsHeld == null && sectionsAt != 0L && now - sectionsAt < 30_000L) return null
+        val o = if (!linked) null else get("sync/last_activities").takeIf { it.ok }?.obj()
+        o?.let { a -> sample("last activities keys") { a.keys().asSequence().joinToString() } }
+        sectionsAt = now
+        sectionsHeld = o?.let { a -> listOf("movies", "shows", "episodes").joinToString("|") { a.opt(it)?.toString().orEmpty() }.hashCode().toString() }
+        return sectionsHeld
+    }
 
-    private val library = Cached<Library>(5 * 60_000L, activity)
-    private val playing = Cached<List<JSONObject>>(2 * 60_000L, activity)
-    private val planning = Cached<List<RowEntry>>(5 * 60_000L, activity)
-    private val watching = Cached<List<Int>>(5 * 60_000L, activity)
+    private fun isoNow(minusMs: Long = 0) = java.time.Instant.ofEpochMilli(System.currentTimeMillis() - minusMs).toString()
 
-    private suspend fun lib(): Library? = if (!linked) null else library.get {
-        coroutineScope {
-            val m = async { compact("sync/tracking/watched/movies") }
-            val e = async { compact("sync/tracking/watched/episodes") }
-            val movieRows = m.await() ?: return@coroutineScope null
-            val episodeRows = e.await() ?: return@coroutineScope null
-            movieRows.firstOrNull()?.let { r -> sample("watched movie row") { r.toString() } }
-            episodeRows.firstOrNull()?.let { r -> sample("watched episode row") { r.toString() } }
-            val movies = HashMap<Int, Long>()
-            movieRows.forEach { r -> tmdbIdOf(r.optJSONObject("ids"))?.let { movies[it] = maxOf(movies[it] ?: 0L, at(r)) } }
-            val episodes = HashMap<Int, HashMap<String, Long>>()
-            episodeRows.forEach { r ->
-                val show = tmdbIdOf(r.optJSONObject("show_ids")) ?: tmdbIdOf(r.optJSONObject("show")?.optJSONObject("ids")) ?: return@forEach
-                val (s, n) = sxe(r) ?: return@forEach
-                val eps = episodes.getOrPut(show) { HashMap() }
-                eps["$s:$n"] = maxOf(eps["$s:$n"] ?: 0L, at(r))
-            }
-            AppLog.i("wetrakr", "library: ${movies.size} movies and ${episodes.values.sumOf { it.size }} episodes of ${episodes.size} shows watched")
-            Library(movies, episodes)
+    /** A copy to read from (the kept one changes under a reader as the journal is applied). */
+    private fun Store.snapshot() = Store(
+        HashMap(movies), HashMap(episodes.mapValues { HashMap(it.value) }), LinkedHashMap(planning), LinkedHashSet(watching), mark, stamp, version,
+    )
+
+    /** The library as it is now (read in full only the first time), or null when WeTrakr can't be reached and nothing is kept. */
+    private suspend fun synced(): Store? = syncedLive()?.let { storeLock.withLock { it.snapshot() } }
+
+    private suspend fun syncedLive(): Store? = storeLock.withLock {
+        if (!linked) return@withLock null
+        if (!storeLoaded) { storeLoaded = true; store = loadStore() }
+        val held = store ?: return@withLock full(null)
+        // ValFlix's own change was applied already; the journal shows it a few seconds later.
+        if (System.currentTimeMillis() - ownWriteAt < 8_000L) return@withLock held
+        val stamp = activitiesStamp() ?: return@withLock held
+        if (stamp == held.stamp) return@withLock held
+        when (applyJournal(held)) {
+            true -> { held.stamp = stamp; held.version++; saveStore(held); held }
+            false -> full(held) ?: held
+            null -> held
         }
     }
 
-    /**
-     * After a change ValFlix made. The watchlist too: WeTrakr keeps a title in one list at a time, so marking
-     * a planned movie watched takes it off Planning (the row kept showing it until the cache ran out).
-     */
-    private fun changed() { library.drop(); playing.drop(); watching.drop(); planning.drop() }
+    /** Reads the whole library (first link, or the journal can't help): six requests. */
+    private suspend fun full(previous: Store?): Store? = coroutineScope {
+        val mark = isoNow(10 * 60_000L)
+        val stamp = activitiesStamp()
+        val m = async { compact("sync/tracking/watched/movies") }
+        val e = async { compact("sync/tracking/watched/episodes") }
+        val pm = async { compact("sync/tracking/planning/movies") }
+        val ps = async { compact("sync/tracking/planning/shows") }
+        val w = async { paged("sync/tracking/watching/shows?sort_by=my_last_watched&sort_dir=desc", maxPages = 3) }
+        val st = Store(mark = mark, stamp = stamp, version = (previous?.version ?: 0) + 1)
+        val movieRows = m.await() ?: return@coroutineScope null
+        val episodeRows = e.await() ?: return@coroutineScope null
+        val planMovies = pm.await() ?: return@coroutineScope null
+        val planShows = ps.await() ?: return@coroutineScope null
+        movieRows.firstOrNull()?.let { r -> sample("watched movie row") { r.toString() } }
+        movieRows.forEach { r -> tmdbIdOf(r.optJSONObject("ids"))?.let { st.movies[it] = maxOf(st.movies[it] ?: 0L, at(r)) } }
+        episodeRows.forEach { r ->
+            val show = tmdbIdOf(r.optJSONObject("show_ids")) ?: tmdbIdOf(r.optJSONObject("show")?.optJSONObject("ids")) ?: return@forEach
+            val (s, n) = sxe(r) ?: return@forEach
+            val eps = st.episodes.getOrPut(show) { HashMap() }
+            eps["$s:$n"] = maxOf(eps["$s:$n"] ?: 0L, at(r))
+        }
+        planMovies.forEach { r -> tmdbIdOf(r.optJSONObject("ids"))?.let { st.planning["m:$it"] = RowEntry(MediaType.MOVIE, it, at = at(r)) } }
+        planShows.forEach { r -> tmdbIdOf(r.optJSONObject("ids"))?.let { st.planning["t:$it"] = RowEntry(MediaType.TV, it, at = at(r)) } }
+        w.await()?.mapNotNull { tmdbOf(it) }?.forEach { st.watching += it }
+        AppLog.i("wetrakr", "library read in full: ${st.movies.size} movies, ${st.episodes.values.sumOf { it.size }} episodes of " +
+            "${st.episodes.size} shows, ${st.planning.size} on the watchlist, watching ${st.watching.size} shows")
+        store = st
+        saveStore(st)
+        st
+    }
 
-    override suspend fun watchedMovieIds(): Set<Int>? = lib()?.movies?.keys
+    /**
+     * Applies what changed since the last mark. True: done. False: the journal can't be used (expired, or a
+     * change it can't spell out), so the library is read in full. Null: no answer, try again later.
+     */
+    private suspend fun applyJournal(st: Store): Boolean? {
+        var page = 1
+        var newest = st.mark
+        var applied = 0
+        var needFull = false
+        while (page <= 10) {
+            val r = get("sync/journal?from_date=${st.mark.urlEncode()}&category=watched,watching,waiting,planning,dropped,paused&limit=1000&page=$page")
+            if (r.code == 400 && r.body.contains("JOURNAL_EXPIRED")) { AppLog.i("wetrakr", "journal expired: reading the library in full"); return false }
+            if (!r.ok) return null
+            val rows = rowsOf(r) ?: return null
+            rows.firstOrNull()?.let { e -> sample("journal entry") { e.toString() } }
+            for (e in rows) {
+                if (!applyEntry(st, e)) needFull = true
+                e.str("action_at")?.let { newest = it }
+                applied++
+            }
+            val count = r.header("x-pagination-page-count")?.toIntOrNull() ?: 1
+            if (rows.isEmpty() || page >= count) break
+            page++
+        }
+        if (needFull) { AppLog.i("wetrakr", "journal: $applied changes, one it can't spell out (a play taken away): reading the library in full"); return false }
+        st.mark = newest
+        if (applied > 0) AppLog.i("wetrakr", "journal: $applied changes applied")
+        return true
+    }
+
+    /** One journal entry. False when it can't be applied exactly (then the library is read in full). */
+    private fun applyEntry(st: Store, e: JSONObject): Boolean {
+        val category = e.str("category").orEmpty().lowercase()
+        val action = (e.str("action") ?: e.str("event")).orEmpty().lowercase()
+        val added = action == "added" || action == "updated"
+        val type = typeOf(e)
+        val at = timeOf(e, "watched_at", "tracked_at", "action_at").takeIf { it > 0 } ?: System.currentTimeMillis()
+        val id = tmdbOf(e)
+        when (category) {
+            "watched" -> when (type) {
+                "movie" -> { if (id == null || !added) return false; st.movies[id] = maxOf(st.movies[id] ?: 0L, at) }
+                "episode" -> {
+                    if (id == null || !added) return false
+                    val (s, n) = sxe(e) ?: return false
+                    val eps = st.episodes.getOrPut(id) { HashMap() }
+                    eps["$s:$n"] = maxOf(eps["$s:$n"] ?: 0L, at)
+                }
+                // A show or season entering or leaving watched: its episodes come as their own plays.
+                else -> Unit
+            }
+            "planning" -> {
+                val kind = kindOf(e) ?: return type != "movie" && type != "show"
+                if (id == null) return false
+                val key = (if (kind == MediaType.MOVIE) "m:" else "t:") + id
+                if (added) st.planning[key] = RowEntry(kind, id, at = at) else st.planning.remove(key)
+            }
+            "watching" -> if (type == "show") { if (id == null) return false; if (added) st.watching += id else st.watching -= id }
+            // Caught up, dropped or paused: no longer "watching".
+            "waiting", "dropped", "paused" -> if (type == "show" && added && id != null) st.watching -= id
+        }
+        return true
+    }
+
+    /** A change ValFlix made itself, applied to the kept copy at once. */
+    private suspend fun local(change: (Store) -> Unit) = storeLock.withLock {
+        val st = store ?: return@withLock
+        change(st)
+        st.version++
+        ownWriteAt = System.currentTimeMillis()
+        saveStore(st)
+    }
+
+    /** A change whose result ValFlix can't work out itself (a whole season or show): the journal is read soon. */
+    private suspend fun readSoon() = storeLock.withLock {
+        ownWriteAt = System.currentTimeMillis()
+        sectionsAt = 0L
+        store?.stamp = null
+    }
+
+    override suspend fun activityStamp(): String? = if (linked) synced()?.let { "wetrakr:${it.version}" } else null
+
+    override suspend fun watchedMovieIds(): Set<Int>? = synced()?.movies?.keys?.toSet()
 
     override val listsWatchedShows: Boolean get() = linked
 
     override suspend fun watchedShows(): Map<Int, Set<String>>? =
-        lib()?.episodes?.mapValues { (_, eps) -> eps.keys.filter { !it.startsWith("0:") }.toSet() }?.filterValues { it.isNotEmpty() }
+        synced()?.episodes?.mapValues { (_, eps) -> eps.keys.filter { !it.startsWith("0:") }.toSet() }?.filterValues { it.isNotEmpty() }
 
     override suspend fun showWatchedEpisodes(tmdbId: Int, imdbId: String?): Set<String>? =
-        lib()?.episodes?.get(tmdbId)?.keys ?: if (linked) emptySet() else null
+        synced()?.episodes?.get(tmdbId)?.keys?.toSet() ?: if (linked) emptySet() else null
 
     // ---- Resume points ("playing": paused part-way, from scrobbles) ----
 
-    private suspend fun playingRows(): List<JSONObject> = if (!linked) emptyList() else playing.get {
-        coroutineScope {
-            val m = async { paged("sync/tracking/playing/movies", maxPages = 3) }
-            val e = async { paged("sync/tracking/playing/episodes", maxPages = 3) }
-            val rows = (m.await() ?: return@coroutineScope null) + (e.await() ?: return@coroutineScope null)
-            rows.firstOrNull()?.let { r -> sample("playing row") { r.toString() } }
-            rows
-        }
-    }.orEmpty()
+    /** Read again only when the library moved (or after ValFlix's own play): two requests. */
+    @Volatile private var playingHeld: List<JSONObject>? = null
+    @Volatile private var playingFor = -1
+
+    private suspend fun playingRows(): List<JSONObject> {
+        val st = synced() ?: return emptyList()
+        playingHeld?.takeIf { playingFor == st.version }?.let { return it }
+        val rows = coroutineScope {
+            val m = async { paged("sync/tracking/playing/movies", maxPages = 2) }
+            val e = async { paged("sync/tracking/playing/episodes", maxPages = 2) }
+            val mv = m.await(); val ep = e.await()
+            if (mv == null || ep == null) null else mv + ep
+        } ?: return playingHeld.orEmpty()
+        rows.firstOrNull()?.let { r -> sample("playing row") { r.toString() } }
+        playingHeld = rows
+        playingFor = st.version
+        return rows
+    }
 
     private fun pctOf(o: JSONObject): Float? {
         val p = o.optJSONObject("playback") ?: o
@@ -400,43 +579,31 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         RowKind.SHOWS_RECENT, RowKind.WATCHLIST_MOVIES, RowKind.WATCHLIST_SHOWS,
     )
 
-    /** Shows WeTrakr has as "watching" (some aired episodes still to see), most recently watched first. */
-    private suspend fun watchingShows(): List<Int>? = if (!linked) null else watching.get {
-        paged("sync/tracking/watching/shows?sort_by=my_last_watched&sort_dir=desc", maxPages = 2)?.mapNotNull { tmdbOf(it) }?.distinct()
-    }
-
     /**
      * The next episode of each show you're watching: the next aired one after the furthest you've seen
      * (WeTrakr's "watching" list says which shows; the episode is worked out like everywhere else in ValFlix).
      */
     private suspend fun nextEpisodes(): List<RowEntry> = coroutineScope {
-        val l = lib() ?: return@coroutineScope emptyList()
-        val shows = watchingShows()
-            ?: l.episodes.entries.sortedByDescending { it.value.values.maxOrNull() ?: 0L }.map { it.key }
+        val st = synced() ?: return@coroutineScope emptyList()
+        val eps = st.episodes.mapValues { HashMap(it.value) }
+        val watchingNow = st.watching.toList()
+        val shows = watchingNow.ifEmpty { eps.entries.sortedByDescending { it.value.values.maxOrNull() ?: 0L }.map { it.key } }
+            .sortedByDescending { eps[it]?.values?.maxOrNull() ?: 0L }
         shows.take(40).map { show ->
             async {
-                val eps = l.episodes[show].orEmpty()
-                val furthest = eps.keys.mapNotNull { k -> k.split(":").let { p -> p.getOrNull(0)?.toIntOrNull()?.let { s -> p.getOrNull(1)?.toIntOrNull()?.let { e -> s to e } } } }
+                val seen = eps[show].orEmpty()
+                val furthest = seen.keys.mapNotNull { k -> k.split(":").let { p -> p.getOrNull(0)?.toIntOrNull()?.let { s -> p.getOrNull(1)?.toIntOrNull()?.let { e -> s to e } } } }
                     .filter { it.first > 0 }.maxWithOrNull(compareBy<Pair<Int, Int>>({ it.first }, { it.second })) ?: return@async null
                 val d = runCatching { tmdb.details(MediaType.TV, show) }.getOrNull() ?: return@async null
                 val next = runCatching { NextUp.nextAired(d, { n -> tmdb.season(show, n) }, furthest.first, furthest.second) }.getOrNull() ?: return@async null
-                if ("${next.season}:${next.number}" in eps) return@async null
-                RowEntry(MediaType.TV, show, next.season, next.number, null, eps.values.maxOrNull() ?: 0L)
+                if ("${next.season}:${next.number}" in seen) return@async null
+                RowEntry(MediaType.TV, show, next.season, next.number, null, seen.values.maxOrNull() ?: 0L)
             }
         }.mapNotNull { it.await() }
     }
 
-    /** The Watchlist: WeTrakr's "Planning" list, in WeTrakr's order. All or nothing. */
-    private suspend fun planningEntries(): List<RowEntry> = if (!linked) emptyList() else planning.get {
-        coroutineScope {
-            val m = async { compact("sync/tracking/planning/movies") }
-            val s = async { compact("sync/tracking/planning/shows") }
-            val movies = m.await() ?: return@coroutineScope null
-            val shows = s.await() ?: return@coroutineScope null
-            movies.mapNotNull { r -> tmdbIdOf(r.optJSONObject("ids"))?.let { RowEntry(MediaType.MOVIE, it, at = at(r)) } } +
-                shows.mapNotNull { r -> tmdbIdOf(r.optJSONObject("ids"))?.let { RowEntry(MediaType.TV, it, at = at(r)) } }
-        }
-    }.orEmpty()
+    /** The Watchlist: WeTrakr's "Planning" list, in WeTrakr's order. */
+    private suspend fun planningEntries(): List<RowEntry> = synced()?.planning?.values?.toList().orEmpty()
 
     override suspend fun row(kind: RowKind): List<RowEntry>? {
         if (!linked) return null
@@ -444,8 +611,8 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
             RowKind.CONTINUE -> pausedEntries() + nextEpisodes()
             RowKind.SHOWS_NEXT -> pausedEntries().filter { it.type == MediaType.TV } + nextEpisodes()
             RowKind.MOVIES_IN_PROGRESS -> pausedEntries().filter { it.type == MediaType.MOVIE }
-            RowKind.MOVIES_RECENT -> lib()?.movies?.map { (id, t) -> RowEntry(MediaType.MOVIE, id, at = t) }?.sortedByDescending { it.at }
-            RowKind.SHOWS_RECENT -> lib()?.episodes?.mapNotNull { (show, eps) ->
+            RowKind.MOVIES_RECENT -> synced()?.movies?.map { (id, t) -> RowEntry(MediaType.MOVIE, id, at = t) }?.sortedByDescending { it.at }
+            RowKind.SHOWS_RECENT -> synced()?.episodes?.toMap()?.mapNotNull { (show, eps) ->
                 // Latest watched; among episodes watched at the same moment (history brought in at once), the furthest.
                 val (last, t) = eps.entries.maxWithOrNull(compareBy<Map.Entry<String, Long>>({ it.value },
                     { it.key.substringBefore(':').toIntOrNull() ?: 0 }, { it.key.substringAfter(':').toIntOrNull() ?: 0 })) ?: return@mapNotNull null
@@ -496,26 +663,52 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         return true
     }
 
+    /** Marked watched: in the kept copy at once. A movie or show leaves Planning (WeTrakr keeps one list per title). */
+    private suspend fun watchedHere(type: MediaType, tmdbId: Int, season: Int?, episode: Int?) {
+        if (type == MediaType.TV && (season == null || episode == null)) { readSoon(); return }
+        val now = System.currentTimeMillis()
+        local { st ->
+            if (type == MediaType.MOVIE) { st.movies[tmdbId] = now; st.planning.remove("m:$tmdbId") }
+            else {
+                st.episodes.getOrPut(tmdbId) { HashMap() }["$season:$episode"] = now
+                st.planning.remove("t:$tmdbId")
+                st.watching += tmdbId
+            }
+        }
+    }
+
     override suspend fun markWatched(type: MediaType, tmdbId: Int, season: Int?, episode: Int?): Boolean {
         if (!linked) return false
         val body = if (type == MediaType.MOVIE) batch(type, item(tmdbId, "watched")) else batch(type, showPart(tmdbId, "watched", season, episode))
-        return took("mark watched", send("POST", "sync/tracking", body)).also { changed() }
+        return took("mark watched", send("POST", "sync/tracking", body)).also { if (it) watchedHere(type, tmdbId, season, episode) }
     }
 
     /** Takes every play away (rewatches too), so the title or episode leaves the history, as unwatching means. */
     override suspend fun markUnwatched(type: MediaType, tmdbId: Int, season: Int?, episode: Int?): Boolean {
         if (!linked) return false
         val body = if (type == MediaType.MOVIE) batch(type, item(tmdbId, "watched")) else batch(type, showPart(tmdbId, "watched", season, episode))
-        return took("mark unwatched", send("POST", "sync/tracking/remove/all", body)).also { changed() }
+        val ok = took("mark unwatched", send("POST", "sync/tracking/remove/all", body))
+        if (ok) local { st ->
+            when {
+                type == MediaType.MOVIE -> st.movies.remove(tmdbId)
+                season != null && episode != null -> st.episodes[tmdbId]?.remove("$season:$episode")
+                season != null -> st.episodes[tmdbId]?.keys?.removeAll { it.startsWith("$season:") }
+                else -> st.episodes.remove(tmdbId)
+            }
+            if (st.episodes[tmdbId]?.isEmpty() == true) st.episodes.remove(tmdbId)
+        }
+        return ok
     }
 
     /** Drops a paused session (its resume point) without logging a play. */
     override suspend fun clearPlayback(type: MediaType, tmdbId: Int, season: Int?, episode: Int?) {
         if (!linked) return
-        val body = scrobbleTarget(type, tmdbId, season, episode)
-        val r = send("DELETE", "scrobble/playing", body)
+        // Only when WeTrakr has a resume point for it (marking watched already ended the session).
+        val has = playingHeld?.any { o -> tmdbOf(o) == tmdbId && (type == MediaType.MOVIE || season == null || sxe(o) == (season to episode)) }
+        if (has == false) return
+        val r = send("DELETE", "scrobble/playing", scrobbleTarget(type, tmdbId, season, episode))
         if (!r.ok && r.code != 404) AppLog.w("wetrakr", "clear resume point -> HTTP ${r.code}")
-        playing.drop()
+        playingHeld = playingHeld?.filterNot { o -> tmdbOf(o) == tmdbId && (type == MediaType.MOVIE || season == null || sxe(o) == (season to episode)) }
     }
 
     private fun scrobbleTarget(type: MediaType, tmdbId: Int, season: Int?, episode: Int?): JSONObject {
@@ -540,7 +733,9 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
             .put("progress", pct).put("app_version", "ValFlix ${com.adamsbuilds.valflix.BuildConfig.VERSION_NAME}")
         val ok = if (pct >= 80.0) send("POST", "scrobble/stop", body()).ok
         else send("POST", "scrobble/start", body()).ok && send("POST", "scrobble/pause", body()).ok
-        changed()
+        if (ok && pct >= 80.0) watchedHere(event.type, event.tmdbId, event.season, event.episode)
+        // The resume points are read again next time (two requests).
+        playingFor = -1
         return ok
     }
 
@@ -553,13 +748,27 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
 
     override suspend fun addToWatchlist(type: MediaType, tmdbId: Int): Boolean {
         if (!linked) return false
-        return took("add to watchlist", send("POST", "sync/tracking", batch(type, item(tmdbId, "planning")))).also { planning.drop() }
+        val ok = took("add to watchlist", send("POST", "sync/tracking", batch(type, item(tmdbId, "planning"))))
+        if (ok) local { st ->
+            val key = (if (type == MediaType.MOVIE) "m:" else "t:") + tmdbId
+            st.planning.remove(key)
+            // Newest first, as WeTrakr lists it.
+            val rest = st.planning.toMap()
+            st.planning.clear()
+            st.planning[key] = RowEntry(type, tmdbId, at = System.currentTimeMillis())
+            st.planning.putAll(rest)
+            if (type == MediaType.MOVIE) st.movies.remove(tmdbId)
+        }
+        return ok
     }
 
     override suspend fun removeFromWatchlist(type: MediaType, tmdbId: Int): Boolean {
         if (!linked) return false
-        return took("remove from watchlist", send("POST", "sync/tracking/remove", batch(type, item(tmdbId, "planning")))).also { planning.drop() }
+        val ok = took("remove from watchlist", send("POST", "sync/tracking/remove", batch(type, item(tmdbId, "planning"))))
+        if (ok) local { st -> st.planning.remove((if (type == MediaType.MOVIE) "m:" else "t:") + tmdbId) }
+        return ok
     }
+
 
     // ---- Ratings (0 to 10) ----
 
@@ -574,10 +783,16 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
     override val canLike = false
     override val canCreate = true
 
+    /** Your lists and their titles, kept 10 minutes (each read counts against the daily allowance). */
+    @Volatile private var lists: Pair<Long, List<TraktList>>? = null
+    private val listItemsHeld = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<Ref>>>()
+    private fun listsChanged(listId: String? = null) { lists = null; if (listId != null) listItemsHeld.remove(listId) }
+
     override suspend fun myLists(): List<TraktList> {
         if (!linked) return emptyList()
+        lists?.takeIf { System.currentTimeMillis() - it.first < 10 * 60_000L }?.let { return it.second }
         val r = get("sync/lists")
-        val rows = rowsOf(r) ?: return emptyList()
+        val rows = rowsOf(r) ?: return lists?.second.orEmpty()
         rows.firstOrNull()?.let { o -> sample("list keys") { o.keys().asSequence().joinToString() } }
         return rows.mapNotNull { o ->
             val lid = o.str("id") ?: return@mapNotNull null
@@ -587,13 +802,15 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
                 o.int("items_count", "item_count", "items", "count") ?: 0, o.int("likes", "likes_count") ?: 0,
                 if (locked) "Locked by WeTrakr's free plan" else o.optString("description"), service = id,
             )
-        }
+        }.also { lists = System.currentTimeMillis() to it }
     }
 
     override suspend fun listItems(user: String, listId: String): List<Ref> {
         if (!linked) return emptyList()
-        val rows = paged("sync/lists/${listId.urlEncode()}/items", maxPages = 50) ?: return emptyList()
+        listItemsHeld[listId]?.takeIf { System.currentTimeMillis() - it.first < 10 * 60_000L }?.let { return it.second }
+        val rows = paged("sync/lists/${listId.urlEncode()}/items", maxPages = 50) ?: return listItemsHeld[listId]?.second.orEmpty()
         return rows.mapNotNull { o -> val t = kindOf(o) ?: return@mapNotNull null; tmdbOf(o)?.let { t to it } }.distinct()
+            .also { listItemsHeld[listId] = System.currentTimeMillis() to it }
     }
 
     private fun refusal(r: HttpResult): String = when (r.code) {
@@ -605,16 +822,19 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
     override suspend fun addToList(list: TraktList, type: MediaType, tmdbId: Int): ListResult {
         if (list.description == "Locked by WeTrakr's free plan") return ListResult(false, "That list is locked by WeTrakr's free plan")
         val r = send("POST", "sync/lists/${list.id.urlEncode()}/items", batch(type, item(tmdbId, null)))
+        listsChanged(list.id)
         return if (took("add to list", r)) ListResult(true) else ListResult(false, refusal(r))
     }
 
     override suspend fun removeFromList(list: TraktList, type: MediaType, tmdbId: Int): ListResult {
         val r = send("POST", "sync/lists/${list.id.urlEncode()}/items/remove", batch(type, item(tmdbId, null)))
+        listsChanged(list.id)
         return if (took("remove from list", r)) ListResult(true) else ListResult(false, refusal(r))
     }
 
     override suspend fun createList(name: String): Pair<ListResult, TraktList?> {
         val r = send("POST", "sync/lists", JSONObject().put("name", name.take(100)).put("privacy", "private"))
+        listsChanged()
         if (!r.ok) return ListResult(false, refusal(r)) to null
         val o = r.obj()
         val lid = o?.str("id") ?: o?.optJSONObject("list")?.str("id")
