@@ -298,7 +298,7 @@ object RateGuard {
                 if (limitNamesLogged.add(key)) AppLog.i("limits", "WeTrakr app limit headers: " +
                     r.headers.entries.filter { (k, _) -> "quota" in k || "ratelimit" in k || k == "retry-after" }
                         .sortedBy { it.key }.joinToString { "${it.key}: ${it.value}" })
-            } else daily("x-quota", lane.service, "for this account")
+            } else daily("x-quota", if (key == "WeTrakr") "WeTrakr account (not enforced)" else lane.service, "for this account")
             if (key == "WeTrakr") {
                 daily("x-app-quota", "WeTrakr shared", "for all ValFlix users together")
                 daily("x-app-user-quota", "WeTrakr yours", "for this user in ValFlix")
