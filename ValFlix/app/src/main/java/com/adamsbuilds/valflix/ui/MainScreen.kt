@@ -340,9 +340,22 @@ private fun BrowseTab(key: String, grabFocus: Boolean = false, onGrabbed: () -> 
                     swapped = loaded.map { if (it.title == row) oldShelf else it }
                 }
                 // Gone (cleared from Continue Watching, say): focus goes to the card now in its place.
-                else -> {
+                newShelf != null && newItems.isNotEmpty() -> {
                     restoreKey = card.key(); restoreRow = row
                     restoreIndex = focusIndex; restoreFirstVisible = -1; restoreDone = false
+                }
+                // The whole row went (its last card was marked watched): focus goes to the row that took its
+                // place, or the one above if it was the last, instead of the same title in another row far away.
+                else -> {
+                    fun showing(list: List<com.adamsbuilds.valflix.tmdb.Shelf>) = list.filter { it.items.isNotEmpty() || !it.lists.isNullOrEmpty() }
+                    val was = showing(old).indexOfFirst { it.title == row }.coerceAtLeast(0)
+                    val now = showing(loaded)
+                    val near = now.getOrNull(was) ?: now.getOrNull(was - 1)
+                    val nearKey = near?.items?.firstOrNull()?.key() ?: near?.lists?.firstOrNull()?.let { "list:${it.user}/${it.id}" }
+                    if (near != null && nearKey != null) {
+                        restoreKey = nearKey; restoreRow = near.title
+                        restoreIndex = 0; restoreFirstVisible = -1; restoreDone = false
+                    }
                 }
             }
         }
@@ -422,6 +435,7 @@ private fun BrowseTab(key: String, grabFocus: Boolean = false, onGrabbed: () -> 
         onFocusAt = { row, index -> focusRow = row; focusIndex = index },
         onClick = { restoreKey = it.key(); restoreDone = false; nav.open(it) },
         onDirectClick = { restoreKey = it.key(); restoreDone = false; QuickPlay.start(context, nav, it) },
+        onCloudClick = { item, cloud -> restoreKey = item.key(); restoreDone = false; QuickPlay.start(context, nav, item, cloud) },
         onRowClick = { restoreRow = it },
         onPicked = { index, firstVisible -> restoreIndex = index; restoreFirstVisible = firstVisible },
         restoreIndex = restoreIndex,
@@ -481,6 +495,7 @@ fun HomeLayout(
     onListClick: (com.adamsbuilds.valflix.accounts.TraktList) -> Unit = {},
     /** A card in a row that goes straight to sources. */
     onDirectClick: (MediaItem) -> Unit = onClick,
+    onCloudClick: (MediaItem, String) -> Unit = { item, _ -> onClick(item) },
     /** Focus is back on the [restoreKey] card. */
     onRestored: () -> Unit = {},
     /** A card was picked: its place in its row and that row's first card on screen. */
@@ -572,7 +587,15 @@ fun HomeLayout(
                                 title = shelf.title,
                                 items = shelf.items,
                                 feed = shelf.feed,
-                                onClick = { onRowClick(shelf.title); if (shelf.direct) onDirectClick(it) else onClick(it) },
+                                onClick = {
+                                    onRowClick(shelf.title)
+                                    when {
+                                        shelf.direct -> onDirectClick(it)
+                                        // A cloud row: its copy plays straight away (an unmatched file already does).
+                                        shelf.cloud != null && it.id > 0 -> onCloudClick(it, shelf.cloud)
+                                        else -> onClick(it)
+                                    }
+                                },
                                 onFocus = { item ->
                                     onFocus(item)
                                     onFocusAt(shelf.title, (shelf.feed?.items ?: shelf.items).indexOfFirst { it.key() == item.key() })

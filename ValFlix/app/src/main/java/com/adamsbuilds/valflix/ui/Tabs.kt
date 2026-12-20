@@ -1,6 +1,7 @@
 package com.adamsbuilds.valflix.ui
 
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 
 import androidx.compose.foundation.border
 import androidx.compose.ui.focus.onFocusChanged
@@ -26,6 +27,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -274,7 +276,7 @@ fun SearchTab() {
                 // Titles first (what most searches are for), then collections, then lists.
                 else -> MediaGrid(results, footer = if (listGroups.isEmpty() && collections.isEmpty()) null else ({
                     Column {
-                        if (collections.isNotEmpty()) Box(Modifier.padding(top = 18.dp)) {
+                        if (collections.isNotEmpty()) Box(Modifier.padding(top = 18.dp).followInGrid()) {
                             CollectionTilesRow(
                                 collections, restoreId = lastCollection,
                                 // Opening a collection: the title grid mustn't take focus back to the last title.
@@ -283,9 +285,11 @@ fun SearchTab() {
                             )
                         }
                         listGroups.forEach { (heading, group) ->
-                            TraktListRow(group, heading) { list ->
-                                graph.prefs.addRecentSearch(query)
-                                nav.push(Screen.Grid(listTitle(list), listPath(list)))
+                            Box(Modifier.followInGrid()) {
+                                TraktListRow(group, heading) { list ->
+                                    graph.prefs.addRecentSearch(query)
+                                    nav.push(Screen.Grid(listTitle(list), listPath(list)))
+                                }
                             }
                         }
                     }
@@ -357,8 +361,32 @@ private class GridKeys {
     var column = -1
     var vertical = false
     val requesters = HashMap<Int, FocusRequester>()
+    /** The card Up/Down is heading for while its line is scrolled in (held keys keep counting from it). */
+    var pending: Int? = null
+    var job: kotlinx.coroutines.Job? = null
 }
 
+/**
+ * Inside a [MediaGrid]'s footer (Search's collections and lists): scrolls the grid to show what's focused,
+ * as the grid no longer follows focus on its own. Null outside a grid.
+ */
+private val LocalGridFollow = androidx.compose.runtime.staticCompositionLocalOf<((androidx.compose.ui.layout.LayoutCoordinates) -> Unit)?> { null }
+
+/** Marks a row in a [MediaGrid]'s footer: when focus is in it, the grid scrolls to show it whole. */
+@Composable
+private fun Modifier.followInGrid(): Modifier {
+    val follow = LocalGridFollow.current ?: return this
+    val at = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
+    return this.onGloballyPositioned { at[0] = it }.onFocusChanged { if (it.hasFocus) at[0]?.let(follow) }
+}
+
+/** For [MediaGrid], which scrolls itself to the focused card's line. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private val NoFollowFocus = object : androidx.compose.foundation.gestures.BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = 0f
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun MediaGrid(
     items: List<MediaItem>,
@@ -378,31 +406,99 @@ fun MediaGrid(
     val shown = items.distinctBy { it.key() }
     val g = remember { GridKeys() }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val marginPx = with(androidx.compose.ui.platform.LocalDensity.current) { 12.dp.toPx() }
+    val headerCount = if (header != null) 1 else 0
     fun columns(): Int = state.layoutInfo.visibleItemsInfo.filter { it.key != "header" && it.key != "footer" }.maxOfOrNull { it.column + 1 } ?: 1
-    SteadyVertical(state) { LazyVerticalGrid(
+    fun onScreen(pos: Int) = state.layoutInfo.visibleItemsInfo.any { it.index == pos + headerCount }
+
+    /**
+     * The grid scrolls itself (Compose's follow-focus is off here): just enough to show the focused card's
+     * whole line, measured from where the cards are laid out, not from a card mid-way through growing. That
+     * grow animation made follow-focus nudge the grid a few pixels on every move along a line, which was
+     * the bounce. Moving along a line that's already on screen now never scrolls at all.
+     */
+    suspend fun show(pos: Int) {
+        val info = state.layoutInfo
+        val card = info.visibleItemsInfo.firstOrNull { it.index == pos + headerCount }
+        if (card == null) { state.scrollToItem(pos + headerCount); return }
+        // The first line: back to the very top, so the title above the grid shows too.
+        if (pos < columns()) {
+            val first = info.visibleItemsInfo.firstOrNull { it.index == 0 }
+            if (first != null) state.glideBy((first.offset.y - info.viewportStartOffset).toFloat()) else state.animateScrollToItem(0)
+            return
+        }
+        val margin = card.size.height * 0.06f + marginPx
+        val top = card.offset.y - margin
+        val bottom = card.offset.y + card.size.height + margin
+        val d = when {
+            top < info.viewportStartOffset -> top - info.viewportStartOffset
+            bottom > info.viewportEndOffset -> bottom - info.viewportEndOffset
+            else -> 0f
+        }
+        if (kotlin.math.abs(d) >= 1f) state.glideBy(d)
+    }
+
+    // The footer's own rows (sideways lists) still follow focus as usual; the grid follows it there too.
+    val baseSpec = androidx.compose.foundation.gestures.LocalBringIntoViewSpec.current
+    val gridAt = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
+    val follow: (androidx.compose.ui.layout.LayoutCoordinates) -> Unit = { part ->
+        scope.launch {
+            val grid = gridAt[0] ?: return@launch
+            if (!grid.isAttached || !part.isAttached) return@launch
+            val r = grid.localBoundingBoxOf(part, clipBounds = false)
+            val h = grid.size.height
+            val d = when {
+                r.height + 2 * marginPx > h || r.top - marginPx < 0 -> r.top - marginPx
+                r.bottom + marginPx > h -> r.bottom + marginPx - h
+                else -> 0f
+            }
+            if (kotlin.math.abs(d) >= 1f) state.glideBy(d)
+        }
+    }
+
+    androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides NoFollowFocus) { LazyVerticalGrid(
         state = state,
         columns = GridCells.Adaptive(width),
         contentPadding = PaddingValues(start = l.edge, end = l.edge, bottom = l.safeV + 20.dp, top = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(l.gap),
         verticalArrangement = Arrangement.spacedBy(l.gap),
-        // Up and Down go straight to the card in the same column, held down too: the grid's own focus
-        // search, once fast scrolling outran it, landed on whatever card was nearest.
-        modifier = Modifier.fillMaxSize().onPreviewKeyEvent { e ->
+        // Up and Down go straight to the card in the same column, held down too. When the next line isn't on
+        // screen yet (holding the key outruns the scrolling), it's scrolled in first and then focused, rather
+        // than leaving it to Compose's focus search, which landed on whatever card was nearest.
+        modifier = Modifier.fillMaxSize().onGloballyPositioned { gridAt[0] = it }.onPreviewKeyEvent { e ->
             if (e.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) return@onPreviewKeyEvent false
             val down = e.key == androidx.compose.ui.input.key.Key.DirectionDown
             val up = e.key == androidx.compose.ui.input.key.Key.DirectionUp
             if (!down && !up) { g.vertical = false; return@onPreviewKeyEvent false }
             g.vertical = true
-            val at = g.focused
+            val at = g.pending ?: g.focused
             if (at !in shown.indices) return@onPreviewKeyEvent false
             val c = columns()
             val col = if (g.column in 0 until c) g.column else at % c
             val lineStart = at - at % c + if (down) c else -c
-            if (lineStart < 0 || lineStart >= shown.size) return@onPreviewKeyEvent false
+            if (lineStart < 0 || lineStart >= shown.size) return@onPreviewKeyEvent g.pending != null
             // The last line can be short: then its last card.
             val target = minOf(lineStart + col, shown.size - 1)
-            val fr = g.requesters[target] ?: return@onPreviewKeyEvent false
-            runCatching { fr.requestFocus() }.isSuccess
+            val fr = g.requesters[target]
+            if (g.pending == null && fr != null && onScreen(target)) return@onPreviewKeyEvent runCatching { fr.requestFocus() }.isSuccess
+            g.pending = target
+            if (g.job?.isActive != true) g.job = scope.launch {
+                repeat(30) {
+                    val t = g.pending ?: return@launch
+                    if (onScreen(t)) {
+                        g.requesters[t]?.let { r -> runCatching { r.requestFocus() } }
+                        if (g.pending == t) { g.pending = null; return@launch }
+                    } else {
+                        val info = state.layoutInfo
+                        val h = (info.visibleItemsInfo.firstOrNull { it.key != "header" && it.key != "footer" }?.size?.height ?: 300) + info.mainAxisItemSpacing
+                        val below = t + headerCount > (info.visibleItemsInfo.lastOrNull()?.index ?: 0)
+                        state.scrollBy(if (below) h.toFloat() else -h.toFloat())
+                    }
+                    androidx.compose.runtime.withFrameNanos { }
+                }
+                g.pending = null
+            }
+            true
         },
     ) {
         if (header != null) item(key = "header", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { header() }
@@ -418,21 +514,28 @@ fun MediaGrid(
                 if (runCatching { fr.requestFocus() }.isSuccess) pendingRestore = null
             }
             Box(Modifier.onFocusChanged { f ->
-                if (!f.hasFocus) return@onFocusChanged
+                // Focus left the cards (into the footer): Up/Down there are the footer's own.
+                if (!f.hasFocus) { if (g.focused == pos) g.focused = -1; return@onFocusChanged }
                 g.focused = pos
                 val c = columns()
-                if (!g.vertical || g.column !in 0 until c) { g.column = pos % c; return@onFocusChanged }
-                // Landed in another column (the line below wasn't on screen yet): over to the one you were in.
-                if (pos % c != g.column) {
+                if (!g.vertical || g.column !in 0 until c) g.column = pos % c
+                // Landed in another column (some other way than Up/Down above): over to the one you were in.
+                else if (pos % c != g.column) {
                     val target = pos - pos % c + g.column
                     if (target < shown.size) g.requesters[target]?.let { scope.launch { runCatching { it.requestFocus() } } }
                 }
+                scope.launch { show(pos) }
             }) {
                 if (l.posters) PosterCard(item, width, { onClick(item) }, focusRequester = fr)
                 else LandscapeCard(item, width, { onClick(item) }, focusRequester = fr)
             }
         }
-        if (footer != null) item(key = "footer", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { footer() }
+        if (footer != null) item(key = "footer", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides baseSpec,
+                LocalGridFollow provides follow,
+            ) { footer() }
+        }
     } }
 }
 
@@ -482,7 +585,14 @@ fun LibraryTab() {
                         } else
                         ShelfRow(
                             shelf.title, shelf.items,
-                            onClick = { if (shelf.direct) QuickPlay.start(libContext, nav, it) else nav.open(it) },
+                            onClick = {
+                                when {
+                                    shelf.direct -> QuickPlay.start(libContext, nav, it)
+                                    // A cloud row: its copy plays straight away (an unmatched file already does).
+                                    shelf.cloud != null && it.id > 0 -> QuickPlay.start(libContext, nav, it, shelf.cloud)
+                                    else -> nav.open(it)
+                                }
+                            },
                             posters = if (shelf.landscape && graph.prefs.progressRowsLandscape) false else null,
                             direct = shelf.direct,
                             cloud = shelf.cloud,
@@ -687,7 +797,11 @@ fun RowGridScreen(rowKey: String) {
                 Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { Loading() }
             }) else null) {
                 lastOpened = it.key()
-                if (row.direct) QuickPlay.start(context, nav, it) else nav.open(it)
+                when {
+                    row.direct -> QuickPlay.start(context, nav, it)
+                    row.cloud != null && it.id > 0 -> QuickPlay.start(context, nav, it, row.cloud)
+                    else -> nav.open(it)
+                }
             }
         }
     }

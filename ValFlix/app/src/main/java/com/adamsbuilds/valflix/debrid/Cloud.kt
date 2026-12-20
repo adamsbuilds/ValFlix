@@ -234,6 +234,8 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
     fun hasEpisode(id: Int, season: Int, episode: Int): Boolean =
         shown().any { m -> m.shows[id]?.let { "*" in it || "$season:*" in it || "$season:$episode" in it } == true }
     fun has(item: MediaItem): Boolean = if (item.type == MediaType.MOVIE) hasMovie(item.id) else hasShow(item.id)
+    /** What of show [id] is in [debrid]'s cloud: "s:e", "s:*", "*" or "?" marks (empty when nothing). */
+    fun showMarks(debrid: String, id: Int): Set<String> = marks[debrid]?.shows?.get(id).orEmpty()
 
     /** For reading a cloud again on its own after something ValFlix added or removed (set on start). */
     @Volatile private var marksTmdb: Tmdb? = null
@@ -411,6 +413,14 @@ object CloudNames {
 
     private val ext = Regex("""(?i)\.(mkv|mp4|avi|m4v|mov|ts|m2ts|wmv|webm|mpg|mpeg)$""")
     private val leading = Regex("""^(\s*[\[(【][^\])】]*[\])】][\s._-]*)+""")
+    /**
+     * A site's name stuck on the front ("www.UIndex.org    -    Sheriff Country S02E08 …", "TGx.to - …"):
+     * only a www. address or a name with a site ending, followed by a dash or colon, so a title with a dot
+     * in it ("Mr.Robot - …") is left alone.
+     */
+    private val sitePrefix = Regex(
+        """(?i)^\s*(?:www\.[a-z0-9.-]+|[a-z0-9-]+\.(?:org|com|net|to|me|io|cc|xyz|club|cx|se|tv|ws|info|site|lol|is|nz|lt|ru|mx|pw|ag|am))\s*[-–—:|~]+\s*""",
+    )
     private val sxe = Regex("""(?i)(?<![a-z0-9])s(\d{1,2})[ ._-]?e(\d{1,3})""")
     private val nxn = Regex("""(?i)(?<!\d)(\d{1,2})x(\d{2,3})(?!\d)""")
     private val season = Regex("""(?i)(?<![a-z0-9])(?:s|season)[ ._-]?(\d{1,2})(?![0-9])""")
@@ -433,7 +443,7 @@ object CloudNames {
         !notVideo.containsMatchIn(name) && (videoExt.containsMatchIn(name) || releaseTags.containsMatchIn(name))
 
     fun guess(raw: String): Guess? {
-        var n = raw.substringAfterLast('/').replace(ext, "").replace(leading, "")
+        var n = raw.substringAfterLast('/').replace(ext, "").replace(leading, "").replace(sitePrefix, "").replace(leading, "")
         n = n.replace(Regex("[._]+"), " ").trim()
         val ep = sxe.find(n) ?: nxn.find(n)
         val s = season.find(n)

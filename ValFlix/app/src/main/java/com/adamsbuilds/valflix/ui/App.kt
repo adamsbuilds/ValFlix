@@ -94,6 +94,16 @@ class Nav(private val stack: SnapshotStateList<Screen>) {
     fun push(screen: Screen) {
         if (stack.lastOrNull()?.key != screen.key) stack.add(screen)
     }
+    /** Pages to open fresh when you come back to them (set by [pushFresh]). */
+    internal val freshOnReturn = java.util.Collections.synchronizedSet(HashSet<String>())
+    /**
+     * Opens [screen]; coming back, the page underneath starts fresh, as if just opened (a title page after
+     * More Like This, a cast member or Info: its old spot there only confused).
+     */
+    fun pushFresh(screen: Screen) {
+        stack.lastOrNull()?.key?.let { freshOnReturn += it }
+        push(screen)
+    }
     /** Swaps the top screen for another (e.g. the next episode's sources). */
     fun replace(screen: Screen) {
         if (stack.size > 1) stack[stack.lastIndex] = screen else stack.add(screen)
@@ -135,6 +145,9 @@ fun App() {
         (kept - open).forEach { if (it != Screen.Main.key) holder.removeState(it) }
         kept.retainAll(open)
         kept.addAll(open)
+        // Pages under the top one that are to open fresh when you come back to them: their saved place goes now.
+        val top = stack.last().key
+        nav.freshOnReturn.toList().filter { it != top }.forEach { holder.removeState(it); nav.freshOnReturn -= it }
     }
 
     // Opened from the TV's home row, TV search or a link: show that title; a search goes to Search.

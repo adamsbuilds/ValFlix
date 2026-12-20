@@ -118,6 +118,8 @@ object RateGuard {
             }
             pauses.remove(key, p)
         }
+        // The sign-in addresses (WeTrakr's /oauth/…) have limits of their own (5 codes in 15 minutes), not the account's.
+        val accountLimits = "/oauth/" !in url
         if (lane == null) return after(key, null, write, send())
         if (key in counted) count(key, url, write)
         return lane.permits.withPermit {
@@ -147,7 +149,7 @@ object RateGuard {
                 return@withPermit paused(key, p, left)
             }
             if (wait > 0) delay(wait)
-            val first = after(key, lane, write, send())
+            val first = after(key, lane, write, send(), accountLimits)
             // A burst refusal with a short wait: wait it out once and try again (reads only).
             if (first.code == 429 && !write) {
                 val p = pauses[key]
@@ -155,7 +157,7 @@ object RateGuard {
                 if (p != null && !p.daily && left in 1..2_500) {
                     delay(left)
                     pauses.remove(key, p)
-                    return@withPermit after(key, lane, write, send())
+                    return@withPermit after(key, lane, write, send(), accountLimits)
                 }
             }
             first
@@ -203,7 +205,7 @@ object RateGuard {
         problems[service]?.takeIf { it.at >= since }?.text
 
     /** Reads what the answer says about the service's limits. */
-    private fun after(key: String, lane: Lane?, write: Boolean, r: HttpResult): HttpResult {
+    private fun after(key: String, lane: Lane?, write: Boolean, r: HttpResult, accountLimits: Boolean = true): HttpResult {
         val now = System.currentTimeMillis()
         // A service-wide trouble (no answer, refused, busy, down) is kept to explain empty rows; a "not found" or
         // "not allowed" is about one address only, so it isn't pinned on every row of that service.
@@ -222,7 +224,7 @@ object RateGuard {
             ?: traktLimits?.optLong("limit", 0L)?.takeIf { it > 0 }
             ?: lead("ratelimit-limit")
         // A lane that follows the account's limit: space requests to fit it, with 10% to spare.
-        if (lane != null && lane.followsLimit && limit != null && limit in 1..100_000) {
+        if (lane != null && lane.followsLimit && accountLimits && limit != null && limit in 1..100_000) {
             val gap = (60_000.0 * 1.1 / limit).toLong().coerceIn(40L, 2_000L)
             val was = if (write) lane.seenWriteLimit else lane.seenReadLimit
             if (was != limit) {
@@ -234,7 +236,7 @@ object RateGuard {
         if (lane != null) {
             val qLeft = r.header("x-quota-remaining")?.toLongOrNull()
             val qLimit = r.header("x-quota-limit")?.toLongOrNull()
-            if (qLeft != null && qLimit != null && qLimit > 0) allowanceNow[lane.service] = Triple(qLeft, qLimit, now)
+            if (qLeft != null && qLimit != null && qLimit > 0) allowanceNow["${lane.service} (test phase, not enforced)"] = Triple(qLeft, qLimit, now)
         }
         if (traktLimits != null && !r.ok) AppLog.w("limits", "${lane?.service ?: key} limits: $traktLimits")
         // Daily allowances (Simkl, MDBList): logged every 50 used, and on each new run, so a log shows how
