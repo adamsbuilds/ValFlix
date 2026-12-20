@@ -527,7 +527,7 @@ class PlayerActivity : ComponentActivity() {
             if (p != null && p.duration > 0) {
                 showOsd()
                 val to = (p.duration * f).toLong()
-                if (commit) { osd.scrubTo = null; p.seekTo(to) } else osd.scrubTo = to
+                if (commit) { osd.scrubTo = null; if (canSeek()) p.seekTo(to) } else osd.scrubTo = to
             }
         },
         skip = { skipSegment() },
@@ -920,12 +920,28 @@ class PlayerActivity : ComponentActivity() {
         osd.nextCard = null
     }
 
+    /**
+     * Whether this file can be jumped around in. Some MKVs have no seek index: a jump then starts the file
+     * over, so it's not made, and you're told why (once per file) instead.
+     */
+    private var toldNoSeek = false
+    private fun canSeek(): Boolean {
+        val p = player ?: return false
+        if (p.isCurrentMediaItemSeekable || p.duration <= 0) return true
+        if (!toldNoSeek) {
+            toldNoSeek = true
+            AppLog.i("player", "a skip or seek was asked for, but this file has no seek index")
+            android.widget.Toast.makeText(this, "This file can't skip or seek (it has no index to jump by). Another source of it will.", android.widget.Toast.LENGTH_LONG).show()
+        }
+        return false
+    }
+
     private fun skipSegment() {
         val p = player ?: return
         val pos = p.currentPosition
         val target = listOfNotNull(segments.recap, segments.intro).firstOrNull { pos >= it.start && pos < it.end }?.end ?: return
-        p.seekTo(target)
         osd.skipLabel = null
+        if (canSeek()) p.seekTo(target)
     }
 
     private fun loadSegments(durationMs: Long) {
@@ -974,7 +990,7 @@ class PlayerActivity : ComponentActivity() {
         handler.removeCallbacks(commitScrub)
         val to = osd.scrubTo ?: return
         osd.scrubTo = null
-        player?.seekTo(to)
+        if (canSeek()) player?.seekTo(to)
         hideAt = System.currentTimeMillis() + 4_000
     }
 
@@ -1205,6 +1221,7 @@ class PlayerActivity : ComponentActivity() {
         val prev = osd.seekBubble?.takeIf { it.first == dir }?.second ?: 0
         val step = 30 * taps
         val dur = p.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
+        if (!canSeek()) return
         p.seekTo((p.currentPosition + dir * step * 1000L).coerceIn(0L, dur))
         osd.seekBubble = dir to (prev + step)
         handler.removeCallbacks(clearSeekBubble)

@@ -252,42 +252,59 @@ class SourceEngine(
         else -> 0
     }
 
+    /** A source's place in the order, worked out once (see [sort]). */
+    private class SortKey(
+        val s: Source, val cloud: Int, val playable: Boolean, val unwanted: Int, val unsupported: Int,
+        val dub: Int, val audio: Int, val codec: Int, val hdr: Int, val service: Int,
+    )
+
+    /**
+     * The order sources are listed (and autoplayed) in. Each source's place is worked out once, then
+     * compared: the comparisons used to run the name checks (language, avoided words, codec, dub) every
+     * time two sources were compared, about 25 times per source, which took seconds on a big search
+     * (1,262 results) and held up autoplay by that much.
+     */
     fun sort(list: List<Source>, anime: Boolean = false, originalLanguage: String = ""): List<Source> {
         val wanted = wantedLanguages(originalLanguage)
         val avoid = AvoidWords.parse(prefs.avoidWords)
-        // Releases in a language you don't want, or with a word you said to avoid, go below all the
-        // others (whatever their quality): a Russian-only 1080p is no use to an English speaker.
-        val playableFirst = compareByDescending<Source> { it.isDirect || it.cachedOn.isNotEmpty() }
-            .thenBy { unwantedRank(it, wanted, avoid) }
         // Anime with a dub/sub preference: those releases move up (nothing is hidden). Sorting by
         // quality, only within their quality: a 480p "DUAL Audio" no longer goes above every 1080p.
         val preference = if (anime) prefs.animeAudio else ""
-        // Video this device can't decode smoothly (AV1 beyond its decoders, 10-bit H.264 on most TVs)
-        // goes below everything else that plays.
-        val playable = playableFirst.thenBy { if (Codecs.unsupportedReason(it.name) != null) 1 else 0 }
-        val cachedFirst = if (preference.isBlank()) playable else playable.thenBy { AnimeAudio.rank(it.name, preference) }
-        val dubWithinQuality = compareBy<Source> { if (preference.isBlank()) 0 else AnimeAudio.rank(it.name, preference) }
-        // Your audio, then video codec, then HDR order (each only once set), within a quality.
         val audio = prefs.audioPriority
         val codec = prefs.codecPriority
         val hdr = prefs.hdrPriority
-        val priorities = compareBy<Source> { SortPriority.audio(it, audio) }
-            .thenBy { SortPriority.codec(it, codec) }
-            .thenBy { SortPriority.hdr(it, hdr) }
-        // Service priority (only once you've set one): ranks sources of the same quality.
         val order = prefs.servicePriority
-        val rank = compareBy<Source> { serviceRank(it, order) }
-        val byMode = if (order.isEmpty()) when (prefs.sortMode) {
-            1 -> cachedFirst.thenByDescending { it.sizeGb }
-            2 -> cachedFirst.thenByDescending { it.seeders }
-            else -> playable.thenBy { it.qualityRank }.then(dubWithinQuality).then(priorities).thenByDescending { it.sizeGb }
-        } else when (prefs.sortMode) {
-            1 -> cachedFirst.thenByDescending { it.sizeGb }.then(rank)
-            2 -> cachedFirst.thenByDescending { it.seeders }.then(rank)
-            else -> playable.thenBy { it.qualityRank }.then(dubWithinQuality).then(priorities).then(rank).thenByDescending { it.sizeGb }
+        val keys = list.map { s ->
+            SortKey(
+                s,
+                cloud = if (s.cloud != null) 0 else 1,
+                playable = s.isDirect || s.cachedOn.isNotEmpty(),
+                // Releases in a language you don't want, or with a word you said to avoid, go below all the
+                // others (whatever their quality): a Russian-only 1080p is no use to an English speaker.
+                unwanted = unwantedRank(s, wanted, avoid),
+                // Video this device can't decode smoothly (AV1 beyond its decoders, 10-bit H.264 on most TVs)
+                // goes below everything else that plays.
+                unsupported = if (Codecs.unsupportedReason(s.name) != null) 1 else 0,
+                dub = if (preference.isBlank()) 0 else AnimeAudio.rank(s.name, preference),
+                // Your audio, then video codec, then HDR order (each only once set), within a quality.
+                audio = SortPriority.audio(s, audio), codec = SortPriority.codec(s, codec), hdr = SortPriority.hdr(s, hdr),
+                // Service priority (only once you've set one): ranks sources of the same quality.
+                service = if (order.isEmpty()) 0 else serviceRank(s, order),
+            )
         }
-        // Files from your own debrid cloud always come first.
-        return list.sortedWith(compareBy<Source> { if (it.cloud != null) 0 else 1 }.then(byMode))
+        val playable = compareBy<SortKey> { it.cloud }
+            .thenByDescending { it.playable }
+            .thenBy { it.unwanted }
+            .thenBy { it.unsupported }
+        val cachedFirst = if (preference.isBlank()) playable else playable.thenBy { it.dub }
+        val priorities = compareBy<SortKey> { it.audio }.thenBy { it.codec }.thenBy { it.hdr }
+        val byMode = when (prefs.sortMode) {
+            1 -> cachedFirst.thenByDescending { it.s.sizeGb }.thenBy { it.service }
+            2 -> cachedFirst.thenByDescending { it.s.seeders }.thenBy { it.service }
+            else -> playable.thenBy { it.s.qualityRank }.thenBy { it.dub }.then(priorities).thenBy { it.service }.thenByDescending { it.s.sizeGb }
+        }
+        // Files from your own debrid cloud always come first (the first key).
+        return keys.sortedWith(byMode).map { it.s }
     }
 
     /**

@@ -293,7 +293,8 @@ object RateGuard {
     private fun isDaily(key: String, r: HttpResult): Boolean = when (key) {
         "Simkl" -> r.body.contains("user_limit_exceeded") || r.body.contains("app_limit_exceeded")
         "MDBList" -> quotaRefusal(key, r) || r.body.contains("daily", ignoreCase = true)
-        // WeTrakr's daily allowance per account (free: 1,000 a day), reset at midnight UTC.
+        // WeTrakr's daily allowances (the app's: 4,000 a day, or 300 per connected user; and each account's),
+        // reset at midnight UTC.
         "WeTrakr" -> r.body.contains("QUOTA_EXCEEDED") || r.header("x-quota-remaining") == "0" ||
             (retryAfterMs(r) ?: 0L) > 3_600_000L
         "OpenSubtitles" -> r.body.contains("download", ignoreCase = true) && r.body.contains("limit", ignoreCase = true)
@@ -338,7 +339,7 @@ object RateGuard {
         told[key] = now
         val text = when {
             daily && key == "OpenSubtitles" -> "OpenSubtitles' daily download limit is reached. Sign in to OpenSubtitles in Settings for more."
-            daily && key == "WeTrakr" -> "WeTrakr's daily limit for your account is used up. It resets at " +
+            daily && key == "WeTrakr" -> "WeTrakr's daily request limit is reached. It resets at " +
                 java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(pauses[key]?.until ?: now)) +
                 "; your saved WeTrakr data is shown until then."
             daily -> "$key's daily limit is reached. It resumes tomorrow; your saved data is shown meanwhile."

@@ -45,7 +45,7 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
 
     override val linked: Boolean get() = prefs.str("wetrakr.token").isNotBlank()
     override fun unlink() {
-        prefs.remove("wetrakr.token", "wetrakr.refresh", "wetrakr.expires", "wetrakr.user")
+        prefs.remove("wetrakr.token", "wetrakr.refresh", "wetrakr.expires", "wetrakr.user", "wetrakr.status", "wetrakr.status_at")
         signIn.forget()
         store = null; storeLoaded = true; sectionsHeld = null; sectionsAt = 0L
         playingHeld = null; playingFor = -1
@@ -178,8 +178,13 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
     }
 
     /** "adam · VIP" (or Free), from the account and its plan. */
+    /**
+     * Name and plan: read once when linked, then kept a day (they hardly ever change, and each read is two
+     * requests). Settings shows the kept line until then.
+     */
     override suspend fun status(): String? = try {
-        readStatus()
+        val held = prefs.str("wetrakr.status").takeIf { it.isNotBlank() && System.currentTimeMillis() - prefs.long("wetrakr.status_at") < 24 * 3_600_000L }
+        held ?: readStatus()?.also { if (it != "Linked") prefs.setNow(mapOf("wetrakr.status" to it, "wetrakr.status_at" to System.currentTimeMillis())) }
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
     } catch (e: Exception) {
