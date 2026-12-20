@@ -397,9 +397,9 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                 graph.metaAccounts.forEach { accountRow(this, it) }
                 item(key = "acct:note") {
                     Text(
-                        "Link Trakt, Simkl, MDBList or PunchPlay to bring in Continue Watching, Next Episode, Recently Watched and your watchlists. " +
+                        "Link Trakt, Simkl, MDBList, PunchPlay or WeTrakr to bring in Continue Watching, Next Episode, Recently Watched and your watchlists. " +
                             "What you watch goes to your watch provider only; to keep several accounts in step, use the services' own syncing on their websites. " +
-                            "With nothing linked, ValFlix keeps track on this device. Lists from Trakt, MDBList and PunchPlay show up under Add to list…, " +
+                            "With nothing linked, ValFlix keeps track on this device. Lists from Trakt, MDBList, PunchPlay and WeTrakr show up under Add to list…, " +
                             "in Library and in Search. Pick which rows each screen shows under Appearance › Rows.\n\n" +
                             "ValFlix uses Trakt but is not endorsed or certified by Trakt.",
                         color = VF.TextFaint, fontSize = l.small, modifier = Modifier.padding(8.dp),

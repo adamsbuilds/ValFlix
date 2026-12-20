@@ -16,7 +16,7 @@ fun secret(name: String): String =
 // without one fails here, naming what's missing, instead of shipping an app that can't sign in.
 val requiredSecrets = listOf(
     "TMDB_API_KEY", "TRAKT_CLIENT_ID", "SIMKL_CLIENT_ID", "PM_CLIENT_ID",
-    "OPENSUBTITLES_API_KEY", "PUNCHPLAY_CLIENT_ID", "MDBLIST_CLIENT_ID", "LOG_UPLOAD_KEY", "KEYSTORE_PASSWORD",
+    "OPENSUBTITLES_API_KEY", "PUNCHPLAY_CLIENT_ID", "MDBLIST_CLIENT_ID", "WETRAKR_CLIENT_ID", "LOG_UPLOAD_KEY", "KEYSTORE_PASSWORD",
 )
 requiredSecrets.filter { secret(it).isBlank() }.takeIf { it.isNotEmpty() }?.let { missing ->
     throw GradleException("Missing build secrets: ${missing.joinToString()} (add them under Settings › Secrets and variables › Actions)")
@@ -48,6 +48,7 @@ android {
         buildConfigField("String", "OPENSUBTITLES_API_KEY", "\"${secret("OPENSUBTITLES_API_KEY")}\"")
         buildConfigField("String", "PUNCHPLAY_CLIENT_ID", "\"${secret("PUNCHPLAY_CLIENT_ID")}\"")
         buildConfigField("String", "MDBLIST_CLIENT_ID", "\"${secret("MDBLIST_CLIENT_ID")}\"")
+        buildConfigField("String", "WETRAKR_CLIENT_ID", "\"${secret("WETRAKR_CLIENT_ID")}\"")
         buildConfigField("String", "LOG_UPLOAD_KEY", "\"${secret("LOG_UPLOAD_KEY")}\"")
         // The on-device playback test builds for one architecture only (-Pabi=arm64-v8a).
         (project.findProperty("abi") as String?)?.let { ndk { abiFilters += it } }

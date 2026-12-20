@@ -28,7 +28,7 @@ class WatchProviders(
     val services: List<WatchTracker>,
     val local: LocalTracker,
 ) {
-    /** The id saved in Settings ("local", "trakt", "simkl", "mdblist", "punchplay"). */
+    /** The id saved in Settings ("local", "trakt", "simkl", "mdblist", "punchplay", "wetrakr"). */
     val selectedId: String
         get() {
             val saved = prefs.str(KEY)

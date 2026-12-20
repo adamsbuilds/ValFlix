@@ -373,7 +373,9 @@ fun MediaGrid(
     val width = if (l.posters) l.posterWidth else l.cardWidth
     // Only once per visit: scrolling away and back later mustn't pull focus to it again.
     var pendingRestore by remember(restoreKey) { mutableStateOf(restoreKey) }
-    val shown = remember(items) { items.distinctBy { it.key() } }
+    // Worked out again on every change: lists and rows add cards to the same list as you scroll (a remembered
+    // copy kept only the first batch, so the grid stopped at what had loaded).
+    val shown = items.distinctBy { it.key() }
     val g = remember { GridKeys() }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     fun columns(): Int = state.layoutInfo.visibleItemsInfo.filter { it.key != "header" && it.key != "footer" }.maxOfOrNull { it.column + 1 } ?: 1
@@ -461,7 +463,7 @@ fun LibraryTab() {
                 Spacer(Modifier.height(10.dp))
                 Text(
                     "Things you start watching show up here, and so do your favorites (long-press a title, or use the heart on its page). " +
-                        "Link Trakt, Simkl, MDBList or PunchPlay in Settings › Accounts to bring in your watchlists and lists.",
+                        "Link Trakt, Simkl, MDBList, PunchPlay or WeTrakr in Settings › Accounts to bring in your watchlists and lists.",
                     color = VF.TextDim, fontSize = l.body,
                 )
             }
