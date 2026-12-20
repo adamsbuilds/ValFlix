@@ -1,0 +1,1 @@
+    mResumedActivity: ActivityRecord{c70e744 u0 com.google.android.apps.nexuslauncher/.NexusLauncherActivity t8}

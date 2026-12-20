@@ -1,0 +1,212 @@
+12-20 01:14:16.301     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:16.335     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:16.354     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:16.377     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:16.405     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b1c000-0x63b1cfff], got write-back
+12-20 01:14:16.411     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:16.453     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:16.470     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:16.479     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b1c000-0x63b1cfff], got write-back
+12-20 01:14:16.508     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:16.525     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b1c000-0x63b1cfff], got write-back
+12-20 01:14:16.545     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:16.566     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b1c000-0x63b1cfff], got write-back
+12-20 01:14:16.595     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:16.613     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:16.630     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b1c000-0x63b1cfff], got write-back
+12-20 01:14:16.640     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:16.656     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b1c000-0x63b1cfff], got write-back
+12-20 01:14:16.677     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:16.717     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:16.732     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b1c000-0x63b1cfff], got write-back
+12-20 01:14:16.750     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:16.768     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b1c000-0x63b1cfff], got write-back
+12-20 01:14:16.789     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:16.834     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:16.845     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b1c000-0x63b1cfff], got write-back
+12-20 01:14:16.855     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:16.889     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b1c000-0x63b1cfff], got write-back
+12-20 01:14:16.898     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:16.922     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b1d000-0x63b1dfff], got write-back
+12-20 01:14:16.943     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b1e000-0x63b1efff], got write-back
+12-20 01:14:16.982     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:17.005     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b1c000-0x63b1cfff], got write-back
+12-20 01:14:17.016     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:17.051     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b1c000-0x63b1cfff], got write-back
+12-20 01:14:17.060     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:17.075     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b1d000-0x63b1dfff], got write-back
+12-20 01:14:17.106     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b1e000-0x63b1efff], got write-back
+12-20 01:14:17.137     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:17.146     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:17.177     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:17.191     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b1c000-0x63b1cfff], got write-back
+12-20 01:14:17.195     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:17.223     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:17.242     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:17.259     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:17.295     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:17.298     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b1c000-0x63b1cfff], got write-back
+12-20 01:14:17.323     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b1d000-0x63b1dfff], got write-back
+12-20 01:14:17.346     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:17.384     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:17.420     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:17.434     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:17.455     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:17.469     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:17.482     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:17.527     0     0 W x86/PAT : MediaCodec_loop:5003 map pfn RAM range req write-combining for [mem 0x63b8b000-0x63b8bfff], got write-back
+12-20 01:14:17.374   446  5008 E Codec2-Component@1.1: Component::Listener::onWorkDone_nb -- transaction failed.
+12-20 01:14:20.113  5721  5721 I ValFlix/app: session started · 0.1.125-test241
+12-20 01:14:20.206  5721  5721 I ValFlix/player: start "hi10"  on 10.0.2.2
+12-20 01:14:20.280  5721  5721 I ValFlix/player: display: now 320x640@60.000004 · modes 320x640@60.00
+12-20 01:14:20.296  5721  5721 I ExoPlayerImpl: Init 584c96f [AndroidXMedia3/1.9.4] [generic_x86_64_arm64, sdk_gphone_x86_64, Google, 30]
+12-20 01:14:20.305  5721  5721 I DefaultRenderersFactory: Loaded Libdav1dVideoRenderer.
+12-20 01:14:20.305  5721  5721 I DefaultRenderersFactory: Loaded FfmpegVideoRenderer.
+12-20 01:14:20.310  5721  5721 I DefaultRenderersFactory: Loaded FfmpegAudioRenderer.
+12-20 01:14:22.398  5721  5759 D MediaCodecInfo: NoSupport [codec.profileLevel, avc1.6E001F, video/avc] [OMX.android.goldfish.h264.decoder, video/avc] [generic_x86_64_arm64, sdk_gphone_x86_64, Google, 30]
+12-20 01:14:22.398  5721  5759 D MediaCodecInfo: NoSupport [codec.profileLevel, avc1.6E001F, video/avc] [OMX.google.h264.decoder, video/avc] [generic_x86_64_arm64, sdk_gphone_x86_64, Google, 30]
+12-20 01:14:22.398  5721  5759 D MediaCodecInfo: NoSupport [codec.profileLevel, avc1.6E001F, video/avc] [OMX.android.goldfish.h264.decoder, video/avc] [generic_x86_64_arm64, sdk_gphone_x86_64, Google, 30]
+12-20 01:14:22.398  5721  5759 D MediaCodecInfo: NoSupport [codec.profileLevel, avc1.6E001F, video/avc] [OMX.google.h264.decoder, video/avc] [generic_x86_64_arm64, sdk_gphone_x86_64, Google, 30]
+12-20 01:14:22.411  5721  5759 D MediaCodecInfo: NoSupport [codec.profileLevel, avc1.6E001F, video/avc] [OMX.android.goldfish.h264.decoder, video/avc] [generic_x86_64_arm64, sdk_gphone_x86_64, Google, 30]
+12-20 01:14:22.411  5721  5759 D MediaCodecInfo: NoSupport [codec.profileLevel, avc1.6E001F, video/avc] [OMX.google.h264.decoder, video/avc] [generic_x86_64_arm64, sdk_gphone_x86_64, Google, 30]
+12-20 01:14:22.412  5721  5721 I ValFlix/player: audio tracks: #1 und AAC 1ch <- playing
+12-20 01:14:22.439  5721  5778 I MediaCodec: [OMX.android.goldfish.h264.decoder] setting surface generation to 5858305
+12-20 01:14:22.453  5721  5759 D MediaCodecInfo: NoSupport [codec.profileLevel, avc1.6E001F, video/avc] [OMX.android.goldfish.h264.decoder, video/avc] [generic_x86_64_arm64, sdk_gphone_x86_64, Google, 30]
+12-20 01:14:22.453  5721  5759 W MediaCodecRenderer: Format exceeds selected codec's capabilities [id=1, mimeType=video/avc, container=video/x-matroska, codecs=avc1.6E001F, res=1280x720, language=und, OMX.android.goldfish.h264.decoder]
+12-20 01:14:22.456  5721  5784 I Codec2Client: Available Codec2 services: "software"
+12-20 01:14:22.476  5721  5784 W Codec2Client: query -- param skipped: index = 1107298332.
+12-20 01:14:22.478  5721  5721 I ValFlix/player: 10-bit H.264 decoding on this device: no
+12-20 01:14:22.478  5721  5784 W Codec2Client: query -- param skipped: index = 1342179345.
+12-20 01:14:22.478  5721  5784 W Codec2Client: query -- param skipped: index = 2415921170.
+12-20 01:14:22.478  5721  5784 W Codec2Client: query -- param skipped: index = 1610614798.
+12-20 01:14:22.478  5721  5721 W ValFlix/player: can't play H.264 video (1280x720) on this device
+12-20 01:14:22.523  5721  5721 W linker  : Warning: "/data/app/~~CJli5c2jscRqM94DX0U_3A==/com.adamsbuilds.valflix--Wt5Wko-TElUTYmyyYv20g==/lib/arm64/libc++_shared.so" unused DT entry: unknown processor-specific (type 0x70000001 arg 0x0) (ignoring)
+12-20 01:14:22.647  5721  5721 I ValFlix/player: switching to the backup player (mpv) at 0:00: H.264 video (1280x720)
+12-20 01:14:22.647  5721  5721 I ExoPlayerImpl: Release 584c96f [AndroidXMedia3/1.9.4] [generic_x86_64_arm64, sdk_gphone_x86_64, Google, 30] [media3.common, media3.decoder.ffmpeg, media3.exoplayer, media3.decoder, media3.ui, media3.datasource.okhttp, media3.datasource, media3.extractor]
+12-20 01:14:22.650  5721  5784 W Codec2Client: query -- param skipped: index = 1342179345.
+12-20 01:14:22.650  5721  5784 W Codec2Client: query -- param skipped: index = 2415921170.
+12-20 01:14:22.650  5721  5784 W Codec2Client: query -- param skipped: index = 1610614798.
+12-20 01:14:22.653  5721  5784 D CCodecBufferChannel: [c2.android.aac.decoder#496] MediaCodec discarded an unknown buffer
+12-20 01:14:22.654  5721  5784 D CCodecBufferChannel: [c2.android.aac.decoder#496] MediaCodec discarded an unknown buffer
+12-20 01:14:22.668  5721  5721 W ExoPlayerImplInternal: Ignoring messages sent after release.
+12-20 01:14:22.681  5721  5721 I ValFlix/player: video decoded by OMX.android.goldfish.h264.decoder
+12-20 01:14:22.683  5721  5721 I ValFlix/player: audio decoded by c2.android.aac.decoder
+12-20 01:14:23.272  5721  5802 V mpv     : event: video-reconfig
+12-20 01:14:23.605  5721  5802 V mpv     : event: start-file
+12-20 01:14:23.738  5721  5802 I mpv     : [osd/libass:info] No usable fontconfig configuration file found, using fallback.
+12-20 01:14:24.233  5721  5802 W mpv     : [mkv:warn] Stream is not seekable or unknown size, not reading mkv metadata at end of file.
+12-20 01:14:24.509   422   422 E libc    : The property "ro.build.fingerprint" has a value with length 92 that is too large for __system_property_get()/__system_property_read(); use __system_property_read_callback() instead.
+12-20 01:14:25.262  5721  5791 E mpv     : mpv_get_property(track-list/0/lang) format 1 returned error property unavailable
+12-20 01:14:25.263  5721  5791 E mpv     : mpv_get_property(track-list/0/title) format 1 returned error property unavailable
+12-20 01:14:25.263  5721  5791 E mpv     : mpv_get_property(track-list/0/demux-channel-count) format 4 returned error property unavailable
+12-20 01:14:25.268  5721  5791 E mpv     : mpv_get_property(track-list/1/lang) format 1 returned error property unavailable
+12-20 01:14:25.268  5721  5791 E mpv     : mpv_get_property(track-list/1/title) format 1 returned error property unavailable
+12-20 01:14:25.268  5721  5791 E mpv     : mpv_get_property(track-list/1/demux-w) format 4 returned error property unavailable
+12-20 01:14:25.268  5721  5791 E mpv     : mpv_get_property(track-list/1/demux-h) format 4 returned error property unavailable
+12-20 01:14:25.268  5721  5791 E mpv     : mpv_get_property(track-list/1/demux-fps) format 5 returned error property unavailable
+12-20 01:14:25.271  5721  5721 I ValFlix/player: audio tracks: #1 und AAC 1ch
+12-20 01:14:25.277  5721  5802 I mpv     : [cplayer:info] ● Video  --vid=1  (h264 1280x720 24 fps)
+12-20 01:14:25.278  5721  5802 I mpv     : [cplayer:info] ● Audio  --aid=1  (aac 1ch 48000 Hz)
+12-20 01:14:25.306  5721  5802 E mpv     : [ffmpeg/video:error] h264_mediacodec: MediaCodec 0x0 failed to start
+12-20 01:14:25.308  5721  5802 W ValFlix/mpv: ffmpeg/video: h264_mediacodec: MediaCodec 0x0 failed to start
+12-20 01:14:25.309  5721  5802 E mpv     : [vd:error] Could not open codec.
+12-20 01:14:25.309  5721  5802 W ValFlix/mpv: vd: Could not open codec.
+12-20 01:14:25.311  5721  5802 E mpv     : [ffmpeg/video:error] h264_mediacodec: Both surface and native_window are NULL
+12-20 01:14:25.311  5721  5802 W ValFlix/mpv: ffmpeg/video: h264_mediacodec: Both surface and native_window are NULL
+12-20 01:14:25.311  5721  5802 E mpv     : [ffmpeg/video:error] h264_mediacodec: MediaCodec 0x0 failed to start
+12-20 01:14:25.311  5721  5802 W ValFlix/mpv: ffmpeg/video: h264_mediacodec: MediaCodec 0x0 failed to start
+12-20 01:14:25.312  5721  5802 E mpv     : [vd:error] Could not open codec.
+12-20 01:14:25.312  5721  5802 W ValFlix/mpv: vd: Could not open codec.
+12-20 01:14:25.383  5721  5802 V mpv     : event: audio-reconfig
+12-20 01:14:25.405  5721  5802 V mpv     : event: audio-reconfig
+12-20 01:14:25.407  5721  5802 V mpv     : event: file-loaded
+12-20 01:14:25.596  5721  5791 E mpv     : mpv_get_property(track-list/0/lang) format 1 returned error property unavailable
+12-20 01:14:25.597  5721  5791 E mpv     : mpv_get_property(track-list/0/title) format 1 returned error property unavailable
+12-20 01:14:25.597  5721  5791 E mpv     : mpv_get_property(track-list/0/demux-channel-count) format 4 returned error property unavailable
+12-20 01:14:25.597  5721  5791 E mpv     : mpv_get_property(track-list/1/lang) format 1 returned error property unavailable
+12-20 01:14:25.597  5721  5791 E mpv     : mpv_get_property(track-list/1/title) format 1 returned error property unavailable
+12-20 01:14:25.597  5721  5791 E mpv     : mpv_get_property(track-list/1/demux-w) format 4 returned error property unavailable
+12-20 01:14:25.597  5721  5791 E mpv     : mpv_get_property(track-list/1/demux-h) format 4 returned error property unavailable
+12-20 01:14:25.598  5721  5791 E mpv     : mpv_get_property(track-list/1/demux-fps) format 5 returned error property unavailable
+12-20 01:14:25.598  5721  5791 E mpv     : mpv_get_property(track-list/0/lang) format 1 returned error property unavailable
+12-20 01:14:25.598  5721  5791 E mpv     : mpv_get_property(track-list/0/title) format 1 returned error property unavailable
+12-20 01:14:25.598  5721  5791 E mpv     : mpv_get_property(track-list/0/demux-channel-count) format 4 returned error property unavailable
+12-20 01:14:25.640  5721  5721 I ValFlix/player: audio tracks: #1 und AAC 1ch <- playing
+12-20 01:14:25.779  5721  5791 E mpv     : mpv_get_property(track-list/1/lang) format 1 returned error property unavailable
+12-20 01:14:25.779  5721  5791 E mpv     : mpv_get_property(track-list/1/title) format 1 returned error property unavailable
+12-20 01:14:25.779  5721  5791 E mpv     : mpv_get_property(track-list/1/demux-w) format 4 returned error property unavailable
+12-20 01:14:25.779  5721  5791 E mpv     : mpv_get_property(track-list/1/demux-h) format 4 returned error property unavailable
+12-20 01:14:25.779  5721  5791 E mpv     : mpv_get_property(track-list/1/demux-fps) format 5 returned error property unavailable
+12-20 01:14:25.809  5721  5802 I mpv     : [cplayer:info] AO: [audiotrack] 44100Hz mono 1ch float
+12-20 01:14:25.814  5721  5802 V mpv     : event: audio-reconfig
+12-20 01:14:25.818  5721  5802 V mpv     : event: video-reconfig
+12-20 01:14:25.871  5721  5791 E mpv     : mpv_get_property(track-list/0/lang) format 1 returned error property unavailable
+12-20 01:14:25.872  5721  5791 E mpv     : mpv_get_property(track-list/0/title) format 1 returned error property unavailable
+12-20 01:14:25.872  5721  5791 E mpv     : mpv_get_property(track-list/0/demux-channel-count) format 4 returned error property unavailable
+12-20 01:14:25.872  5721  5791 E mpv     : mpv_get_property(track-list/1/lang) format 1 returned error property unavailable
+12-20 01:14:25.872  5721  5791 E mpv     : mpv_get_property(track-list/1/title) format 1 returned error property unavailable
+12-20 01:14:25.872  5721  5791 E mpv     : mpv_get_property(track-list/1/demux-w) format 4 returned error property unavailable
+12-20 01:14:25.872  5721  5791 E mpv     : mpv_get_property(track-list/1/demux-h) format 4 returned error property unavailable
+12-20 01:14:25.872  5721  5791 E mpv     : mpv_get_property(track-list/1/demux-fps) format 5 returned error property unavailable
+12-20 01:14:25.894  5721  5802 I mpv     : [cplayer:info] VO: [gpu] 1280x720 yuv420p10
+12-20 01:14:25.894  5721  5802 V mpv     : event: video-reconfig
+12-20 01:14:26.253  5721  5802 V mpv     : event: playback-restart
+12-20 01:14:26.292  5721  5721 W ValFlix/player: spinner 0.7 s at 0:00 · 20.4 s buffered ahead (data was there: a decoder or the audio output held it up)
+12-20 01:14:27.541  5721  5721 I ValFlix/player: length 0:46
+12-20 01:14:47.102  6087  6087 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-20 01:14:47.125  6087  6087 E libc    : Access denied finding property "persist.device_config.runtime_native_boot.profilebootclasspath"
+12-20 01:14:47.125  6087  6087 E libc    : Access denied finding property "persist.device_config.runtime_native_boot.enable_apex_image"
+12-20 01:14:47.125  6087  6087 I AndroidRuntime: Using default boot image
+12-20 01:14:47.126  6087  6087 E libc    : Access denied finding property "persist.device_config.runtime_native_boot.disable_lock_profiling"
+12-20 01:14:47.126  6087  6087 I AndroidRuntime: Leaving lock profiling enabled
+12-20 01:14:47.126  6087  6087 E libc    : Access denied finding property "persist.device_config.runtime_native_boot.enable_generational_cc"
+12-20 01:14:47.335  6087  6087 D AndroidRuntime: Calling main entry com.android.commands.input.Input
+12-20 01:14:47.342  6087  6087 D AndroidRuntime: Shutting down VM
+12-20 01:14:51.108  6172  6172 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-20 01:14:51.128  6172  6172 E libc    : Access denied finding property "persist.device_config.runtime_native_boot.profilebootclasspath"
+12-20 01:14:51.128  6172  6172 E libc    : Access denied finding property "persist.device_config.runtime_native_boot.enable_apex_image"
+12-20 01:14:51.128  6172  6172 I AndroidRuntime: Using default boot image
+12-20 01:14:51.128  6172  6172 E libc    : Access denied finding property "persist.device_config.runtime_native_boot.disable_lock_profiling"
+12-20 01:14:51.128  6172  6172 I AndroidRuntime: Leaving lock profiling enabled
+12-20 01:14:51.129  6172  6172 E libc    : Access denied finding property "persist.device_config.runtime_native_boot.enable_generational_cc"
+12-20 01:14:51.241  6172  6172 D AndroidRuntime: Calling main entry com.android.commands.input.Input
+12-20 01:14:51.250  6172  6172 D AndroidRuntime: Shutting down VM
+12-20 01:14:52.190  5721  5802 V mpv     : event: seek
+12-20 01:14:52.759  6185  6185 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-20 01:14:52.776  6185  6185 E libc    : Access denied finding property "persist.device_config.runtime_native_boot.profilebootclasspath"
+12-20 01:14:52.776  6185  6185 E libc    : Access denied finding property "persist.device_config.runtime_native_boot.enable_apex_image"
+12-20 01:14:52.776  6185  6185 I AndroidRuntime: Using default boot image
+12-20 01:14:52.776  6185  6185 E libc    : Access denied finding property "persist.device_config.runtime_native_boot.disable_lock_profiling"
+12-20 01:14:52.776  6185  6185 I AndroidRuntime: Leaving lock profiling enabled
+12-20 01:14:52.776  6185  6185 E libc    : Access denied finding property "persist.device_config.runtime_native_boot.enable_generational_cc"
+12-20 01:14:52.871  6185  6185 D AndroidRuntime: Calling main entry com.android.commands.input.Input
+12-20 01:14:52.896  5721  5802 V mpv     : event: playback-restart
+12-20 01:14:52.914  6185  6185 D AndroidRuntime: Shutting down VM
+12-20 01:14:53.822  5721  5802 V mpv     : event: seek
+12-20 01:14:54.392  5721  5802 V mpv     : event: playback-restart
+12-20 01:14:55.496  5721  5802 V mpv     : event: audio-reconfig
+12-20 01:14:55.499  5721  5802 V mpv     : event: video-reconfig
+12-20 01:14:55.531  5721  5802 V mpv     : event: audio-reconfig
+12-20 01:14:55.536  5721  5802 V mpv     : event: video-reconfig
+12-20 01:14:55.538  5721  5802 V mpv     : event: idle
+12-20 01:14:55.767  5721  5802 V mpv     : event: video-reconfig
+12-20 01:14:55.871  5721  5802 V mpv     : event: video-reconfig
+12-20 01:14:55.872  5721  5802 V mpv     : event: video-reconfig
+12-20 01:14:59.530  6339  6339 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-20 01:14:59.532  6339  6339 E libc    : Access denied finding property "persist.device_config.runtime_native_boot.profilebootclasspath"
+12-20 01:14:59.532  6339  6339 E libc    : Access denied finding property "persist.device_config.runtime_native_boot.enable_apex_image"
+12-20 01:14:59.532  6339  6339 I AndroidRuntime: Using default boot image
+12-20 01:14:59.532  6339  6339 E libc    : Access denied finding property "persist.device_config.runtime_native_boot.disable_lock_profiling"
+12-20 01:14:59.532  6339  6339 I AndroidRuntime: Leaving lock profiling enabled
+12-20 01:14:59.532  6339  6339 E libc    : Access denied finding property "persist.device_config.runtime_native_boot.enable_generational_cc"
+12-20 01:14:59.576  6339  6339 D AndroidRuntime: Calling main entry com.android.commands.input.Input
+12-20 01:14:59.580  6339  6339 D AndroidRuntime: Shutting down VM
+12-20 01:15:01.029  6352  6352 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-20 01:15:01.031  6352  6352 E libc    : Access denied finding property "persist.device_config.runtime_native_boot.profilebootclasspath"
+12-20 01:15:01.031  6352  6352 E libc    : Access denied finding property "persist.device_config.runtime_native_boot.enable_apex_image"
+12-20 01:15:01.031  6352  6352 I AndroidRuntime: Using default boot image
+12-20 01:15:01.031  6352  6352 E libc    : Access denied finding property "persist.device_config.runtime_native_boot.disable_lock_profiling"
+12-20 01:15:01.031  6352  6352 I AndroidRuntime: Leaving lock profiling enabled
+12-20 01:15:01.031  6352  6352 E libc    : Access denied finding property "persist.device_config.runtime_native_boot.enable_generational_cc"
+12-20 01:15:01.073  6352  6352 D AndroidRuntime: Calling main entry com.android.commands.input.Input
+12-20 01:15:01.075  6352  6352 D AndroidRuntime: Shutting down VM

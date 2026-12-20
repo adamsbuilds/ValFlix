@@ -1,0 +1,1 @@
+    mResumedActivity: ActivityRecord{a7b98e9 u0 com.adamsbuilds.valflix/.player.PlayerActivity t9}

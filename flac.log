@@ -1,0 +1,18 @@
+12-20 01:15:35.863  6502  6502 I ValFlix/app: session started · 0.1.125-test241
+12-20 01:15:35.884  6502  6502 I ValFlix/player: start "flac"  on 10.0.2.2
+12-20 01:15:35.931  6502  6502 I ValFlix/player: display: now 320x640@60.000004 · modes 320x640@60.00
+12-20 01:15:35.937  6502  6502 I ExoPlayerImpl: Init 584c96f [AndroidXMedia3/1.9.4] [generic_x86_64_arm64, sdk_gphone_x86_64, Google, 30]
+12-20 01:15:35.938  6502  6502 I DefaultRenderersFactory: Loaded Libdav1dVideoRenderer.
+12-20 01:15:35.938  6502  6502 I DefaultRenderersFactory: Loaded FfmpegVideoRenderer.
+12-20 01:15:35.940  6502  6502 I DefaultRenderersFactory: Loaded FfmpegAudioRenderer.
+12-20 01:15:38.778  6502  6502 I ValFlix/player: audio tracks: #1 und flac 2ch <- playing
+12-20 01:15:38.804  6502  6553 I MediaCodec: [OMX.android.goldfish.h264.decoder] setting surface generation to 6658049
+12-20 01:15:38.842  6502  6502 I ValFlix/player: video decoded by OMX.android.goldfish.h264.decoder
+12-20 01:15:38.842  6502  6502 I ValFlix/player: audio decoded by ffmpegLavc60.3.100-flac
+12-20 01:15:39.365  6502  6558 D ffmpeg_jni: Output buffer size (65535) too small for output data (131072), reallocating buffer.
+12-20 01:15:39.426  6502  6502 I ValFlix/player: audio out: 2 ch at 48000 Hz, as PCM
+12-20 01:15:39.824  6502  6502 I ValFlix/player: length 0:45
+12-20 01:15:40.705   422   422 E libc    : The property "ro.build.fingerprint" has a value with length 92 that is too large for __system_property_get()/__system_property_read(); use __system_property_read_callback() instead.
+12-20 01:15:41.577  6502  6502 I ValFlix/player: video frame rate measured: 23.976 fps (the file doesn't say; raw 23.810)
+12-20 01:15:45.896  2989  3181 E libc    : Access denied finding property "persist.adb.tls_server.enable"
+12-20 01:15:45.896  2989  3181 E libc    : Access denied finding property "service.adb.tls.port"

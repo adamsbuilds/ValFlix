@@ -1,0 +1,150 @@
+12-20 01:16:32.893  6838  6838 I ValFlix/app: session started · 0.1.125-test241
+12-20 01:16:32.921  6838  6838 I ValFlix/player: start "av1_10bit"  on 10.0.2.2
+12-20 01:16:32.981  6838  6838 I ValFlix/player: display: now 320x640@60.000004 · modes 320x640@60.00
+12-20 01:16:32.987  6838  6838 I ExoPlayerImpl: Init 584c96f [AndroidXMedia3/1.9.4] [generic_x86_64_arm64, sdk_gphone_x86_64, Google, 30]
+12-20 01:16:32.988  6838  6838 I DefaultRenderersFactory: Loaded Libdav1dVideoRenderer.
+12-20 01:16:32.988  6838  6838 I DefaultRenderersFactory: Loaded FfmpegVideoRenderer.
+12-20 01:16:32.990  6838  6838 I DefaultRenderersFactory: Loaded FfmpegAudioRenderer.
+12-20 01:16:35.670  6838  6870 W FfmpegLibrary: No opus decoder available. Check the FFmpeg build configuration.
+12-20 01:16:35.674  6838  6838 I ValFlix/player: audio tracks: #1 und opus 1ch <- playing
+12-20 01:16:35.679  6838  6891 I Codec2Client: Available Codec2 services: "software"
+12-20 01:16:35.685  6838  6891 W Codec2Client: query -- param skipped: index = 1107298332.
+12-20 01:16:35.685  6838  6891 W Codec2Client: query -- param skipped: index = 1342179345.
+12-20 01:16:35.685  6838  6891 W Codec2Client: query -- param skipped: index = 2415921170.
+12-20 01:16:35.742  6838  6838 I ValFlix/player: AV1 1080p decoding on this device: yes (ValFlix's decoder) · 4K: no
+12-20 01:16:35.743  6838  6838 I ValFlix/player: video decoded by libdav1d
+12-20 01:16:35.743  6838  6838 I ValFlix/player: audio decoded by c2.android.opus.decoder
+12-20 01:16:36.389     0     0 W x86/PAT : MediaCodec_loop:6891 map pfn RAM range req write-combining for [mem 0x5d090000-0x5d090fff], got write-back
+12-20 01:16:36.393     0     0 W x86/PAT : MediaCodec_loop:6891 map pfn RAM range req write-combining for [mem 0x5d090000-0x5d090fff], got write-back
+12-20 01:16:36.401     0     0 W x86/PAT : MediaCodec_loop:6891 map pfn RAM range req write-combining for [mem 0x73990000-0x73990fff], got write-back
+12-20 01:16:36.201  6838  6838 I ValFlix/player: audio out: 1 ch at 48000 Hz, as PCM
+12-20 01:16:36.440     0     0 W x86/PAT : MediaCodec_loop:6891 map pfn RAM range req write-combining for [mem 0x5d090000-0x5d090fff], got write-back
+12-20 01:16:36.443     0     0 W x86/PAT : MediaCodec_loop:6891 map pfn RAM range req write-combining for [mem 0x73990000-0x73990fff], got write-back
+12-20 01:16:36.469     0     0 W x86/PAT : MediaCodec_loop:6891 map pfn RAM range req write-combining for [mem 0x73910000-0x73910fff], got write-back
+12-20 01:16:36.473     0     0 W x86/PAT : MediaCodec_loop:6891 map pfn RAM range req write-combining for [mem 0x5d090000-0x5d090fff], got write-back
+12-20 01:16:36.489     0     0 W x86/PAT : MediaCodec_loop:6891 map pfn RAM range req write-combining for [mem 0x6c0e0000-0x6c0e0fff], got write-back
+12-20 01:16:36.505     0     0 W x86/PAT : MediaCodec_loop:6891 map pfn RAM range req write-combining for [mem 0x5d090000-0x5d090fff], got write-back
+12-20 01:16:36.511     0     0 W x86/PAT : MediaCodec_loop:6891 map pfn RAM range req write-combining for [mem 0x73990000-0x73990fff], got write-back
+12-20 01:16:36.514     0     0 W x86/PAT : MediaCodec_loop:6891 map pfn RAM range req write-combining for [mem 0x73910000-0x73910fff], got write-back
+12-20 01:16:36.522     0     0 W x86/PAT : MediaCodec_loop:6891 map pfn RAM range req write-combining for [mem 0x65020000-0x65020fff], got write-back
+12-20 01:16:36.534     0     0 W x86/PAT : MediaCodec_loop:6891 map pfn RAM range req write-combining for [mem 0x5d090000-0x5d090fff], got write-back
+12-20 01:16:36.537     0     0 W x86/PAT : MediaCodec_loop:6891 map pfn RAM range req write-combining for [mem 0x73990000-0x73990fff], got write-back
+12-20 01:16:36.544     0     0 W x86/PAT : MediaCodec_loop:6891 map pfn RAM range req write-combining for [mem 0x5d090000-0x5d090fff], got write-back
+12-20 01:16:36.555     0     0 W x86/PAT : MediaCodec_loop:6891 map pfn RAM range req write-combining for [mem 0x5d090000-0x5d090fff], got write-back
+12-20 01:16:37.357  6838  6870 E DecoderVideoRenderer:   androidx.media3.decoder.av1.Dav1dDecoderException: dav1dGetFrame error: High bit depth (10 or 12 bits per pixel) output format is not supported with YUV.
+12-20 01:16:37.357  6838  6870 E DecoderVideoRenderer:       at androidx.media3.decoder.av1.Dav1dDecoder.decode(Dav1dDecoder.java:381)
+12-20 01:16:37.357  6838  6870 E DecoderVideoRenderer:       at androidx.media3.decoder.av1.Dav1dDecoder.run(Dav1dDecoder.java:469)
+12-20 01:16:37.357  6838  6870 E DecoderVideoRenderer:       at androidx.media3.decoder.av1.Dav1dDecoder.access$700(Dav1dDecoder.java:35)
+12-20 01:16:37.357  6838  6870 E DecoderVideoRenderer:       at androidx.media3.decoder.av1.Dav1dDecoder$1.run(Dav1dDecoder.java:151)
+12-20 01:16:37.357  6838  6870 E ExoPlayerImplInternal: Playback error
+12-20 01:16:37.357  6838  6870 E ExoPlayerImplInternal:   androidx.media3.exoplayer.ExoPlaybackException: Libdav1dVideoRenderer error, index=1, format=Format(1, null, video/x-matroska, video/av01, null, -1, und, [1920, 1080, -1.0, null], [-1, -1]), format_supported=YES
+12-20 01:16:37.357  6838  6870 E ExoPlayerImplInternal:       at androidx.media3.exoplayer.BaseRenderer.createRendererException(BaseRenderer.java:558)
+12-20 01:16:37.357  6838  6870 E ExoPlayerImplInternal:       at androidx.media3.exoplayer.BaseRenderer.createRendererException(BaseRenderer.java:527)
+12-20 01:16:37.357  6838  6870 E ExoPlayerImplInternal:       at androidx.media3.exoplayer.video.DecoderVideoRenderer.render(DecoderVideoRenderer.java:227)
+12-20 01:16:37.357  6838  6870 E ExoPlayerImplInternal:       at androidx.media3.exoplayer.RendererHolder.render(RendererHolder.java:392)
+12-20 01:16:37.357  6838  6870 E ExoPlayerImplInternal:       at androidx.media3.exoplayer.ExoPlayerImplInternal.doSomeWork(ExoPlayerImplInternal.java:1388)
+12-20 01:16:37.357  6838  6870 E ExoPlayerImplInternal:       at androidx.media3.exoplayer.ExoPlayerImplInternal.handleMessage(ExoPlayerImplInternal.java:711)
+12-20 01:16:37.357  6838  6870 E ExoPlayerImplInternal:       at android.os.Handler.dispatchMessage(Handler.java:102)
+12-20 01:16:37.357  6838  6870 E ExoPlayerImplInternal:       at android.os.Looper.loop(Looper.java:223)
+12-20 01:16:37.357  6838  6870 E ExoPlayerImplInternal:       at android.os.HandlerThread.run(HandlerThread.java:67)
+12-20 01:16:37.357  6838  6870 E ExoPlayerImplInternal:   Caused by: androidx.media3.decoder.av1.Dav1dDecoderException: dav1dGetFrame error: High bit depth (10 or 12 bits per pixel) output format is not supported with YUV.
+12-20 01:16:37.357  6838  6870 E ExoPlayerImplInternal:       at androidx.media3.decoder.av1.Dav1dDecoder.decode(Dav1dDecoder.java:381)
+12-20 01:16:37.357  6838  6870 E ExoPlayerImplInternal:       at androidx.media3.decoder.av1.Dav1dDecoder.run(Dav1dDecoder.java:469)
+12-20 01:16:37.357  6838  6870 E ExoPlayerImplInternal:       at androidx.media3.decoder.av1.Dav1dDecoder.access$700(Dav1dDecoder.java:35)
+12-20 01:16:37.357  6838  6870 E ExoPlayerImplInternal:       at androidx.media3.decoder.av1.Dav1dDecoder$1.run(Dav1dDecoder.java:151)
+12-20 01:16:37.618     0     0 W x86/PAT : MediaCodec_loop:6891 map pfn RAM range req write-combining for [mem 0x73990000-0x73990fff], got write-back
+12-20 01:16:37.623     0     0 W x86/PAT : MediaCodec_loop:6891 map pfn RAM range req write-combining for [mem 0x5d090000-0x5d090fff], got write-back
+12-20 01:16:37.627     0     0 W x86/PAT : MediaCodec_loop:6891 map pfn RAM range req write-combining for [mem 0x73910000-0x73910fff], got write-back
+12-20 01:16:37.631     0     0 W x86/PAT : MediaCodec_loop:6891 map pfn RAM range req write-combining for [mem 0x6c0e0000-0x6c0e0fff], got write-back
+12-20 01:16:37.422  6838  6891 W Codec2Client: query -- param skipped: index = 1342179345.
+12-20 01:16:37.422  6838  6891 W Codec2Client: query -- param skipped: index = 2415921170.
+12-20 01:16:37.423  6838  6891 D CCodecBufferChannel: [c2.android.opus.decoder#740] MediaCodec discarded an unknown buffer
+12-20 01:16:37.423  6838  6891 D CCodecBufferChannel: [c2.android.opus.decoder#740] MediaCodec discarded an unknown buffer
+12-20 01:16:37.428  6838  6838 E ValFlix/player: ERROR_CODE_DECODING_FAILED on 10.0.2.2: Libdav1dVideoRenderer error, index=1, format=Format(1, null, video/x-matroska, video/av01, null, -1, und, [1920, 1080, -1.0, null], [-1, -1]), format_supported=YES — Dav1dDecoderException: dav1dGetFrame error: High bit depth (10 or 12 bits per pixel) output format is not supported with YUV.
+12-20 01:16:37.434  6838  6838 W linker  : Warning: "/data/app/~~CJli5c2jscRqM94DX0U_3A==/com.adamsbuilds.valflix--Wt5Wko-TElUTYmyyYv20g==/lib/arm64/libc++_shared.so" unused DT entry: unknown processor-specific (type 0x70000001 arg 0x0) (ignoring)
+12-20 01:16:37.565  6838  6838 I ValFlix/player: switching to the backup player (mpv) at 0:00: video decoder: ERROR_CODE_DECODING_FAILED
+12-20 01:16:37.566  6838  6838 I ExoPlayerImpl: Release 584c96f [AndroidXMedia3/1.9.4] [generic_x86_64_arm64, sdk_gphone_x86_64, Google, 30] [media3.common, media3.decoder.ffmpeg, media3.exoplayer, media3.decoder, media3.ui, media3.datasource.okhttp, media3.datasource, media3.extractor, media3.decoder.dav1d]
+12-20 01:16:37.568  6838  6838 W ExoPlayerImplInternal: Ignoring messages sent after release.
+12-20 01:16:37.744   422   422 E libc    : The property "ro.build.fingerprint" has a value with length 92 that is too large for __system_property_get()/__system_property_read(); use __system_property_read_callback() instead.
+12-20 01:16:37.995  6838  6914 V mpv     : event: video-reconfig
+12-20 01:16:38.325  6838  6914 V mpv     : event: start-file
+12-20 01:16:38.462  6838  6914 I mpv     : [osd/libass:info] No usable fontconfig configuration file found, using fallback.
+12-20 01:16:38.990  6838  6914 W mpv     : [mkv:warn] Stream is not seekable or unknown size, not reading mkv metadata at end of file.
+12-20 01:16:39.713  6838  6905 E mpv     : mpv_get_property(track-list/0/lang) format 1 returned error property unavailable
+12-20 01:16:39.713  6838  6905 E mpv     : mpv_get_property(track-list/0/title) format 1 returned error property unavailable
+12-20 01:16:39.713  6838  6905 E mpv     : mpv_get_property(track-list/0/demux-channel-count) format 4 returned error property unavailable
+12-20 01:16:39.715  6838  6905 E mpv     : mpv_get_property(track-list/1/lang) format 1 returned error property unavailable
+12-20 01:16:39.715  6838  6905 E mpv     : mpv_get_property(track-list/1/title) format 1 returned error property unavailable
+12-20 01:16:39.715  6838  6905 E mpv     : mpv_get_property(track-list/1/demux-w) format 4 returned error property unavailable
+12-20 01:16:39.715  6838  6905 E mpv     : mpv_get_property(track-list/1/demux-h) format 4 returned error property unavailable
+12-20 01:16:39.715  6838  6905 E mpv     : mpv_get_property(track-list/1/demux-fps) format 5 returned error property unavailable
+12-20 01:16:39.718  6838  6838 I ValFlix/player: audio tracks: #1 und opus 1ch
+12-20 01:16:39.723  6838  6914 I mpv     : [cplayer:info] ● Video  --vid=1  (av1 1920x1080 24 fps)
+12-20 01:16:39.723  6838  6914 I mpv     : [cplayer:info] ● Audio  --aid=1  (opus 1ch 48000 Hz)
+12-20 01:16:39.739  6838  6914 W mpv     : [ffmpeg/video:warn] av1_mediacodec: Unsupported or unknown profile
+12-20 01:16:39.740  6838  6914 E mpv     : [ffmpeg/video:error] av1_mediacodec: MediaCodec 0x0 failed to start
+12-20 01:16:39.742  6838  6914 W ValFlix/mpv: ffmpeg/video: av1_mediacodec: MediaCodec 0x0 failed to start
+12-20 01:16:39.743  6838  6914 E mpv     : [vd:error] Could not open codec.
+12-20 01:16:39.743  6838  6914 W ValFlix/mpv: vd: Could not open codec.
+12-20 01:16:39.744  6838  6914 E mpv     : [ffmpeg/video:error] av1_mediacodec: Both surface and native_window are NULL
+12-20 01:16:39.745  6838  6914 W ValFlix/mpv: ffmpeg/video: av1_mediacodec: Both surface and native_window are NULL
+12-20 01:16:39.745  6838  6914 W mpv     : [ffmpeg/video:warn] av1_mediacodec: Unsupported or unknown profile
+12-20 01:16:39.745  6838  6914 E mpv     : [ffmpeg/video:error] av1_mediacodec: MediaCodec 0x0 failed to start
+12-20 01:16:39.746  6838  6914 W ValFlix/mpv: ffmpeg/video: av1_mediacodec: MediaCodec 0x0 failed to start
+12-20 01:16:39.746  6838  6914 E mpv     : [vd:error] Could not open codec.
+12-20 01:16:39.747  6838  6914 W ValFlix/mpv: vd: Could not open codec.
+12-20 01:16:39.755  6838  6914 V mpv     : event: audio-reconfig
+12-20 01:16:39.766  6838  6914 V mpv     : event: audio-reconfig
+12-20 01:16:39.767  6838  6914 V mpv     : event: file-loaded
+12-20 01:16:39.798  6838  6905 E mpv     : mpv_get_property(track-list/0/lang) format 1 returned error property unavailable
+12-20 01:16:39.798  6838  6905 E mpv     : mpv_get_property(track-list/0/title) format 1 returned error property unavailable
+12-20 01:16:39.798  6838  6905 E mpv     : mpv_get_property(track-list/0/demux-channel-count) format 4 returned error property unavailable
+12-20 01:16:40.530  6838  6905 E mpv     : mpv_get_property(track-list/1/lang) format 1 returned error property unavailable
+12-20 01:16:40.531  6838  6905 E mpv     : mpv_get_property(track-list/1/title) format 1 returned error property unavailable
+12-20 01:16:40.531  6838  6905 E mpv     : mpv_get_property(track-list/1/demux-w) format 4 returned error property unavailable
+12-20 01:16:40.531  6838  6905 E mpv     : mpv_get_property(track-list/1/demux-h) format 4 returned error property unavailable
+12-20 01:16:40.531  6838  6905 E mpv     : mpv_get_property(track-list/1/demux-fps) format 5 returned error property unavailable
+12-20 01:16:40.533  6838  6838 I ValFlix/player: audio tracks: #1 und opus 1ch <- playing
+12-20 01:16:40.533  6838  6905 E mpv     : mpv_get_property(track-list/0/lang) format 1 returned error property unavailable
+12-20 01:16:40.533  6838  6905 E mpv     : mpv_get_property(track-list/0/title) format 1 returned error property unavailable
+12-20 01:16:40.533  6838  6905 E mpv     : mpv_get_property(track-list/0/demux-channel-count) format 4 returned error property unavailable
+12-20 01:16:40.535  6838  6905 E mpv     : mpv_get_property(track-list/1/lang) format 1 returned error property unavailable
+12-20 01:16:40.535  6838  6905 E mpv     : mpv_get_property(track-list/1/title) format 1 returned error property unavailable
+12-20 01:16:40.535  6838  6905 E mpv     : mpv_get_property(track-list/1/demux-w) format 4 returned error property unavailable
+12-20 01:16:40.535  6838  6905 E mpv     : mpv_get_property(track-list/1/demux-h) format 4 returned error property unavailable
+12-20 01:16:40.535  6838  6905 E mpv     : mpv_get_property(track-list/1/demux-fps) format 5 returned error property unavailable
+12-20 01:16:40.536  6838  6905 E mpv     : mpv_get_property(track-list/0/lang) format 1 returned error property unavailable
+12-20 01:16:40.536  6838  6905 E mpv     : mpv_get_property(track-list/0/title) format 1 returned error property unavailable
+12-20 01:16:40.536  6838  6905 E mpv     : mpv_get_property(track-list/0/demux-channel-count) format 4 returned error property unavailable
+12-20 01:16:40.536  6838  6905 E mpv     : mpv_get_property(track-list/1/lang) format 1 returned error property unavailable
+12-20 01:16:40.536  6838  6905 E mpv     : mpv_get_property(track-list/1/title) format 1 returned error property unavailable
+12-20 01:16:40.537  6838  6905 E mpv     : mpv_get_property(track-list/1/demux-w) format 4 returned error property unavailable
+12-20 01:16:40.537  6838  6905 E mpv     : mpv_get_property(track-list/1/demux-h) format 4 returned error property unavailable
+12-20 01:16:40.537  6838  6905 E mpv     : mpv_get_property(track-list/1/demux-fps) format 5 returned error property unavailable
+12-20 01:16:40.586  6838  6914 I mpv     : [cplayer:info] AO: [audiotrack] 44100Hz mono 1ch float
+12-20 01:16:40.624  6838  6914 V mpv     : event: audio-reconfig
+12-20 01:16:40.625  6838  6914 V mpv     : event: video-reconfig
+12-20 01:16:41.585  6838  6914 I mpv     : [cplayer:info] VO: [gpu] 1920x1080 yuv420p10
+12-20 01:16:41.589  6838  6914 V mpv     : event: video-reconfig
+12-20 01:16:42.018  6838  6914 V mpv     : event: playback-restart
+12-20 01:16:42.023  6838  6838 W ValFlix/player: spinner 2.2 s at 0:00 · 0.0 s buffered ahead (waiting on data)
+12-20 01:16:42.560  6838  6838 I ValFlix/player: length 0:22
+12-20 01:16:43.062  6838  6914 W mpv     : [cplayer:warn] Audio device underrun detected.
+12-20 01:16:43.277  6838  6914 W mpv     : [cplayer:warn] 
+12-20 01:16:43.277  6838  6914 W mpv     : [cplayer:warn] Audio/Video desynchronisation detected! Possible reasons include too slow
+12-20 01:16:43.277  6838  6914 W mpv     : [cplayer:warn] hardware, temporary CPU spikes, broken drivers, and broken files. Audio
+12-20 01:16:43.277  6838  6914 W mpv     : [cplayer:warn] position will not match to the video (see A-V status field).
+12-20 01:16:43.277  6838  6914 W mpv     : [cplayer:warn] Consider trying `--profile=fast` and/or `--hwdec=auto` as they may help.
+12-20 01:16:43.277  6838  6914 W mpv     : [cplayer:warn] 
+12-20 01:16:44.703  6838  6914 W mpv     : [cplayer:warn] Audio device underrun detected.
+12-20 01:16:45.818  6838  6914 W mpv     : [cplayer:warn] Audio device underrun detected.
+12-20 01:16:47.428  6838  6914 W mpv     : [cplayer:warn] Audio device underrun detected.
+12-20 01:16:48.645  6838  6914 W mpv     : [cplayer:warn] Audio device underrun detected.
+12-20 01:16:50.199  6838  6914 W mpv     : [cplayer:warn] Audio device underrun detected.
+12-20 01:16:51.379  6838  6914 W mpv     : [cplayer:warn] Audio device underrun detected.
+12-20 01:16:53.041  6838  6914 W mpv     : [cplayer:warn] Audio device underrun detected.
+12-20 01:16:53.579  6838  6914 W mpv     : [cplayer:warn] Audio device underrun detected.
+12-20 01:16:54.333  6838  6914 W mpv     : [cplayer:warn] Audio device underrun detected.
+12-20 01:16:55.963  6838  6914 W mpv     : [cplayer:warn] Audio device underrun detected.
+12-20 01:16:57.209  6838  6914 W mpv     : [cplayer:warn] Audio device underrun detected.
+12-20 01:16:58.864  6838  6914 W mpv     : [cplayer:warn] Audio device underrun detected.

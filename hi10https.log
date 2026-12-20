@@ -1,0 +1,32 @@
+12-20 01:15:06.740  6390  6390 I ValFlix/app: session started · 0.1.125-test241
+12-20 01:15:06.773  6390  6390 I ValFlix/player: start "hi10https"  on storage.googleapis.com
+12-20 01:15:06.824  6390  6390 I ValFlix/player: display: now 320x640@60.000004 · modes 320x640@60.00
+12-20 01:15:06.830  6390  6390 I ExoPlayerImpl: Init 584c96f [AndroidXMedia3/1.9.4] [generic_x86_64_arm64, sdk_gphone_x86_64, Google, 30]
+12-20 01:15:06.831  6390  6390 I DefaultRenderersFactory: Loaded Libdav1dVideoRenderer.
+12-20 01:15:06.831  6390  6390 I DefaultRenderersFactory: Loaded FfmpegVideoRenderer.
+12-20 01:15:06.833  6390  6390 I DefaultRenderersFactory: Loaded FfmpegAudioRenderer.
+12-20 01:15:06.993  6390  6390 W linker  : Warning: "/data/app/~~CJli5c2jscRqM94DX0U_3A==/com.adamsbuilds.valflix--Wt5Wko-TElUTYmyyYv20g==/lib/arm64/libc++_shared.so" unused DT entry: unknown processor-specific (type 0x70000001 arg 0x0) (ignoring)
+12-20 01:15:07.094  6390  6390 I ValFlix/player: switching to the backup player (mpv) at 0:00: chosen in Settings
+12-20 01:15:07.094  6390  6390 I ExoPlayerImpl: Release 584c96f [AndroidXMedia3/1.9.4] [generic_x86_64_arm64, sdk_gphone_x86_64, Google, 30] [media3.common, media3.decoder.ffmpeg, media3.exoplayer, media3.decoder, media3.ui]
+12-20 01:15:07.097  6390  6390 W ExoPlayerImplInternal: Ignoring messages sent after release.
+12-20 01:15:08.431  6390  6439 V mpv     : event: video-reconfig
+12-20 01:15:08.522  6390  6390 W ExoPlayerImplInternal: Ignoring messages sent after release.
+12-20 01:15:08.523  6390  6390 W ExoPlayerImplInternal: Ignoring messages sent after release.
+12-20 01:15:08.712  6390  6439 V mpv     : event: start-file
+12-20 01:15:08.839  6390  6439 I mpv     : [osd/libass:info] No usable fontconfig configuration file found, using fallback.
+12-20 01:15:10.178  6390  6430 E mpv     : mpv_get_property(track-list/0/title) format 1 returned error property unavailable
+12-20 01:15:10.178  6390  6430 E mpv     : mpv_get_property(track-list/0/demux-channel-count) format 4 returned error property unavailable
+12-20 01:15:10.204  6390  6439 I mpv     : [cplayer:info] ● Video  --vid=1  --vlang=eng  (h264 1280x720 29.97 fps) [default]
+12-20 01:15:10.204  6390  6439 I mpv     : [cplayer:info] ● Audio  --aid=1               (aac 2ch 44100 Hz) [default]
+12-20 01:15:10.327  6390  6460 I MediaCodec: [OMX.android.goldfish.h264.decoder] setting surface generation to 6543361
+12-20 01:15:10.413  6390  6439 W mpv     : [ffmpeg/video:warn] h264_mediacodec: Input packet is missing PTS
+12-20 01:15:10.438  6390  6439 V mpv     : event: audio-reconfig
+12-20 01:15:10.541  6390  6439 V mpv     : event: audio-reconfig
+12-20 01:15:10.543  6390  6439 V mpv     : event: file-loaded
+12-20 01:15:10.616   422   422 E libc    : The property "ro.build.fingerprint" has a value with length 92 that is too large for __system_property_get()/__system_property_read(); use __system_property_read_callback() instead.
+12-20 01:15:10.720  6390  6439 I mpv     : [vd:info] Using hardware decoding (mediacodec).
+12-20 01:15:10.721  6390  6439 W ValFlix/mpv: vd: Using hardware decoding (mediacodec).
+12-20 01:15:10.781  6390  6439 I mpv     : [cplayer:info] AO: [audiotrack] 44100Hz stereo 2ch float
+12-20 01:15:10.796  6390  6439 V mpv     : event: audio-reconfig
+12-20 01:15:10.796  6390  6439 V mpv     : event: video-reconfig
+12-20 01:15:20.806  6390  6390 W ValFlix/player: still waiting for data after 10 s at 0:00 (35 s buffered, speed unknown)

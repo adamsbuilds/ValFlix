@@ -1,0 +1,24 @@
+12-20 01:16:57.209  6838  6914 W mpv     : [cplayer:warn] Audio device underrun detected.
+12-20 01:16:58.864  6838  6914 W mpv     : [cplayer:warn] Audio device underrun detected.
+12-20 01:17:01.645  6968  6968 I ValFlix/app: session started · 0.1.125-test241
+12-20 01:17:01.676  6968  6968 I ValFlix/player: start "av1_4k"  on 10.0.2.2
+12-20 01:17:01.730  6968  6968 I ValFlix/player: display: now 320x640@60.000004 · modes 320x640@60.00
+12-20 01:17:01.735  6968  6968 I ExoPlayerImpl: Init 584c96f [AndroidXMedia3/1.9.4] [generic_x86_64_arm64, sdk_gphone_x86_64, Google, 30]
+12-20 01:17:01.736  6968  6968 I DefaultRenderersFactory: Loaded Libdav1dVideoRenderer.
+12-20 01:17:01.736  6968  6968 I DefaultRenderersFactory: Loaded FfmpegVideoRenderer.
+12-20 01:17:01.738  6968  6968 I DefaultRenderersFactory: Loaded FfmpegAudioRenderer.
+12-20 01:17:04.281  6968  7000 W FfmpegLibrary: No opus decoder available. Check the FFmpeg build configuration.
+12-20 01:17:04.284  6968  6968 I ValFlix/player: audio tracks: #1 und opus 1ch <- playing
+12-20 01:17:04.286  6968  7019 I Codec2Client: Available Codec2 services: "software"
+12-20 01:17:04.288  6968  7019 W Codec2Client: query -- param skipped: index = 1107298332.
+12-20 01:17:04.288  6968  7019 W Codec2Client: query -- param skipped: index = 1342179345.
+12-20 01:17:04.288  6968  7019 W Codec2Client: query -- param skipped: index = 2415921170.
+12-20 01:17:04.354  6968  6968 W ValFlix/player: can't play AV1 video (3840x2160) on this device
+12-20 01:17:04.361  6968  6968 I ValFlix/player: video decoded by libdav1d
+12-20 01:17:04.367  6968  6968 I ValFlix/player: audio decoded by c2.android.opus.decoder
+12-20 01:17:04.576  6968  6968 I ExoPlayerImpl: Release 584c96f [AndroidXMedia3/1.9.4] [generic_x86_64_arm64, sdk_gphone_x86_64, Google, 30] [media3.common, media3.decoder.ffmpeg, media3.exoplayer, media3.decoder, media3.ui, media3.datasource.okhttp, media3.datasource, media3.extractor, media3.decoder.dav1d]
+12-20 01:17:04.590  6968  7019 W Codec2Client: query -- param skipped: index = 1342179345.
+12-20 01:17:04.590  6968  7019 W Codec2Client: query -- param skipped: index = 2415921170.
+12-20 01:17:04.590  6968  7019 D CCodecBufferChannel: [c2.android.opus.decoder#505] MediaCodec discarded an unknown buffer
+12-20 01:17:04.590  6968  7019 D CCodecBufferChannel: [c2.android.opus.decoder#505] MediaCodec discarded an unknown buffer
+12-20 01:17:06.491   422   422 E libc    : The property "ro.build.fingerprint" has a value with length 92 that is too large for __system_property_get()/__system_property_read(); use __system_property_read_callback() instead.
