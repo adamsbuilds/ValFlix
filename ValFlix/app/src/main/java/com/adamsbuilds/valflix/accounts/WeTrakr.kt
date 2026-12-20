@@ -454,11 +454,14 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
                 // Not in the journal yet: what's there is kept, the rest is read on a check in about 10 s.
                 if (behind) { sectionsAt = System.currentTimeMillis() - 5 * 60_000L + 10_000L; AppLog.i("wetrakr", "journal: a change isn't in it yet, looking again shortly") }
                 else held.stamp = stamp
+                // Playback on another device isn't in the journal: resume points are read again (soon), unless
+                // this was just ValFlix's own change coming back.
+                if (System.currentTimeMillis() - ownWriteAt > 30_000L) playingStale = true
                 // (A failed or early try waits: the next one comes after the 10 s, not on every screen meanwhile.)
                 journalTried = if (behind) stamp to (System.currentTimeMillis() - 5 * 60_000L + 10_000L) else null
                 saveStore(held); held
             }
-            false -> full(held)?.also { journalTried = null } ?: held
+            false -> full(held)?.also { journalTried = null; playingStale = true } ?: held
             null -> held
         }
     }
@@ -615,13 +618,20 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
 
     // ---- Resume points ("playing": paused part-way, from scrobbles) ----
 
-    /** Read again only when the library moved (or after ValFlix's own play): two requests. */
+    /**
+     * Read again (two requests) only when something changed on WeTrakr that wasn't ValFlix's own doing
+     * (another device may have played something), at most once a minute. ValFlix's own marks and stops
+     * update them here. [playingFor] -1: read on the next look.
+     */
     @Volatile private var playingHeld: List<JSONObject>? = null
     @Volatile private var playingFor = -1
+    @Volatile private var playingStale = false
+    @Volatile private var playingReadAt = 0L
 
     private suspend fun playingRows(): List<JSONObject> {
-        val st = synced() ?: return emptyList()
-        playingHeld?.takeIf { playingFor == st.version }?.let { return it }
+        synced() ?: return emptyList()
+        val due = playingStale && System.currentTimeMillis() - playingReadAt >= 60_000L
+        playingHeld?.takeIf { playingFor != -1 && !due }?.let { return it }
         val rows = coroutineScope {
             val m = async { paged("sync/tracking/playing/movies", maxPages = 2) }
             val e = async { paged("sync/tracking/playing/episodes", maxPages = 2) }
@@ -630,7 +640,7 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         } ?: return playingHeld.orEmpty()
         rows.firstOrNull()?.let { r -> sample("playing row") { r.toString() } }
         playingHeld = rows
-        playingFor = st.version
+        playingFor = 0; playingStale = false; playingReadAt = System.currentTimeMillis()
         return rows
     }
 
@@ -756,6 +766,8 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
 
     /** Marked watched: in the kept copy at once. A movie or show leaves Planning (WeTrakr keeps one list per title). */
     private suspend fun watchedHere(type: MediaType, tmdbId: Int, season: Int?, episode: Int?) {
+        // Marked watched ends WeTrakr's session for it: its resume point goes here too.
+        playingHeld = playingHeld?.filterNot { o -> tmdbOf(o) == tmdbId && (type == MediaType.MOVIE || season == null || sxe(o) == (season to episode)) }
         if (type == MediaType.TV && (season == null || episode == null)) { readSoon(); return }
         val now = System.currentTimeMillis()
         local { st ->
@@ -845,7 +857,7 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
                 .put("season_number", event.season ?: 0).put("number", event.episode ?: 0)
         }
         playingHeld = held.filterNot(mine) + listOfNotNull(row)
-        playingFor = store?.version ?: -1
+        playingFor = 0
     }
 
     /** The title this playback opened a now-playing session for on WeTrakr. */
