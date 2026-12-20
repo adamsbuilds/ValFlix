@@ -101,7 +101,7 @@ class Nav(private val stack: SnapshotStateList<Screen>) {
      * More Like This, a cast member or Info: its old spot there only confused).
      */
     fun pushFresh(screen: Screen) {
-        stack.lastOrNull()?.key?.let { freshOnReturn += it }
+        stateKeys(stack).lastOrNull()?.let { freshOnReturn += it }
         push(screen)
     }
     /** Swaps the top screen for another (e.g. the next episode's sources). */
@@ -113,11 +113,33 @@ class Nav(private val stack: SnapshotStateList<Screen>) {
     fun back() {
         if (stack.size > 1) stack.removeAt(stack.lastIndex)
     }
+    /** Pages to show fresh the moment they're back on top (set by [backIfUnder]). */
+    internal val freshNow = java.util.Collections.synchronizedSet(HashSet<String>())
+    /**
+     * If [screen] is the page right under this one, goes back to it instead of opening a second copy
+     * (Highlander III → its collection → Highlander III). [fresh]: it comes back at the top, as if just
+     * opened; otherwise it keeps its place. Returns false when it isn't underneath (open it as usual).
+     */
+    fun backIfUnder(screen: Screen, fresh: Boolean = false): Boolean {
+        if (stack.size < 2 || stack[stack.lastIndex - 1].key != screen.key) return false
+        if (fresh) stateKeys(stack)[stack.lastIndex - 1].let { freshNow += it }
+        back()
+        return true
+    }
     /** A title's page; a debrid cloud file that isn't matched to a title (negative id) plays straight away. */
     fun open(item: MediaItem) = push(if (item.id < 0) Screen.CloudFile(item.id) else Screen.Detail(item.type, item.id))
 }
 
 val LocalNav = staticCompositionLocalOf<Nav> { error("No Nav") }
+
+/**
+ * Each page's own key for its saved place: the same page can be open twice (a title, its collection, then
+ * that title again from the collection), and the second copy used to take on the first one's saved place
+ * (scrolled down to the collection, focus on its button), which looked like being sent back. Each copy now
+ * has its own ("detail:movie:9069#0", "…#1").
+ */
+fun stateKeys(stack: List<Screen>): List<String> =
+    stack.mapIndexed { i, s -> s.key + "#" + (0 until i).count { stack[it].key == s.key } }
 
 /** Small process-wide cache so going back to a tab doesn't refetch account rows. */
 object UiCache {
@@ -139,14 +161,15 @@ fun App() {
 
     // A page you closed opens fresh next time (at the top, focus where a new one puts it). One that's
     // still underneath (you went on to its Info, collection, sources or a cast member) keeps its place.
-    val open = stack.map { it.key }.toSet()
+    val keys = stateKeys(stack)
+    val open = keys.toSet()
     val kept = remember { HashSet<String>() }
     LaunchedEffect(open) {
-        (kept - open).forEach { if (it != Screen.Main.key) holder.removeState(it) }
+        (kept - open).forEach { if (!it.startsWith(Screen.Main.key + "#")) holder.removeState(it) }
         kept.retainAll(open)
         kept.addAll(open)
         // Pages under the top one that are to open fresh when you come back to them: their saved place goes now.
-        val top = stack.last().key
+        val top = keys.last()
         nav.freshOnReturn.toList().filter { it != top }.forEach { holder.removeState(it); nav.freshOnReturn -= it }
     }
 
@@ -166,7 +189,8 @@ fun App() {
     CompositionLocalProvider(LocalNav provides nav) {
         Box(Modifier.fillMaxSize().background(VF.Bg)) {
             val top = stack.last()
-            holder.SaveableStateProvider(top.key) {
+            if (nav.freshNow.remove(keys.last())) holder.removeState(keys.last())
+            holder.SaveableStateProvider(keys.last()) {
                 when (top) {
                     is Screen.Main -> MainScreen()
                     is Screen.Detail -> DetailsScreen(top.type, top.id)
