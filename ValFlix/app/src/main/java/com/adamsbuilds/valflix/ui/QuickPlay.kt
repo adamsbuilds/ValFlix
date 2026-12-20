@@ -21,17 +21,19 @@ import kotlinx.coroutines.launch
 /**
  * Continue Watching, Next Episode and Movies in Progress cards skip the details page: straight to
  * sources (which autoplay or not, per the setting), asking first whether to resume when part-watched.
+ * A card in a debrid cloud row plays its cloud copy straight away the same way (a show: the episode in
+ * the cloud, or the next one to watch when the cloud has it; otherwise the show's page).
  */
 object QuickPlay {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var busy = false
 
-    data class Pending(val details: Details, val episode: Episode?, val point: ResumePoint)
+    data class Pending(val details: Details, val episode: Episode?, val point: ResumePoint, val cloud: String? = null)
 
     var pending by mutableStateOf<Pending?>(null)
         private set
 
-    fun start(context: Context, nav: Nav, item: MediaItem) {
+    fun start(context: Context, nav: Nav, item: MediaItem, cloud: String? = null) {
         if (busy) return
         val app = context.applicationContext
         val graph = context.graph
@@ -40,7 +42,16 @@ object QuickPlay {
             try {
                 val d = runCatching { graph.tmdb.details(item.type, item.id) }.getOrNull()
                 if (d == null) { toast(app, "Couldn't load this title."); return@launch }
-                val ep = if (item.type == MediaType.MOVIE) null else {
+                val ep = if (item.type == MediaType.MOVIE) null else if (cloud != null) {
+                    // The episode in this cloud: the only one there, else the next to watch if the cloud has it.
+                    val marks = graph.sources.cloud.showMarks(cloud, item.id)
+                    val single = marks.singleOrNull()?.split(':')?.takeIf { it.size == 2 }
+                        ?.let { (s, e) -> s.toIntOrNull()?.let { sn -> e.toIntOrNull()?.let { en -> sn to en } } }
+                    single?.let { (s, e) -> runCatching { graph.tmdb.season(item.id, s) }.getOrDefault(emptyList()).firstOrNull { it.number == e } }
+                        ?: runCatching { NextUp.plan(graph, d) }.getOrNull()?.episode?.takeIf { n ->
+                            "*" in marks || "${n.season}:*" in marks || "${n.season}:${n.number}" in marks
+                        }
+                } else {
                     val numbers = episodeOfCard(item)
                     val found = numbers?.let { (s, e) -> runCatching { graph.tmdb.season(item.id, s) }.getOrDefault(emptyList()).firstOrNull { it.number == e } }
                     // Nothing new to watch (caught up or finished): open the show, which says so, rather than restart it.
@@ -49,7 +60,7 @@ object QuickPlay {
                 if (item.type == MediaType.TV && ep == null) { nav.open(item); return@launch }
                 if (item.type == MediaType.TV) runCatching { graph.watch.loadShow(item.id, d.imdbId) }
                 val r = resumePoint(graph, item.id, ep)
-                if (r == null) nav.push(Screen.Sources(d, ep)) else pending = Pending(d, ep, r)
+                if (r == null) nav.push(Screen.Sources(d, ep, autoStart = cloud != null, playCloud = cloud)) else pending = Pending(d, ep, r, cloud)
             } finally {
                 busy = false
             }
@@ -80,8 +91,8 @@ fun QuickPlayHost() {
     val nav = LocalNav.current
     ResumeDialog(
         point = p.point,
-        onResume = { QuickPlay.clear(); nav.push(Screen.Sources(p.details, p.episode, resumePercent = p.point.percent)) },
-        onStartOver = { QuickPlay.clear(); nav.push(Screen.Sources(p.details, p.episode, startOver = true)) },
+        onResume = { QuickPlay.clear(); nav.push(Screen.Sources(p.details, p.episode, resumePercent = p.point.percent, autoStart = p.cloud != null, playCloud = p.cloud)) },
+        onStartOver = { QuickPlay.clear(); nav.push(Screen.Sources(p.details, p.episode, startOver = true, autoStart = p.cloud != null, playCloud = p.cloud)) },
         onDismiss = { QuickPlay.clear() },
     )
 }

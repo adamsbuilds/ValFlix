@@ -463,7 +463,7 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                             modifier = downToSeason,
                         )
                         // Everything else about the title: release by country, people, production, ratings…
-                        PillButton("Info", Icons.Outlined.Info, onClick = { nav.push(Screen.Info(item.type, item.id)) }, modifier = downToSeason)
+                        PillButton("Info", Icons.Outlined.Info, onClick = { nav.pushFresh(Screen.Info(item.type, item.id)) }, modifier = downToSeason)
                     }
                     // Nothing new to watch: when the next episode airs, or that you're caught up / it's finished.
                     plan?.note?.takeIf { item.type == MediaType.TV }?.let { note ->
@@ -603,7 +603,8 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                     ) {
                         items(d.cast) { c ->
                             Column(Modifier.width(l.castSize + 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Focusable(onClick = { if (c.id > 0) nav.push(Screen.Person(c.id, c.name)) }, shape = CircleShape, modifier = Modifier.size(l.castSize)) { _ ->
+                                // Coming back from their page, this page starts fresh (top, Play focused).
+                                Focusable(onClick = { if (c.id > 0) nav.pushFresh(Screen.Person(c.id, c.name)) }, shape = CircleShape, modifier = Modifier.size(l.castSize)) { _ ->
                                     Box(Modifier.fillMaxSize().background(Color(0xFF26262E)), contentAlignment = Alignment.Center) {
                                         val url = Tmdb.img(c.profilePath, "w185")
                                         if (url != null) AsyncImage(url, c.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
@@ -670,7 +671,8 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                         }
                     }) {
                         Spacer(Modifier.height(6.dp))
-                        SidewaysRow { ShelfRow("More Like This", d.recommendations, onClick = { nav.open(it) }) }
+                        // Coming back from one of these, this page starts fresh (top, Play focused).
+                        SidewaysRow { ShelfRow("More Like This", d.recommendations, onClick = { if (it.id < 0) nav.open(it) else nav.pushFresh(Screen.Detail(it.type, it.id)) }) }
                     }
                 }
             }
@@ -678,7 +680,7 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
             item(key = "details") {
                 Column {
                     Spacer(Modifier.height(18.dp))
-                    DetailsBlock(d, onMore = { nav.push(Screen.Info(item.type, item.id)) }, onFocus = {
+                    DetailsBlock(d, onMore = { nav.pushFresh(Screen.Info(item.type, item.id)) }, onFocus = {
                         pageTo { listState.smoothScrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)) }
                     })
                 }

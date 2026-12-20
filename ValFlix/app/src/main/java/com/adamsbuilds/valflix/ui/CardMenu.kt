@@ -498,7 +498,7 @@ private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit, onRate: () ->
                 if (row.sortKey != null) PillButton("Sort By", onClick = onSortBy)
             }
             // Cards that skip the details page still get there from here.
-            if (t.context.direct) PillButton(if (item.type == MediaType.TV) "Go to show" else "Go to movie", onClick = {
+            if (t.context.direct || (t.context.cloud != null && item.id > 0)) PillButton(if (item.type == MediaType.TV) "Go to show" else "Go to movie", onClick = {
                 CardMenu.close()
                 nav.open(item)
             })

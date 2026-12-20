@@ -18,7 +18,8 @@ import org.json.JSONObject
 /**
  * WeTrakr (wetrakr.com), signed in with a device code (a code on the TV, approved on the phone; the QR
  * code opens the approval page). History, resume points, Continue Watching, Next Episode, the
- * Watchlist ("Planning"), recommendations, ratings and lists, all by TMDb id.
+ * Watchlist ("Planning"), ratings and lists, all by TMDb id. (WeTrakr's recommendations aren't part of its
+ * public API: they answer 403 NOT_PUBLIC, so ValFlix doesn't offer a WeTrakr Recommended row.)
  *
  * Built to WeTrakr's API docs (changelog 1.0.7):
  * - Every request carries wetrakr-api-version: 1 and the app's client id (wetrakr-api-key). ValFlix is an
@@ -47,7 +48,7 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
     override fun unlink() {
         prefs.remove("wetrakr.token", "wetrakr.refresh", "wetrakr.expires", "wetrakr.user")
         signIn.forget()
-        library.drop(); playing.drop(); planning.drop(); watching.drop(); recommended.drop()
+        library.drop(); playing.drop(); planning.drop(); watching.drop()
     }
 
     override val needsRelink: Boolean get() = linked && signIn.rejected
@@ -92,6 +93,8 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
 
     private fun log(what: String, r: HttpResult) {
         if (r.ok || r.body.contains("signin_expired") || RateGuard.ownPause(r)) return
+        // Clearing a resume point that WeTrakr had already closed (marking watched ends the session).
+        if (r.code == 404 && r.body.contains("NO_SESSION")) return
         when (r.code) {
             420 -> AppLog.w("wetrakr", "$what -> over the free plan's limit (${errorOf(r)})")
             426 -> AppLog.w("wetrakr", "$what -> VIP only (${errorOf(r)})")
@@ -172,18 +175,39 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
     }
 
     /** "adam · VIP" (or Free), from the account and its plan. */
-    override suspend fun status(): String? {
-        val acct = get("account/settings").obj() ?: return null
-        val user = acct.optJSONObject("user") ?: acct.optJSONObject("profile") ?: acct
-        val who = user.str("username") ?: user.str("name") ?: acct.str("username") ?: "Linked"
+    override suspend fun status(): String? = try {
+        readStatus()
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        // Settings showed only "Linked" with nothing in the log: whatever went wrong is written down now.
+        AppLog.w("wetrakr", "account: ${e.javaClass.simpleName} ${e.message.orEmpty().take(120)}")
+        prefs.str("wetrakr.user").ifBlank { null }
+    }
+
+    private suspend fun readStatus(): String? {
+        val r = get("account/settings")
+        val acct = r.obj() ?: (r.arr()?.optJSONObject(0)) ?: run {
+            AppLog.w("wetrakr", "account: couldn't read it (HTTP ${r.code}, ${r.body.take(60).replace(Regex("[\\w.@-]{3,}"), "…")})")
+            return prefs.str("wetrakr.user").ifBlank { null }
+        }
+        // What the account answer holds (names of fields only), so a log shows where the username is.
+        sample("account keys") {
+            acct.keys().asSequence().joinToString { k -> acct.optJSONObject(k)?.let { o -> "$k{" + o.keys().asSequence().joinToString(",") + "}" } ?: k }
+        }
+        val holders = listOfNotNull(acct.optJSONObject("user"), acct.optJSONObject("account"), acct.optJSONObject("profile"), acct.optJSONObject("data"), acct)
+        val who = holders.firstNotNullOfOrNull { h -> h.str("username") ?: h.str("user_name") ?: h.str("slug") ?: h.str("display_name") ?: h.str("name") }
+            ?: prefs.str("wetrakr.user").ifBlank { null }
+            ?: run { AppLog.w("wetrakr", "account: no username in the answer (HTTP ${r.code})"); "Linked" }
         prefs.set("wetrakr.user", who)
         val plan = get("account/plan-usage").obj()
         if (plan != null) sample("plan-usage keys") { plan.keys().asSequence().joinToString() }
-        val vip = plan?.let { p ->
+        val vip = (listOfNotNull(plan) + holders).firstNotNullOfOrNull { p ->
             val named = (p.opt("plan") as? JSONObject)?.let { it.str("name") ?: it.str("id") ?: it.str("type") } ?: p.str("plan") ?: p.str("tier")
             when {
                 p.optBoolean("vip") || p.optBoolean("is_vip") -> true
                 named != null -> named.contains("vip", ignoreCase = true)
+                p.has("vip") || p.has("is_vip") -> false
                 else -> null
             }
         }
@@ -289,7 +313,6 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
     private val playing = Cached<List<JSONObject>>(2 * 60_000L, activity)
     private val planning = Cached<List<RowEntry>>(5 * 60_000L, activity)
     private val watching = Cached<List<Int>>(5 * 60_000L, activity)
-    private val recommended = Cached<List<RowEntry>>(30 * 60_000L)
 
     private suspend fun lib(): Library? = if (!linked) null else library.get {
         coroutineScope {
@@ -313,7 +336,11 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         }
     }
 
-    private fun changed() { library.drop(); playing.drop(); watching.drop() }
+    /**
+     * After a change ValFlix made. The watchlist too: WeTrakr keeps a title in one list at a time, so marking
+     * a planned movie watched takes it off Planning (the row kept showing it until the cache ran out).
+     */
+    private fun changed() { library.drop(); playing.drop(); watching.drop(); planning.drop() }
 
     override suspend fun watchedMovieIds(): Set<Int>? = lib()?.movies?.keys
 
@@ -371,7 +398,6 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
     override val rowKinds = setOf(
         RowKind.CONTINUE, RowKind.SHOWS_NEXT, RowKind.MOVIES_IN_PROGRESS, RowKind.MOVIES_RECENT,
         RowKind.SHOWS_RECENT, RowKind.WATCHLIST_MOVIES, RowKind.WATCHLIST_SHOWS,
-        RowKind.RECOMMENDED_MOVIES, RowKind.RECOMMENDED_SHOWS,
     )
 
     /** Shows WeTrakr has as "watching" (some aired episodes still to see), most recently watched first. */
@@ -412,18 +438,6 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         }
     }.orEmpty()
 
-    /** Recommended for you (built from what you watched, rated and favorited; titles you track are left out). */
-    private suspend fun recommendations(): List<RowEntry> = if (!linked) emptyList() else recommended.get {
-        val r = get("discover/recommended?limit=40")
-        if (!r.ok) return@get null
-        val rows: List<JSONObject> = r.arr()?.objects() ?: r.obj()?.let { o ->
-            (o.optJSONArray("movies")?.objects().orEmpty().map { it.put("type", it.str("type") ?: "movie") }) +
-                (o.optJSONArray("shows")?.objects().orEmpty().map { it.put("type", it.str("type") ?: "show") }) +
-                rowsOf(r).orEmpty()
-        }.orEmpty()
-        rows.mapNotNull { o -> val t = kindOf(o) ?: return@mapNotNull null; tmdbOf(o)?.let { RowEntry(t, it) } }.distinctBy { it.type to it.tmdbId }
-    }.orEmpty()
-
     override suspend fun row(kind: RowKind): List<RowEntry>? {
         if (!linked) return null
         return when (kind) {
@@ -440,8 +454,6 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
             }?.sortedByDescending { it.at }
             RowKind.WATCHLIST_MOVIES -> planningEntries().filter { it.type == MediaType.MOVIE }
             RowKind.WATCHLIST_SHOWS -> planningEntries().filter { it.type == MediaType.TV }
-            RowKind.RECOMMENDED_MOVIES -> recommendations().filter { it.type == MediaType.MOVIE }
-            RowKind.RECOMMENDED_SHOWS -> recommendations().filter { it.type == MediaType.TV }
             else -> null
         }
     }
