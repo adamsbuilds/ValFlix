@@ -636,7 +636,8 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                         Row(Modifier.padding(horizontal = l.edge), verticalAlignment = Alignment.CenterVertically) {
                             PillButton("Open ${c.name}", focusRequester = collectionButton, onClick = {
                                 backToCollection = "button"
-                                nav.push(Screen.Collection(c.id))
+                                // Came here from that collection: back to it (your place kept) rather than a second copy.
+                                if (!nav.backIfUnder(Screen.Collection(c.id))) nav.push(Screen.Collection(c.id))
                             })
                             Spacer(Modifier.width(14.dp))
                             Text(

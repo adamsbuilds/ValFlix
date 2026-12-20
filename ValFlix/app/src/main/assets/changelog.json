@@ -1,5 +1,17 @@
 [
   {
+    "version": "0.1.126",
+    "date": "2026-12-20",
+    "notes": [
+      "Collections: picking the film you came from now goes back to its page at the top, instead of looking like it sent you back",
+      "Collections: Open collection on a film you opened from that collection goes back to it, with your place kept",
+      "WeTrakr: clearer message when ValFlix's shared daily WeTrakr allowance runs out",
+      "WeTrakr: rows fill back in on their own if the allowance comes back early",
+      "WeTrakr: checks for changes less often when the shared allowance is nearly used up, so it lasts for everyone",
+      "Log submission refinements"
+    ]
+  },
+  {
     "version": "0.1.125",
     "date": "2026-12-19",
     "notes": [

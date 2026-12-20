@@ -116,6 +116,8 @@ class WatchState(private val prefs: Prefs, private val providers: WatchProviders
 
     @Volatile private var seenStamp: String? = null
     @Volatile private var seenFrom = ""
+    /** The provider that couldn't be reached at the last look, if any. */
+    @Volatile private var unreachableFrom = ""
 
     /**
      * True when the watch provider changed since the last look (or, before any, since your rows were last
@@ -124,7 +126,14 @@ class WatchState(private val prefs: Prefs, private val providers: WatchProviders
     suspend fun changedElsewhere(): Boolean {
         val p = provider()
         if (p is LocalTracker) return false
-        val stamp = attempt { p.activityStamp() } ?: return false
+        val stamp = attempt { p.activityStamp() } ?: run { unreachableFrom = p.id; return false }
+        // It couldn't be reached last time (paused, offline) and now can: your rows were left empty or old.
+        if (unreachableFrom == p.id) {
+            unreachableFrom = ""
+            seenStamp = stamp; seenFrom = p.id
+            AppLog.i("watch", "${p.name}: reachable again, reloading your rows")
+            return true
+        }
         // No look yet: compare with what the last load of your rows saw.
         val known = seenStamp.takeIf { seenFrom == p.id } ?: lastStamp
         seenStamp = stamp; seenFrom = p.id

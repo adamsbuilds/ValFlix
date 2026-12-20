@@ -367,9 +367,18 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
     @Volatile private var sectionsAt = 0L
     @Volatile private var sectionsHeld: String? = null
 
+    @Volatile private var poolSlow = false
+
     private suspend fun activitiesStamp(): String? {
         val now = System.currentTimeMillis()
-        sectionsHeld?.takeIf { now - sectionsAt < 5 * 60_000L }?.let { return it }
+        // ValFlix's shared WeTrakr allowance nearly gone (under 10%): checked every 20 minutes instead of 5
+        // until it resets, so it lasts for everyone.
+        val low = RateGuard.wetrakrPoolLow()
+        if (low != poolSlow) {
+            poolSlow = low
+            AppLog.i("wetrakr", if (low) "shared allowance under 10%: checking for changes every 20 minutes" else "shared allowance fine: checking for changes every 5 minutes")
+        }
+        sectionsHeld?.takeIf { now - sectionsAt < (if (low) 20 else 5) * 60_000L }?.let { return it }
         // No answer a moment ago (paused, offline): not asked again for 30 seconds.
         if (sectionsHeld == null && sectionsAt != 0L && now - sectionsAt < 30_000L) return null
         val o = if (!linked) null else get("sync/last_activities").takeIf { it.ok }?.obj()
@@ -392,7 +401,11 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
     private suspend fun syncedLive(): Store? = storeLock.withLock {
         if (!linked) return@withLock null
         if (!storeLoaded) { storeLoaded = true; store = loadStore() }
-        val held = store ?: return@withLock full(null)
+        // Nothing kept yet and the first full read failed a moment ago: not tried again on every screen.
+        val held = store ?: run {
+            if (System.currentTimeMillis() - fullFailedAt < 60_000L) return@withLock null
+            full(null).also { if (it == null) fullFailedAt = System.currentTimeMillis() }
+        } ?: return@withLock null
         // ValFlix's own change was applied already; the journal shows it a few seconds later.
         if (System.currentTimeMillis() - ownWriteAt < 8_000L) return@withLock held
         val stamp = activitiesStamp() ?: return@withLock held
@@ -403,6 +416,8 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
             null -> held
         }
     }
+
+    @Volatile private var fullFailedAt = 0L
 
     /** Reads the whole library (first link, or the journal can't help): six requests. */
     private suspend fun full(previous: Store?): Store? = coroutineScope {

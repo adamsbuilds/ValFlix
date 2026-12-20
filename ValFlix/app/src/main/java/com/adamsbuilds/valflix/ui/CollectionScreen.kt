@@ -154,7 +154,10 @@ fun CollectionScreen(id: Int) {
                         }
                     }
                     Spacer(Modifier.height(24.dp))
-                    ShelfRow("Films in order", c.parts, onClick = { nav.open(it) })
+                    ShelfRow("Films in order", c.parts, onClick = {
+                        // The film whose page you came from: back to that page, at the top with Play focused.
+                        if (!nav.backIfUnder(Screen.Detail(it.type, it.id), fresh = true)) nav.open(it)
+                    })
                 }
                 RequestFocusOnce(playFocus)
             }

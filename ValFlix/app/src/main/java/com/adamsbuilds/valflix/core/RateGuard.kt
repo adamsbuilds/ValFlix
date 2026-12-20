@@ -85,7 +85,10 @@ object RateGuard {
     )
 
     /** [readsOnly]: our own hold on reads (a full window); writes have their own limit and still go. */
-    private class Pause(val until: Long, val reason: String, val daily: Boolean, val readsOnly: Boolean = false)
+    private class Pause(val until: Long, val reason: String, val daily: Boolean, val readsOnly: Boolean = false) {
+        /** When a request was last let through to see if a daily pause is over early (WeTrakr). */
+        @Volatile var probedAt: Long = System.currentTimeMillis()
+    }
     private val pauses = ConcurrentHashMap<String, Pause>()
     private val told = ConcurrentHashMap<String, Long>()
     @Volatile private var app: Context? = null
@@ -112,15 +115,39 @@ object RateGuard {
         // The sign-in addresses (WeTrakr's /oauth/…) aren't held by a pause: linking again, or renewing the
         // sign-in, must still work while the account's own allowance is used up.
         val signIn = "/oauth/" in url
-        // Paused: wait a short pause out, answer a long one at once.
+        // Paused: wait a short pause out, answer a long one at once. A WeTrakr daily pause lets one request
+        // through every 30 minutes: its allowance can be given back early (the developer can reset it).
+        var probe: Pause? = null
         if (!signIn) pauses[key]?.takeIf { !(write && it.readsOnly) }?.let { p ->
-            val left = p.until - System.currentTimeMillis()
+            val now = System.currentTimeMillis()
+            val left = p.until - now
             if (left > 0) {
-                if (left > 2_500) return paused(key, p, left)
-                delay(left)
-            }
-            pauses.remove(key, p)
+                val tryNow = key == "WeTrakr" && p.daily && synchronized(p) {
+                    (now - p.probedAt >= PROBE_MS).also { if (it) p.probedAt = now }
+                }
+                if (tryNow) {
+                    probe = p
+                    AppLog.i("limits", "$key: paused (${p.reason}), trying one request to see if it's back")
+                } else {
+                    if (left > 2_500) return paused(key, p, left)
+                    delay(left)
+                    pauses.remove(key, p)
+                }
+            } else pauses.remove(key, p)
         }
+        val tried = probe
+        if (tried != null) {
+            val r = run2(url, write, lane, key, signIn, send)
+            if (r.code != 429 && !quotaRefusal(key, r) && r.code != -1) {
+                pauses.remove(key, tried)
+                AppLog.i("limits", "$key: answering again (HTTP ${r.code}), pause ended early")
+            }
+            return r
+        }
+        return run2(url, write, lane, key, signIn, send)
+    }
+
+    private suspend fun run2(url: String, write: Boolean, lane: Lane?, key: String, signIn: Boolean, send: suspend () -> HttpResult): HttpResult {
         // The sign-in addresses (WeTrakr's /oauth/…) have limits of their own (5 codes in 15 minutes), not the account's.
         val accountLimits = !signIn
         if (lane == null) return after(key, null, write, send())
@@ -196,8 +223,16 @@ object RateGuard {
     /** "Simkl 412 of 500 left (2 min ago)" for each daily allowance seen this run. */
     fun allowances(): List<String> = allowanceNow.entries.sortedBy { it.key }.map { (k, v) ->
         val mins = (System.currentTimeMillis() - v.third) / 60_000L
-        "$k ${v.first} of ${v.second} left (${if (mins < 1) "just now" else "$mins min ago"})"
+        "$k ${v.first}${if (v.second > 0) " of ${v.second}" else ""} left (${if (mins < 1) "just now" else "$mins min ago"})"
     }
+
+    private val limitNamesLogged = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+
+    /** WeTrakr's shared pool for all ValFlix users as last seen: left, of how many (when it says). */
+    @Volatile private var appPool: Pair<Long, Long?>? = null
+
+    /** Whether ValFlix's shared WeTrakr allowance is nearly gone (under 10%, or 400 when the total isn't sent). */
+    fun wetrakrPoolLow(): Boolean = appPool?.let { (left, of) -> left <= (of?.takeIf { it > 0 }?.div(10) ?: 400L) } ?: false
 
     /** The last refusal or error each service gave (for saying why a link didn't come). */
     private class Problem(val at: Long, val text: String)
@@ -235,16 +270,26 @@ object RateGuard {
                 AppLog.i("limits", "${lane.service}: ${if (write) "writes" else "reads"} allowed $limit a minute for this account, spacing them ${gap} ms")
             }
         }
-        // WeTrakr's daily quota (test phase; production keys have none): kept for the log report.
+        // WeTrakr's daily allowances, kept for the log report and logged every 50 used (and on each new run):
+        // the account's own (X-Quota-*), ValFlix's shared pool for all its users (X-App-Quota-*: 300 per
+        // linked user, at least 4,000) and this user's part of it (X-App-User-Quota-*).
         if (lane != null) {
-            val qLeft = r.header("x-quota-remaining")?.toLongOrNull()
-            val qLimit = r.header("x-quota-limit")?.toLongOrNull()
-            if (qLeft != null && qLimit != null && qLimit > 0) {
-                allowanceNow[lane.service] = Triple(qLeft, qLimit, now)
-                // Logged every 50 used (and on each new run), so a log shows how fast it goes.
-                val step = qLeft / 50
-                val was = allowanceSeen.put(lane.service, step)
-                if (was == null || was != step) AppLog.i("limits", "${lane.service}: $qLeft of $qLimit requests left today for this account")
+            fun daily(prefix: String, label: String, what: String) {
+                val left = r.header("$prefix-remaining")?.trim()?.toLongOrNull() ?: return
+                val of = r.header("$prefix-limit")?.trim()?.toLongOrNull()
+                allowanceNow[label] = Triple(left, of ?: -1L, now)
+                if (prefix == "x-app-quota") appPool = left to of
+                val step = left / 50
+                val was = allowanceSeen.put(label, step)
+                if (was == null || was != step) AppLog.i("limits", "$label: $left${of?.let { " of $it" } ?: ""} requests left today $what")
+            }
+            daily("x-quota", lane.service, "for this account")
+            if (lane.service == "WeTrakr") {
+                daily("x-app-quota", "WeTrakr shared", "for all ValFlix users together")
+                daily("x-app-user-quota", "WeTrakr yours", "for this user in ValFlix")
+                // Once a run: which limit headers WeTrakr sends (names only), in case they change.
+                if (limitNamesLogged.add(lane.service)) AppLog.i("limits", "WeTrakr limit headers: " +
+                    r.headers.keys.map { it.lowercase() }.filter { "quota" in it || "ratelimit" in it || it == "retry-after" }.sorted().joinToString())
             }
         }
         if (traktLimits != null && !r.ok) AppLog.w("limits", "${lane?.service ?: key} limits: $traktLimits")
@@ -268,6 +313,10 @@ object RateGuard {
         if (!accountLimits) return r
         val body = r.body.take(300)
         val daily = isDaily(key, r)
+        // WeTrakr: every limit header it sent with the refusal, so a log shows which limit it was.
+        if (key == "WeTrakr") AppLog.w("limits", "WeTrakr refused (HTTP ${r.code}) · " +
+            r.headers.entries.filter { (k, _) -> k.lowercase().let { "quota" in it || "ratelimit" in it || it == "retry-after" } }
+                .sortedBy { it.key.lowercase() }.joinToString { "${it.key.lowercase()}: ${it.value}" }.ifBlank { "no limit headers" })
         val waitMs = when {
             daily -> retryAfterMs(r) ?: r.header("x-quota-reset")?.trim()?.toLongOrNull()?.times(1000)
                 ?: resetAt(r)?.minus(now) ?: untilMidnightEastern()
@@ -277,13 +326,26 @@ object RateGuard {
                 // Cloudflare's 1015 (Trakt) gives no time: a minute.
                 ?: if (body.contains("1015")) 60_000L else 10_000L
         }.coerceIn(1_000L, 24 * 3_600_000L)
-        val reason = if (daily) "daily allowance used up" else "too many requests (HTTP ${r.code}${if (body.contains("1015")) ", Cloudflare 1015" else ""})"
+        val reason = if (daily) wetrakrWhich(key, r) ?: "daily allowance used up" else "too many requests (HTTP ${r.code}${if (body.contains("1015")) ", Cloudflare 1015" else ""})"
         pauses[key] = Pause(now + waitMs, reason, daily)
         AppLog.w("limits", "$key: $reason, paused ${waitMs / 1000} s" + (if (write) " (a write)" else "") +
             " · ${body.replace('\n', ' ').take(160)}")
-        if (waitMs > 2_500) tell(key, daily)
+        if (waitMs > 2_500) tell(key, daily, reason)
         return r
     }
+
+    /** Which WeTrakr allowance ran out, when its headers say. */
+    private fun wetrakrWhich(key: String, r: HttpResult): String? {
+        if (key != "WeTrakr") return null
+        return when {
+            r.header("x-app-quota-remaining")?.trim() == "0" || r.body.contains("APP_QUOTA_EXCEEDED") -> SHARED
+            r.header("x-app-user-quota-remaining")?.trim() == "0" || r.header("x-quota-remaining")?.trim() == "0" -> OWN
+            else -> null
+        }
+    }
+    private const val SHARED = "ValFlix's shared daily allowance used up"
+    private const val OWN = "this account's daily allowance used up"
+    private const val PROBE_MS = 30 * 60_000L
 
     /** MDBList answers a used-up daily allowance with 429 or 403 and a message saying so. */
     private fun quotaRefusal(key: String, r: HttpResult): Boolean =
@@ -293,9 +355,10 @@ object RateGuard {
     private fun isDaily(key: String, r: HttpResult): Boolean = when (key) {
         "Simkl" -> r.body.contains("user_limit_exceeded") || r.body.contains("app_limit_exceeded")
         "MDBList" -> quotaRefusal(key, r) || r.body.contains("daily", ignoreCase = true)
-        // WeTrakr's daily allowances (the app's: 4,000 a day, or 300 per connected user; and each account's),
-        // reset at midnight UTC.
-        "WeTrakr" -> r.body.contains("QUOTA_EXCEEDED") || r.header("x-quota-remaining") == "0" ||
+        // WeTrakr's daily allowances (ValFlix's shared pool: 300 per linked user, at least 4,000; each user's
+        // part of it; and each account's own), reset at midnight UTC.
+        "WeTrakr" -> r.body.contains("QUOTA_EXCEEDED") || r.header("x-quota-remaining")?.trim() == "0" ||
+            r.header("x-app-quota-remaining")?.trim() == "0" || r.header("x-app-user-quota-remaining")?.trim() == "0" ||
             (retryAfterMs(r) ?: 0L) > 3_600_000L
         "OpenSubtitles" -> r.body.contains("download", ignoreCase = true) && r.body.contains("limit", ignoreCase = true)
         else -> false
@@ -333,15 +396,20 @@ object RateGuard {
     fun isPaused(service: String): Boolean = (pauses[service]?.until ?: 0L) > System.currentTimeMillis()
 
     /** One toast per pause (at most one every 10 minutes per service). */
-    private fun tell(key: String, daily: Boolean) {
+    private fun tell(key: String, daily: Boolean, reason: String = "") {
         val now = System.currentTimeMillis()
         if (now - (told[key] ?: 0L) < 10 * 60_000L) return
         told[key] = now
         val text = when {
             daily && key == "OpenSubtitles" -> "OpenSubtitles' daily download limit is reached. Sign in to OpenSubtitles in Settings for more."
-            daily && key == "WeTrakr" -> "WeTrakr's daily request limit is reached. It resets at " +
-                java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(pauses[key]?.until ?: now)) +
-                "; your saved WeTrakr data is shown until then."
+            daily && key == "WeTrakr" -> {
+                val at = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(pauses[key]?.until ?: now))
+                when (reason) {
+                    SHARED -> "ValFlix's shared WeTrakr allowance for today is used up. It resets by $at; WeTrakr rows catch up then."
+                    OWN -> "Your WeTrakr account's daily limit is reached. It resets by $at; WeTrakr rows catch up then."
+                    else -> "WeTrakr has paused ValFlix's requests until $at. WeTrakr rows catch up then."
+                }
+            }
             daily -> "$key's daily limit is reached. It resumes tomorrow; your saved data is shown meanwhile."
             else -> "$key is busy right now, showing your saved data."
         }
