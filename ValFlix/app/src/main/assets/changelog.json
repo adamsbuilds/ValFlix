@@ -1,5 +1,27 @@
 [
   {
+    "version": "0.1.125",
+    "date": "2026-12-19",
+    "notes": [
+      "New: WeTrakr. Link it in Settings › Accounts with a code or QR code and use it as your watch provider",
+      "WeTrakr syncs watched marks, resume points, Continue Watching, Next Episode, Recently Watched, your Watchlist, ratings and lists",
+      "Your WeTrakr library is kept on the device and only what changed is updated, so it loads quickly and uses few requests",
+      "Rows: Popular, Trending, In Theaters, Coming Soon, Airing Today, Airing This Week, On The Air, Top Rated TV and all genre rows now show English-language titles from any country",
+      "New Foreign rows (Trending, Popular, In Theaters, Coming Soon, Airing Today / This Week, On The Air, Top Rated Shows): off by default, grouped at the bottom of each section's list in Settings › Rows",
+      "Movies only in theaters or not out yet now stay in In Theaters and Coming Soon instead of filling the other movie rows (the old Unreleased movies setting is no longer needed and has been removed)",
+      "The Anime tab, Top Rated Movies, Dark/Epic Fantasy and UFC rows are unchanged",
+      "The sources page no longer freezes when results come in, and autoplay starts about 3 seconds sooner on big searches",
+      "Files that can't skip or seek now tell you so instead of restarting from the beginning",
+      "Cloud rows: OK on a movie (or a single-episode show) plays your cloud copy straight away. Long-press has Go to movie/show",
+      "With Autoplay on, Add to debrid cloud picks a copy Autoplay would play, so what you add is what plays",
+      "Cloud files with extra text at the start of their name are now recognised as the right show and episode",
+      "Grids (lists, Expand this row, search results): no more bounce, Up/Down stays in the same column even when held, all loaded titles show, and no sliver of the row above peeks in",
+      "Title pages open fresh at the top when you come back to them later, and after More Like This, a cast member or More Info. Coming back from a collection or from playing keeps your place",
+      "When a row disappears after you mark something watched, focus moves to the row next to it",
+      "Info page: Left goes back to the section you're in, and Right starts at its first line"
+    ]
+  },
+  {
     "version": "0.1.124",
     "date": "2026-12-18",
     "notes": [
