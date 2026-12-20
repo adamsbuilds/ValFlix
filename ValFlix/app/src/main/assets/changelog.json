@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.1.129",
+    "date": "2026-12-20",
+    "notes": [
+      "WeTrakr: marking things watched no longer re-reads all your resume points each time, so it uses far fewer requests",
+      "WeTrakr: resume points from playback on other devices are picked up within a minute or so"
+    ]
+  },
+  {
     "version": "0.1.128",
     "date": "2026-12-20",
     "notes": [
