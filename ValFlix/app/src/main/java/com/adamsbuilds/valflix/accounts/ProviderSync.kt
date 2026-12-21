@@ -131,19 +131,21 @@ object ProviderSync {
                 eps.forEach { (k, at) -> m[k] = maxOf(m[k] ?: 0L, at) }
             }
         }
-        // Each title's newest resume point (by when it was set; when no service says, the furthest along),
-        // unless the title is watched on any of them, or it's more than a month old.
+        // Each title's furthest resume point from the last month, unless the title is watched on any of them.
+        // Furthest, not newest: a resume point a sync copied gets that moment as its time on the service it
+        // went to, so "newest" could be an older, lower one coming back and pulling a nearly finished episode
+        // back to where it was earlier. One past 79% (nearly done) isn't copied, and nothing lower is copied
+        // over it either.
         val cutoff = System.currentTimeMillis() - RESUME_DAYS * 24 * 3600_000L
         val resume = HashMap<String, Pair<Float, Long>>()
         ok.values.forEach { d ->
             d.resume.forEach { (k, v) ->
+                if (v.second != 0L && v.second < cutoff) return@forEach
                 val cur = resume[k]
-                if (cur == null || v.second > cur.second || (v.second == cur.second && v.first > cur.first)) resume[k] = v
+                if (cur == null || v.first > cur.first) resume[k] = v
             }
         }
-        val resumeWinners = resume.filter { (k, v) ->
-            v.first in 2f..79f && (v.second == 0L || v.second >= cutoff) && !watchedIn(k, movies, episodes)
-        }
+        val resumeWinners = resume.filter { (k, v) -> v.first in 2f..79f && !watchedIn(k, movies, episodes) }
 
         ok.forEach { (t, d) ->
             AppLog.i("sync", "${t.name} has ${d.movies.size} movies, ${d.episodes.size} shows, ${d.episodes.values.sumOf { it.size }} episodes, ${d.resume.size} resume points")
@@ -198,9 +200,10 @@ object ProviderSync {
                 .forEach { AppLog.i("sync", "${t.name} · $it") }
             if (skipped > 15) AppLog.i("sync", "${t.name} · $skipped shows skipped in all (numbered differently)")
             if (refusedHere > 0) AppLog.i("sync", "${t.name} · $refusedHere left out: sent before and not kept")
+            // Only forward: an account's own resume point is never moved back to an earlier spot.
             val addResume = resumeWinners.filter { (k, v) ->
                 val mine = d.resume[k]
-                mine == null || kotlin.math.abs(mine.first - v.first) > 1f
+                mine == null || v.first - mine.first > 1f
             }.filter { (k, v) -> (resumeKey(k, v.first) !in no).also { if (!it) refusedHere++ } }.mapValues { it.value.first }
             val requests = t.syncRequests(addMovies.size, addEpisodes) + addResume.size * t.resumeRequests
             val left = RateGuard.leftToday(t.name)
