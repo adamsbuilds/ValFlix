@@ -774,8 +774,11 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         val movies = HashMap<Int, Long>()
         mv.objects().forEach { o -> tmdbIdOf(o.optJSONObject("movie")?.optJSONObject("ids"))?.let { movies[it] = isoToMs(o.optString("last_watched_at")) } }
         val episodes = HashMap<Int, Map<String, Long>>()
+        var noSeasons = 0
+        var noTmdb = 0
         sh.objects().forEach { o ->
-            val id = tmdbIdOf(o.optJSONObject("show")?.optJSONObject("ids")) ?: return@forEach
+            if (!o.has("seasons")) noSeasons++
+            val id = tmdbIdOf(o.optJSONObject("show")?.optJSONObject("ids")) ?: run { noTmdb++; return@forEach }
             val eps = HashMap<String, Long>()
             o.optJSONArray("seasons")?.objects()?.forEach { season ->
                 val sn = season.optInt("number")
@@ -796,6 +799,8 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
                 }
             }
         }
+        AppLog.i("sync", "Trakt read: ${movies.size} movies, ${sh.length()} shows ($noSeasons came without their episodes, $noTmdb without a TMDb id), " +
+            "${episodes.values.sumOf { it.size }} episodes, ${resume.size} resume points")
         return SyncData(movies, episodes, resume)
     }
 

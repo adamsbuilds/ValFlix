@@ -30,6 +30,8 @@ object ProviderSync {
         val resume: Map<String, Float>,
         val requests: Int,
         val problem: String?,
+        /** Shows left alone because this account numbers them differently. */
+        val skippedShows: Int = 0,
     ) {
         val episodeCount get() = episodes.values.sumOf { it.size }
         val nothing get() = movies.isEmpty() && episodes.isEmpty() && resume.isEmpty()
@@ -102,13 +104,41 @@ object ProviderSync {
             v.first in 2f..79f && (v.second == 0L || v.second >= cutoff) && !watchedIn(k, movies, episodes)
         }
 
+        ok.forEach { (t, d) ->
+            AppLog.i("sync", "${t.name} has ${d.movies.size} movies, ${d.episodes.size} shows, ${d.episodes.values.sumOf { it.size }} episodes, ${d.resume.size} resume points")
+        }
         val targets = trackers.map { t ->
             val d = ok[t] ?: return@map Target(t, emptyMap(), emptyMap(), emptyMap(), 0, "Couldn't read it right now")
             val addMovies = movies.filterKeys { it !in d.movies }
-            val addEpisodes = episodes.mapNotNull { (show, eps) ->
+            // Episodes, show by show, from the one other account with the most of that show watched (not
+            // everyone's put together: services number some shows differently, anime and long-running ones
+            // especially, so the same episodes can look like different ones). Only when that account has more
+            // watched than this one, and when what this one has matches it (80% of its episodes the same):
+            // otherwise the show is numbered differently here and left alone, so no wrong episode gets marked.
+            val addEpisodes = HashMap<Int, Map<String, Long>>()
+            val why = mutableListOf<String>()
+            var skipped = 0
+            episodes.keys.forEach { show ->
                 val have = d.episodes[show].orEmpty()
-                eps.filterKeys { it !in have }.takeIf { it.isNotEmpty() }?.let { show to it }
-            }.toMap()
+                val (from, best) = ok.filterKeys { it !== t }.mapNotNull { (o, od) -> od.episodes[show]?.let { o to it } }
+                    .maxByOrNull { it.second.size } ?: return@forEach
+                if (best.size <= have.size) return@forEach
+                val common = have.keys.count { it in best }
+                if (have.isNotEmpty() && common < have.size * 0.8) {
+                    skipped++
+                    why += "show $show: skipped, numbered differently (has ${have.size}, ${from.name} has ${best.size}, $common the same)"
+                    return@forEach
+                }
+                val add = best.filterKeys { it !in have }
+                if (add.isNotEmpty()) {
+                    addEpisodes[show] = add
+                    why += "show $show: +${add.size} from ${from.name} (has ${have.size}, ${from.name} has ${best.size})"
+                }
+            }
+            // The shows behind the number (TMDb ids, the biggest first), for the log.
+            why.sortedByDescending { line -> Regex("\\+(\\d+)").find(line)?.groupValues?.get(1)?.toIntOrNull() ?: 0 }.take(15)
+                .forEach { AppLog.i("sync", "${t.name} · $it") }
+            if (skipped > 15) AppLog.i("sync", "${t.name} · $skipped shows skipped in all (numbered differently)")
             val addResume = resumeWinners.filter { (k, v) ->
                 val mine = d.resume[k]
                 mine == null || kotlin.math.abs(mine.first - v.first) > 1f
@@ -117,7 +147,7 @@ object ProviderSync {
             val left = RateGuard.leftToday(t.name)
             val problem = if (left != null && requests > 0 && requests > left - 25)
                 "Needs about $requests requests and ${t.name} has $left left today. Try again after it resets." else null
-            Target(t, addMovies, addEpisodes, addResume, requests, problem)
+            Target(t, addMovies, addEpisodes, addResume, requests, problem, skipped)
         }
         targets.forEach { tg ->
             AppLog.i("sync", "${tg.tracker.name}: would add ${tg.movies.size} movies, ${tg.episodeCount} episodes, ${tg.resume.size} resume points " +

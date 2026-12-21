@@ -136,7 +136,7 @@ fun SyncProvidersDialog(onDismiss: () -> Unit) {
                                 tg.episodeCount.takeIf { it > 0 }?.let { "$it episode${if (it == 1) "" else "s"}" },
                                 tg.resume.size.takeIf { it > 0 }?.let { "$it resume point${if (it == 1) "" else "s"}" },
                             ).joinToString(", ") + " to add" + if (tg.requests > 100) " (about ${tg.requests} requests)" else ""
-                        }
+                        } + if (tg.skippedShows > 0) " · ${tg.skippedShows} show${if (tg.skippedShows == 1) "" else "s"} skipped (numbered differently)" else ""
                         Text("${tg.tracker.name}: $what", color = if (tg.problem != null) VF.Warn else VF.Text, fontSize = l.body,
                             modifier = Modifier.padding(vertical = 3.dp))
                         // PunchPlay takes one movie or one season a request, and doesn't say how many it allows a day.
