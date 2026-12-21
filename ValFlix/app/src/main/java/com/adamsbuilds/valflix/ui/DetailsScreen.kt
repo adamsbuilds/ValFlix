@@ -184,6 +184,8 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
     var seasonPicked by rememberSaveable { mutableStateOf(false) }
     var showLoaded by remember { mutableStateOf(item.type != MediaType.TV) }
     var scrollToEpisode by remember { mutableStateOf<Int?>(null) }
+    /** The season whose episodes the row last showed (to tell a season switch from the page opening). */
+    var seasonShown by remember { mutableStateOf<Int?>(null) }
     val seasonRowState = androidx.compose.foundation.lazy.rememberLazyListState()
     val episodeRowState = androidx.compose.foundation.lazy.rememberLazyListState()
     // How the episode row places a card when you move onto it (the same rule its own scrolling follows).
@@ -246,11 +248,32 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
         // Opens on the episode you're up to (or, when caught up, the last one you watched).
         val (s, e) = p.landOn ?: return@LaunchedEffect
         if (realSeasons.none { it.number == s }) return@LaunchedEffect
+        seasonShown = s
         seasonNo = s
         scrollToEpisode = e
         lastEpisode[s] = e
         val seasonIndex = realSeasons.distinctBy { it.number }.indexOfFirst { it.number == s }
         if (seasonIndex > 0) runCatching { seasonRowState.scrollToItem(seasonIndex) }
+    }
+    // Switching seasons: the row starts on episode 1 when the season is all watched or not started, or on
+    // the episode you're up to when it's part way, not wherever the last season's row happened to be.
+    LaunchedEffect(episodes, seasonNo) {
+        if (item.type != MediaType.TV) return@LaunchedEffect
+        val all = episodes.distinctBy { it.number }
+        // Still the last season's episodes (the new ones are on their way).
+        if (all.isEmpty() || all.any { it.season != seasonNo }) return@LaunchedEffect
+        val before = seasonShown
+        seasonShown = seasonNo
+        if (before == null || before == seasonNo || scrollToEpisode != null) return@LaunchedEffect
+        val aired = all.filter { upcomingFor(it, airTimes, d.lastAired) == null }.ifEmpty { all }
+        val watched = aired.map { graph.watch.episode(item.id, it.season, it.number).watched }
+        val target = if (watched.all { it } || watched.none { it }) all.first().number
+            else {
+                val lastWatched = watched.lastIndexOf(true)
+                (aired.drop(lastWatched + 1).firstOrNull() ?: aired[watched.indexOf(false)]).number
+            }
+        lastEpisode[seasonNo] = target
+        scrollToEpisode = target
     }
     LaunchedEffect(episodes, scrollToEpisode) {
         val e = scrollToEpisode ?: return@LaunchedEffect

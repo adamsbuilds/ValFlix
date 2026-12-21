@@ -760,6 +760,60 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         return out
     }
 
+    // ---- Sync watch providers ----
+
+    override val canSync: Boolean get() = linked
+
+    /** Movies, episodes and resume points with when (3 reads, the same lists the check marks use). */
+    override suspend fun syncRead(): SyncData? {
+        if (!linked) return null
+        ensureFresh()
+        val mv = allPages("sync/watched/movies") ?: return null
+        val sh = allPages("sync/watched/shows?extended=progress", perPage = 100) ?: return null
+        val pb = allPages("sync/playback", perPage = 200) ?: return null
+        val movies = HashMap<Int, Long>()
+        mv.objects().forEach { o -> tmdbIdOf(o.optJSONObject("movie")?.optJSONObject("ids"))?.let { movies[it] = isoToMs(o.optString("last_watched_at")) } }
+        val episodes = HashMap<Int, Map<String, Long>>()
+        sh.objects().forEach { o ->
+            val id = tmdbIdOf(o.optJSONObject("show")?.optJSONObject("ids")) ?: return@forEach
+            val eps = HashMap<String, Long>()
+            o.optJSONArray("seasons")?.objects()?.forEach { season ->
+                val sn = season.optInt("number")
+                if (sn > 0) season.optJSONArray("episodes")?.objects()?.forEach { ep -> eps["$sn:${ep.optInt("number")}"] = isoToMs(ep.optString("last_watched_at")) }
+            }
+            if (eps.isNotEmpty()) episodes[id] = eps
+        }
+        val resume = HashMap<String, Pair<Float, Long>>()
+        pb.objects().forEach { o ->
+            val pct = o.optDouble("progress", 0.0).toFloat()
+            val at = isoToMs(o.optString("paused_at"))
+            when (o.optString("type")) {
+                "movie" -> tmdbIdOf(o.optJSONObject("movie")?.optJSONObject("ids"))?.let { resume["m:$it"] = pct to at }
+                "episode" -> {
+                    val show = tmdbIdOf(o.optJSONObject("show")?.optJSONObject("ids"))
+                    val ep = o.optJSONObject("episode")
+                    if (show != null && ep != null) resume["e:$show:${ep.optInt("season")}:${ep.optInt("number")}"] = pct to at
+                }
+            }
+        }
+        return SyncData(movies, episodes, resume)
+    }
+
+    /** 500 items a request; an unknown time goes in as the release date ("released"), not today. */
+    override suspend fun syncAdd(movies: Map<Int, Long>, episodes: Map<Int, Map<String, Long>>, done: (Int) -> Unit): Boolean {
+        if (!linked) return false
+        ensureFresh()
+        var sent = 0
+        for ((body, n) in historyBatches(movies, episodes, 500, { o, at -> o.put("watched_at", if (at > 0) msToIso(at) else "released") })) {
+            val r = tPost("${api}sync/history", body.toString(), headers())
+            if (!r.ok) { com.adamsbuilds.valflix.core.AppLog.w("trakt", "sync: POST sync/history -> HTTP ${r.code} ${r.body.take(160)}"); return false }
+            sent += n; done(sent)
+        }
+        return true
+    }
+
+    override fun syncRequests(movies: Int, episodes: Map<Int, Map<String, Long>>): Int = (movies + episodes.values.sumOf { it.size } + 499) / 500
+
     override suspend fun showWatchedEpisodes(tmdbId: Int, imdbId: String?): Set<String>? {
         if (!linked || imdbId.isNullOrBlank()) return null
         ensureFresh()
