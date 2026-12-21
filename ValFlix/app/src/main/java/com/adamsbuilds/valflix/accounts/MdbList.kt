@@ -380,6 +380,8 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
         AppLog.i("mdblist", "last activities changed: " + moved.take(6).joinToString { "$it ${a[it]} -> ${b[it]}" })
     }
 
+    override fun freshen() = activity.drop()
+
     override suspend fun activityStamp(): String? = if (linked) activity.current() else null
 
     private val watched = Cached<Watched>(5 * 60_000L, activity)

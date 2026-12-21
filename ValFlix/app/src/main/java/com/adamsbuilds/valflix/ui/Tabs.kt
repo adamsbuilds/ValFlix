@@ -70,6 +70,9 @@ import kotlinx.coroutines.delay
 @Composable
 fun SearchTab() {
     val graph = LocalContext.current.graph
+    // Watched marks and "left" counts for the cards here: read the watch provider's lists if they're
+    // missing or old (right after switching provider, these screens showed none until a title page was opened).
+    LaunchedEffect(Unit) { graph.watch.refresh() }
     val nav = LocalNav.current
     val l = LocalLayout.current
     val focus = LocalFocusManager.current
@@ -622,6 +625,9 @@ fun LibraryTab() {
 @Composable
 fun GridScreen(title: String, sourceId: String) {
     val graph = LocalContext.current.graph
+    // Watched marks and "left" counts for the cards here: read the watch provider's lists if they're
+    // missing or old (right after switching provider, these screens showed none until a title page was opened).
+    LaunchedEffect(Unit) { graph.watch.refresh() }
     val nav = LocalNav.current
     val l = LocalLayout.current
     // Every title on the list; artwork is looked up in batches as you scroll, so long lists open fast.

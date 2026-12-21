@@ -74,7 +74,7 @@ fun SyncProvidersDialog(onDismiss: () -> Unit) {
             onConfirm = {
                 if (plan == null) return@ConfirmDialog
                 // Checked more than 10 minutes ago: read again first (something may have changed since).
-                if (System.currentTimeMillis() - plan.at > 10 * 60_000L) ProviderSync.check(plan.targets.map { it.tracker })
+                if (System.currentTimeMillis() - plan.at > 10 * 60_000L) ProviderSync.check(plan.targets.map { it.tracker }, graph.prefs, graph.tmdb)
                 else ProviderSync.run(plan)
             },
             onDismiss = { confirming = false },
@@ -136,7 +136,8 @@ fun SyncProvidersDialog(onDismiss: () -> Unit) {
                                 tg.episodeCount.takeIf { it > 0 }?.let { "$it episode${if (it == 1) "" else "s"}" },
                                 tg.resume.size.takeIf { it > 0 }?.let { "$it resume point${if (it == 1) "" else "s"}" },
                             ).joinToString(", ") + " to add" + if (tg.requests > 100) " (about ${tg.requests} requests)" else ""
-                        } + if (tg.skippedShows > 0) " · ${tg.skippedShows} show${if (tg.skippedShows == 1) "" else "s"} skipped (numbered differently)" else ""
+                        } + (if (tg.skippedShows > 0) " · ${tg.skippedShows} show${if (tg.skippedShows == 1) "" else "s"} skipped (numbered differently)" else "") +
+                            (if (tg.refused > 0) " · ${tg.refused} left out (it didn't keep them last time)" else "")
                         Text("${tg.tracker.name}: $what", color = if (tg.problem != null) VF.Warn else VF.Text, fontSize = l.body,
                             modifier = Modifier.padding(vertical = 3.dp))
                     }
@@ -158,7 +159,7 @@ fun SyncProvidersDialog(onDismiss: () -> Unit) {
             when (val s = state) {
                 is ProviderSync.State.Idle, is ProviderSync.State.Failed -> {
                     PillButton("Close", onClick = { close() }, focusRequester = if (accounts.isEmpty()) firstFocus else null)
-                    if (picked.size >= 2) PillButton("Check", onClick = { ProviderSync.check(accounts.filter { it in picked }) }, primary = true)
+                    if (picked.size >= 2) PillButton("Check", onClick = { ProviderSync.check(accounts.filter { it in picked }, graph.prefs, graph.tmdb) }, primary = true)
                 }
                 is ProviderSync.State.Ready -> {
                     PillButton("Back", onClick = { ProviderSync.reset() }, focusRequester = firstFocus)

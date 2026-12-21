@@ -699,6 +699,8 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         store?.stamp = null
     }
 
+    override fun freshen() { sectionsAt = 0L }
+
     override suspend fun activityStamp(): String? = if (linked) synced()?.let { "wetrakr:${it.version}" } else null
 
     override suspend fun watchedMovieIds(): Set<Int>? = synced()?.movies?.keys?.toSet()

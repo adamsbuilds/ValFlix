@@ -38,6 +38,12 @@ interface WatchTracker {
     /** While playing (WeTrakr's Now Playing): started, resumed or jumped ([playing] true), or paused. */
     suspend fun playing(event: WatchEvent, playing: Boolean) {}
 
+    /**
+     * The next read asks the service what changed instead of going by how long ago it last asked (a sync
+     * check wants what's there now, not what was there a few minutes ago).
+     */
+    fun freshen() {}
+
     /** Playback left before anything worth recording: a session [playing] opened is dropped. */
     suspend fun dropLive(event: WatchEvent) {}
 

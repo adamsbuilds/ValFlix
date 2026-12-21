@@ -1,6 +1,8 @@
 package com.adamsbuilds.valflix.accounts
 
 import com.adamsbuilds.valflix.core.AppLog
+import com.adamsbuilds.valflix.core.Prefs
+import com.adamsbuilds.valflix.tmdb.Tmdb
 import com.adamsbuilds.valflix.core.RateGuard
 import com.adamsbuilds.valflix.tmdb.MediaType
 import kotlinx.coroutines.CoroutineScope
@@ -32,6 +34,8 @@ object ProviderSync {
         val problem: String?,
         /** Shows left alone because this account numbers them differently. */
         val skippedShows: Int = 0,
+        /** Movies and episodes left out because this account was sent them before and didn't keep them. */
+        val refused: Int = 0,
     ) {
         val episodeCount get() = episodes.values.sumOf { it.size }
         val nothing get() = movies.isEmpty() && episodes.isEmpty() && resume.isEmpty()
@@ -61,7 +65,41 @@ object ProviderSync {
 
     fun reset() { if (!busy) _state.value = State.Idle }
 
-    fun check(trackers: List<WatchTracker>) {
+    @Volatile private var prefs: Prefs? = null
+    @Volatile private var tmdb: Tmdb? = null
+
+    /**
+     * What each account was sent before and still didn't have after the sync (it said yes but didn't keep it:
+     * an episode it doesn't know, a show it files its own way). Not offered to that account again for
+     * [REFUSED_DAYS] days, so a check that says "already in sync" means it. Kept as "m:<tmdb>" or
+     * "e:<show>:<season>:<episode>", each with when it was found.
+     */
+    private const val REFUSED_DAYS = 60L
+    private fun refusedKey(t: WatchTracker) = "sync.refused.${t.id}"
+
+    private fun refused(t: WatchTracker): Set<String> {
+        val p = prefs ?: return emptySet()
+        val cutoff = System.currentTimeMillis() - REFUSED_DAYS * 24 * 3600_000L
+        return p.str(refusedKey(t)).split('\n').mapNotNull { line ->
+            val (k, at) = line.split('@').takeIf { it.size == 2 } ?: return@mapNotNull null
+            k.takeIf { (at.toLongOrNull() ?: 0L) >= cutoff }
+        }.toSet()
+    }
+
+    private fun addRefused(t: WatchTracker, keys: Collection<String>) {
+        val p = prefs ?: return
+        if (keys.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val cutoff = now - REFUSED_DAYS * 24 * 3600_000L
+        val kept = p.str(refusedKey(t)).split('\n').filter { line ->
+            val parts = line.split('@')
+            parts.size == 2 && (parts[1].toLongOrNull() ?: 0L) >= cutoff && parts[0] !in keys
+        }
+        p.set(refusedKey(t), (kept + keys.map { "$it@$now" }).joinToString("\n"))
+    }
+
+    fun check(trackers: List<WatchTracker>, prefs: Prefs, tmdb: Tmdb) {
+        this.prefs = prefs; this.tmdb = tmdb
         if (busy) return
         _state.value = State.Checking("Reading ${trackers.firstOrNull()?.name ?: ""}…")
         scope.launch {
@@ -74,6 +112,8 @@ object ProviderSync {
 
     private suspend fun plan(trackers: List<WatchTracker>): Plan {
         val read = LinkedHashMap<WatchTracker, SyncData?>()
+        // What's on each account now, not what was read a few minutes ago.
+        trackers.forEach { runCatching { it.freshen() } }
         for (t in trackers) {
             _state.value = State.Checking("Reading ${t.name}…")
             read[t] = runCatching { t.syncRead() }.getOrNull()
@@ -110,7 +150,9 @@ object ProviderSync {
         }
         val targets = trackers.map { t ->
             val d = ok[t] ?: return@map Target(t, emptyMap(), emptyMap(), emptyMap(), 0, "Couldn't read it right now")
-            val addMovies = movies.filterKeys { it !in d.movies }
+            val no = refused(t)
+            var refusedHere = 0
+            val addMovies = movies.filterKeys { it !in d.movies }.filterKeys { id -> ("m:$id" !in no).also { if (!it) refusedHere++ } }
             // Episodes, show by show, from the one other account with the most of that show watched (not
             // everyone's put together: services number some shows differently, anime and long-running ones
             // especially, so the same episodes can look like different ones). Only when that account has more
@@ -145,7 +187,7 @@ object ProviderSync {
                     why += "show $show: skipped, numbered differently (has ${have.size}, ${from.name} has ${best.size}, $common the same)"
                     return@forEach
                 }
-                val add = best.filterKeys { it !in have }
+                val add = best.filterKeys { it !in have }.filterKeys { k -> ("e:$show:$k" !in no).also { if (!it) refusedHere++ } }
                 if (add.isNotEmpty()) {
                     addEpisodes[show] = add
                     why += "show $show: +${add.size} from ${from.name} (has ${have.size}, ${from.name} has ${best.size})"
@@ -155,6 +197,7 @@ object ProviderSync {
             why.sortedByDescending { line -> Regex("\\+(\\d+)").find(line)?.groupValues?.get(1)?.toIntOrNull() ?: 0 }.take(15)
                 .forEach { AppLog.i("sync", "${t.name} · $it") }
             if (skipped > 15) AppLog.i("sync", "${t.name} · $skipped shows skipped in all (numbered differently)")
+            if (refusedHere > 0) AppLog.i("sync", "${t.name} · $refusedHere left out: sent before and not kept")
             val addResume = resumeWinners.filter { (k, v) ->
                 val mine = d.resume[k]
                 mine == null || kotlin.math.abs(mine.first - v.first) > 1f
@@ -163,7 +206,7 @@ object ProviderSync {
             val left = RateGuard.leftToday(t.name)
             val problem = if (left != null && requests > 0 && requests > left - 25)
                 "Needs about $requests requests and ${t.name} has $left left today. Try again after it resets." else null
-            Target(t, addMovies, addEpisodes, addResume, requests, problem, skipped)
+            Target(t, addMovies, addEpisodes, addResume, requests, problem, skipped, refusedHere)
         }
         targets.forEach { tg ->
             AppLog.i("sync", "${tg.tracker.name}: would add ${tg.movies.size} movies, ${tg.episodeCount} episodes, ${tg.resume.size} resume points " +
@@ -221,9 +264,43 @@ object ProviderSync {
                 else "${t.name}: added ${describe(tg.movies.size, tg.episodeCount)}" +
                     (if (tg.resume.isNotEmpty()) ", $resumed of ${tg.resume.size} resume point${if (tg.resume.size == 1) "" else "s"}" else "")
             }
+            // What each account still doesn't have afterwards: logged by name, and not offered to it again.
+            val sent = plan.targets.filter { it.problem == null && (it.movies.isNotEmpty() || it.episodes.isNotEmpty()) }
+            if (sent.isNotEmpty()) {
+                _state.value = State.Running("Checking what each account kept…")
+                kotlinx.coroutines.delay(5_000)
+                for (tg in sent) {
+                    val t = tg.tracker
+                    runCatching { t.freshen() }
+                    val now = runCatching { t.syncRead() }.getOrNull() ?: continue
+                    val missing = tg.movies.keys.filter { it !in now.movies }.map { "m:$it" } +
+                        tg.episodes.flatMap { (show, eps) -> eps.keys.filter { k -> now.episodes[show]?.containsKey(k) != true }.map { "e:$show:$it" } }
+                    if (missing.isEmpty()) continue
+                    // A whole batch missing is more likely a slow or failed read than refusals: not remembered.
+                    val total = tg.movies.size + tg.episodeCount
+                    if (missing.size > 20 && missing.size * 2 > total) {
+                        AppLog.w("sync", "${t.name}: ${missing.size} of $total not there yet after the sync (not remembered as refused)")
+                        continue
+                    }
+                    addRefused(t, missing)
+                    val names = missing.take(30).map { k -> nameOf(k) }
+                    AppLog.i("sync", "${t.name} didn't keep ${missing.size} (left out of later checks): " + names.joinToString("; ") +
+                        if (missing.size > 30) "; …" else "")
+                    lines += "${t.name}: didn't keep ${missing.size} (they won't be offered to it again)"
+                }
+            }
             lines.forEach { AppLog.i("sync", it) }
             _state.value = State.Done(lines)
         }
+    }
+
+    /** "Title (movie 123)" or "Show S1E4 (show 456)", for the log. */
+    private suspend fun nameOf(key: String): String {
+        val p = key.split(":")
+        val id = p.getOrNull(1)?.toIntOrNull() ?: return key
+        val movie = p[0] == "m"
+        val title = runCatching { tmdb?.basic(if (movie) MediaType.MOVIE else MediaType.TV, id)?.title }.getOrNull()
+        return if (movie) "${title ?: "?"} (movie $id)" else "${title ?: "?"} S${p.getOrNull(2)}E${p.getOrNull(3)} (show $id)"
     }
 
     private fun describe(movies: Int, episodes: Int): String = listOfNotNull(
