@@ -139,11 +139,6 @@ fun SyncProvidersDialog(onDismiss: () -> Unit) {
                         } + if (tg.skippedShows > 0) " · ${tg.skippedShows} show${if (tg.skippedShows == 1) "" else "s"} skipped (numbered differently)" else ""
                         Text("${tg.tracker.name}: $what", color = if (tg.problem != null) VF.Warn else VF.Text, fontSize = l.body,
                             modifier = Modifier.padding(vertical = 3.dp))
-                        // PunchPlay takes one movie or one season a request, and doesn't say how many it allows a day.
-                        if (tg.problem == null && !tg.nothing && tg.tracker.id == "punchplay" && tg.requests > 100) Text(
-                            "PunchPlay takes one movie or one season at a time, so this part takes a while.",
-                            color = VF.TextFaint, fontSize = l.small, modifier = Modifier.padding(start = 12.dp, bottom = 3.dp),
-                        )
                     }
                 }
                 is ProviderSync.State.Running -> {

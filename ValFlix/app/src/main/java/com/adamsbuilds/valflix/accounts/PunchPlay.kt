@@ -80,13 +80,13 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
     private suspend fun get(path: String): HttpResult =
         signIn.call { reads.call { Http.get(base + path, headers(), timeoutSec = 30) } }.also { log("GET ${path.substringBefore('?')}", it) }
 
-    private suspend fun send(method: String, path: String, body: JSONObject?): HttpResult =
+    private suspend fun send(method: String, path: String, body: JSONObject?, extra: Map<String, String> = emptyMap()): HttpResult =
         signIn.call {
             writes.call {
                 // Every request carries a JSON body, a DELETE too ("{}"): PunchPlay reads one whenever the request
                 // says it's JSON, and refused a bare DELETE with 400 "Invalid JSON" (marking a movie unwatched did
                 // nothing, its check mark stayed).
-                Http.postJson(base + path, (body ?: JSONObject()).toString(), headers(), method = method)
+                Http.postJson(base + path, (body ?: JSONObject()).toString(), headers() + extra, method = method)
             }
         }.also { log("$method $path", it) }
 
@@ -349,9 +349,97 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
         return SyncData(h.movies, episodes, resume)
     }
 
-    /** PunchPlay takes one movie, or one show's season, a request (with the title's name, from TMDb). */
+    /**
+     * Up to 100 movies and episodes a request, through PunchPlay's bulk history write (sync/history), about 30 of
+     * those a minute. Each item comes back with its own answer (inserted, updated, skipped as already there,
+     * deferred while PunchPlay looks the title up, or invalid with a reason). If PunchPlay won't take bulk writes
+     * at all, what's left goes the older way, one movie or one season a request.
+     */
     override suspend fun syncAdd(movies: Map<Int, Long>, episodes: Map<Int, Map<String, Long>>, done: (Int) -> Unit): Boolean {
         if (!linked) return false
+        data class Item(val movie: Int?, val show: Int?, val key: String, val at: Long, val json: JSONObject)
+        val items = ArrayList<Item>()
+        fun stamp(o: JSONObject, at: Long) = if (at > 0) o.put("watched_at", msToIso(at)) else o.put("date_unknown", true)
+        movies.forEach { (id, at) ->
+            items += Item(id, null, "m:$id", at, stamp(JSONObject().put("tmdb_id", id).put("kind", "movie"), at)
+                .put("client_item_id", "vf-history-m-$id-${if (at > 0) at / 1000 else "unknown"}"))
+        }
+        episodes.forEach { (show, eps) ->
+            eps.forEach { (k, at) ->
+                val p = k.split(":"); val sn = p.getOrNull(0)?.toIntOrNull() ?: return@forEach; val en = p.getOrNull(1)?.toIntOrNull() ?: return@forEach
+                if (en < 1) return@forEach
+                items += Item(null, show, k, at, stamp(JSONObject().put("tmdb_id", show).put("kind", "episode").put("season", sn).put("episode", en), at)
+                    .put("client_item_id", "vf-history-e-$show-$sn-$en-${if (at > 0) at / 1000 else "unknown"}"))
+            }
+        }
+        var sent = 0
+        var failed = 0
+        val reasons = LinkedHashMap<String, Int>()
+        var fellBack = false
+        try {
+            val batches = items.chunked(BULK_MAX)
+            for ((i, batch) in batches.withIndex()) {
+                if (fellBack) break
+                val body = JSONObject().put("items", JSONArray().apply { batch.forEach { put(it.json) } })
+                val key = "vf-" + java.util.UUID.randomUUID().toString()
+                var r: HttpResult? = null
+                for (attempt in 0 until 6) {
+                    r = send("POST", "sync/history", body, mapOf("Idempotency-Key" to key))
+                    if (r.ok) break
+                    val wait = when {
+                        r.code == 429 -> r.header("retry-after")?.trim()?.toLongOrNull() ?: 20L
+                        r.code == 409 && r.body.contains("request_in_progress") -> r.header("retry-after")?.trim()?.toLongOrNull() ?: 3L
+                        r.code >= 500 -> 5L
+                        else -> break
+                    }
+                    kotlinx.coroutines.delay(wait.coerceIn(2L, 120L) * 1000 + 500)
+                }
+                val res = r!!
+                if (!res.ok) {
+                    // Not taken at all. The first time, PunchPlay may not offer bulk writes (or not to this app):
+                    // the rest goes one movie or one season at a time instead. Later, this batch is counted lost.
+                    if (i == 0 && res.code in listOf(400, 403, 404, 405, 501)) {
+                        AppLog.w("punchplay", "sync: bulk history write refused (HTTP ${res.code}), sending one at a time instead")
+                        fellBack = true
+                        break
+                    }
+                    failed += batch.size
+                    reasons["HTTP ${res.code}"] = (reasons["HTTP ${res.code}"] ?: 0) + batch.size
+                    continue
+                }
+                val o = res.obj()
+                val results = o?.optJSONArray("results")
+                val seen = HashSet<Int>()
+                results?.objects()?.forEach { row ->
+                    val idx = row.optInt("index", -1).takeIf { it in batch.indices } ?: return@forEach
+                    seen += idx
+                    val status = row.optString("status")
+                    val reason = row.optString("reason")
+                    if (status in OK_STATUSES && !(status == "deferred" && reason == "resolver_unavailable")) sent++
+                    else {
+                        failed++
+                        val why = listOf(status.ifBlank { "invalid" }, reason).filter { it.isNotBlank() }.joinToString(": ")
+                        reasons[why] = (reasons[why] ?: 0) + 1
+                        if (failed <= 20) AppLog.i("sync", "PunchPlay didn't take ${batch[idx].let { b -> b.movie?.let { "movie $it" } ?: "show ${b.show} ${b.key}" }} ($why)")
+                    }
+                }
+                // A reply without per-item answers: the request went through, so its items count as taken.
+                if (results == null) sent += batch.size
+                else batch.indices.filter { it !in seen }.forEach { _ -> failed++; reasons["no answer"] = (reasons["no answer"] ?: 0) + 1 }
+                AppLog.i("sync", "PunchPlay bulk ${i + 1}/${batches.size}: ${batch.size} sent" +
+                    listOf("inserted", "updated", "skipped", "deferred", "invalid").mapNotNull { k -> o?.optInt(k, -1)?.takeIf { it >= 0 }?.let { "$k $it" } }
+                        .joinToString(", ", prefix = " (", postfix = ")").takeIf { it != " ()" }.orEmpty())
+                done(sent)
+                if (i < batches.lastIndex) kotlinx.coroutines.delay(BULK_GAP_MS)
+            }
+        } finally { changed() }
+        if (reasons.isNotEmpty()) AppLog.w("punchplay", "sync: $failed not taken (" + reasons.entries.joinToString(", ") { "${it.key} ×${it.value}" } + ")")
+        if (!fellBack) return failed == 0
+        return oneByOne(movies, episodes, done)
+    }
+
+    /** The older way: one movie, or one show's season, a request (with the title's name, from TMDb). */
+    private suspend fun oneByOne(movies: Map<Int, Long>, episodes: Map<Int, Map<String, Long>>, done: (Int) -> Unit): Boolean {
         var sent = 0
         var failed = 0
         // PunchPlay allows about one write a second (it answered 429 after ~60 a minute): one a second, and a
@@ -401,7 +489,15 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
     }
 
     override fun syncRequests(movies: Int, episodes: Map<Int, Map<String, Long>>): Int =
-        movies + episodes.values.sumOf { eps -> eps.keys.map { it.substringBefore(':') }.distinct().size }
+        (movies + episodes.values.sumOf { it.size } + BULK_MAX - 1) / BULK_MAX
+
+    private companion object {
+        /** PunchPlay's most items in one bulk write. */
+        const val BULK_MAX = 100
+        /** It allows about 30 bulk writes a minute: a little over 2 s apart stays under that. */
+        const val BULK_GAP_MS = 2_200L
+        val OK_STATUSES = setOf("inserted", "updated", "skipped", "deferred", "removed")
+    }
 
     /** Percent watched of an in-progress item. */
     private fun pctOf(o: JSONObject): Float? {
