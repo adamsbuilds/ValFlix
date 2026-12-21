@@ -120,6 +120,14 @@ object ProviderSync {
             val why = mutableListOf<String>()
             var skipped = 0
             episodes.keys.forEach { show ->
+                // A show this account files its own way (Simkl's anime, numbered by AniDB rather than TMDb's
+                // seasons) is left to it: episodes sent in TMDb numbering never line up, so the same ones would
+                // be offered on every check.
+                if (show in d.noCopy) {
+                    if (d.episodes[show].orEmpty().size < (ok.filterKeys { it !== t }.values.maxOfOrNull { it.episodes[show]?.size ?: 0 } ?: 0))
+                        why += "show $show: skipped, ${t.name} keeps its own numbering for it"
+                    return@forEach
+                }
                 val have = d.episodes[show].orEmpty()
                 val (from, best) = ok.filterKeys { it !== t }.mapNotNull { (o, od) -> od.episodes[show]?.takeIf { show !in od.noCopy }?.let { o to it } }
                     .maxByOrNull { it.second.size } ?: return@forEach
