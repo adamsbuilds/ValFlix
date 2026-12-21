@@ -396,8 +396,20 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
     private fun movieId(o: JSONObject) = tmdbIdOf(o.optJSONObject("movie")?.optJSONObject("ids"))
     private fun showId(o: JSONObject) = tmdbIdOf(o.optJSONObject("show")?.optJSONObject("ids"))
 
-    override suspend fun watchedMovieIds(): Set<Int>? =
-        lib()?.movies?.filter { it.optString("status") == "completed" }?.mapNotNull(::movieId)?.toSet()
+    /**
+     * An anime film: Simkl files it with the anime (as a one-episode entry) and its TMDb id is a film's. Read as
+     * a show it came out as whatever show has that id (Spirited Away, film 129, showed up as the show Soccer
+     * Aid; Akira, film 149, as Journal Editorial Report), and un-watching that "show" did nothing.
+     */
+    private fun isAnimeFilm(o: JSONObject) =
+        o.optJSONObject("show")?.optString("type") == "movie" || o.optString("anime_type") == "movie"
+
+    override suspend fun watchedMovieIds(): Set<Int>? {
+        val l = lib() ?: return null
+        return (l.movies.filter { it.optString("status") == "completed" }.mapNotNull(::movieId) +
+            l.shows.filter { isAnimeFilm(it) && it.optString("status") == "completed" }
+                .mapNotNull { showId(it) ?: tmdbIdOf(it.optJSONObject("anime")?.optJSONObject("ids")) }).toSet()
+    }
 
     override suspend fun playbackProgress(): Map<String, Float>? {
         if (!linked) return null
@@ -426,6 +438,7 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
     private fun watchedShowsOf(shows: List<JSONObject>): Map<Int, Set<String>> {
         val out = HashMap<Int, Set<String>>()
         shows.forEach { show ->
+            if (isAnimeFilm(show)) return@forEach
             val id = showId(show) ?: tmdbIdOf(show.optJSONObject("anime")?.optJSONObject("ids")) ?: return@forEach
             val eps = HashSet<String>()
             show.optJSONArray("seasons")?.objects()?.forEach { season ->
@@ -463,7 +476,7 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
             if (isAnime) {
                 anime += id
                 // An anime film is filed as anime too: it's a film, so it counts (and copies) like any other.
-                if (show.optJSONObject("show")?.optString("type") == "movie" || show.optString("anime_type") == "movie") {
+                if (isAnimeFilm(show)) {
                     if (show.optString("status") == "completed") movies[id] = isoToMs(show.optString("last_watched_at"))
                     return@forEach
                 }
@@ -517,7 +530,7 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
     override fun syncRequests(movies: Int, episodes: Map<Int, Map<String, Long>>): Int = (movies + episodes.values.sumOf { it.size } + 499) / 500
 
     override suspend fun showWatchedEpisodes(tmdbId: Int, imdbId: String?): Set<String>? {
-        val show = lib()?.shows?.firstOrNull { showId(it) == tmdbId } ?: return if (linked) emptySet() else null
+        val show = lib()?.shows?.firstOrNull { showId(it) == tmdbId && !isAnimeFilm(it) } ?: return if (linked) emptySet() else null
         val out = HashSet<String>()
         show.optJSONArray("seasons")?.objects()?.forEach { season ->
             val sn = season.optInt("number")

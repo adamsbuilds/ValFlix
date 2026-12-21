@@ -735,10 +735,27 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
             .put("watched_threshold", 0.9)
             .put("client_version", "ValFlix ${com.adamsbuilds.valflix.BuildConfig.VERSION_NAME}")
             .put("device_id", deviceId)
-        // PunchPlay needs the length (and position) in seconds to keep a resume point.
-        if (event.durationMs > 0) {
-            body.put("duration_seconds", event.durationMs / 1000)
-            body.put("position_seconds", (if (watched) event.durationMs else event.positionMs) / 1000)
+        // PunchPlay needs the length (and position) in seconds to keep a resume point. A resume point copied by
+        // Sync watch providers has only a percentage: the length comes from TMDb's runtime (PunchPlay refused it
+        // without one, "duration_seconds must be greater than zero").
+        var durationMs = event.durationMs
+        var positionMs = event.positionMs
+        if (durationMs <= 0 && !watched) {
+            val minutes = runCatching {
+                if (event.type == MediaType.MOVIE) tmdb.details(MediaType.MOVIE, event.tmdbId)?.runtime ?: 0
+                else tmdb.season(event.tmdbId, event.season ?: 1).firstOrNull { it.number == event.episode }?.runtime?.takeIf { it > 0 }
+                    ?: tmdb.details(MediaType.TV, event.tmdbId)?.runtime ?: 0
+            }.getOrDefault(0)
+            if (minutes <= 0) {
+                AppLog.i("punchplay", "resume point for ${event.type.path} ${event.tmdbId} not sent: TMDb has no runtime for it")
+                return false
+            }
+            durationMs = minutes * 60_000L
+            positionMs = (durationMs * event.progressPct / 100.0).toLong()
+        }
+        if (durationMs > 0) {
+            body.put("duration_seconds", durationMs / 1000)
+            body.put("position_seconds", (if (watched) durationMs else positionMs) / 1000)
         }
         year?.let { body.put("year", it) }
         if (event.type == MediaType.TV) body.put("season", event.season).put("episode", event.episode)
