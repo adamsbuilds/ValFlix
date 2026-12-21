@@ -118,6 +118,8 @@ class SyncData(
     val movies: Map<Int, Long>,
     val episodes: Map<Int, Map<String, Long>>,
     val resume: Map<String, Pair<Float, Long>>,
+    /** Shows counted as what this account has, but never copied from it (Simkl's anime: numbered its own way). */
+    val noCopy: Set<Int> = emptySet(),
 )
 
 /** An ISO time as ms (0 when missing or unreadable). */

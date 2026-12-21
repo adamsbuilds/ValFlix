@@ -86,6 +86,7 @@ object ProviderSync {
         ok.values.forEach { d ->
             d.movies.forEach { (id, at) -> movies[id] = maxOf(movies[id] ?: 0L, at) }
             d.episodes.forEach { (show, eps) ->
+                if (show in d.noCopy) return@forEach
                 val m = episodes.getOrPut(show) { HashMap() }
                 eps.forEach { (k, at) -> m[k] = maxOf(m[k] ?: 0L, at) }
             }
@@ -120,9 +121,16 @@ object ProviderSync {
             var skipped = 0
             episodes.keys.forEach { show ->
                 val have = d.episodes[show].orEmpty()
-                val (from, best) = ok.filterKeys { it !== t }.mapNotNull { (o, od) -> od.episodes[show]?.let { o to it } }
+                val (from, best) = ok.filterKeys { it !== t }.mapNotNull { (o, od) -> od.episodes[show]?.takeIf { show !in od.noCopy }?.let { o to it } }
                     .maxByOrNull { it.second.size } ?: return@forEach
                 if (best.size <= have.size) return@forEach
+                // A film filed as an episode somewhere (PunchPlay files some anime films as "episode 1"): its id
+                // is a film's, and as a show id it's some other show entirely (Spirited Away, film 129, came out
+                // as the show Soccer Aid). A one- or two-episode "show" whose id is also a watched film is left out.
+                if (have.isEmpty() && best.size <= 2 && show in movies) {
+                    why += "show $show: skipped, looks like the film with the same id filed as an episode (from ${from.name})"
+                    return@forEach
+                }
                 val common = have.keys.count { it in best }
                 if (have.isNotEmpty() && common < have.size * 0.8) {
                     skipped++
@@ -170,6 +178,14 @@ object ProviderSync {
         if (busy) return
         _state.value = State.Running("Starting…")
         scope.launch {
+            // No "busy, showing saved data" pop-ups from a service that's only being written to here.
+            RateGuard.quiet = true
+            try { runPlan(plan) } finally { RateGuard.quiet = false }
+        }
+    }
+
+    private suspend fun runPlan(plan: Plan) {
+        kotlin.run {
             val lines = mutableListOf<String>()
             for (tg in plan.targets) {
                 val t = tg.tracker
@@ -177,10 +193,11 @@ object ProviderSync {
                 if (tg.nothing) { lines += "${t.name}: already in sync"; continue }
                 val total = tg.movies.size + tg.episodeCount
                 var ok = true
+                var went = 0
                 if (total > 0) {
                     _state.value = State.Running("${t.name}: adding ${describe(tg.movies.size, tg.episodeCount)}…")
                     ok = runCatching {
-                        t.syncAdd(tg.movies, tg.episodes) { n -> _state.value = State.Running("${t.name}: added $n of $total…") }
+                        t.syncAdd(tg.movies, tg.episodes) { n -> went = n; _state.value = State.Running("${t.name}: added $n of $total…") }
                     }.getOrElse { AppLog.w("sync", "${t.name}: ${it.javaClass.simpleName} ${it.message.orEmpty().take(120)}"); false }
                 }
                 var resumed = 0
@@ -191,7 +208,8 @@ object ProviderSync {
                         if (runCatching { t.scrobble(e) }.getOrDefault(false)) resumed++
                     }
                 }
-                lines += if (!ok) "${t.name}: didn't take it. Nothing else was changed there; try again later."
+                lines += if (!ok && went > 0) "${t.name}: didn't finish ($went of $total went in). Check again and sync to add the rest."
+                else if (!ok) "${t.name}: didn't take it. Nothing was changed there; try again later."
                 else "${t.name}: added ${describe(tg.movies.size, tg.episodeCount)}" +
                     (if (tg.resume.isNotEmpty()) ", $resumed of ${tg.resume.size} resume point${if (tg.resume.size == 1) "" else "s"}" else "")
             }

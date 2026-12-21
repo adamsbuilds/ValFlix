@@ -422,8 +422,12 @@ object RateGuard {
     /** Whether [service] is paused right now (for screens that want to say so). */
     fun isPaused(service: String): Boolean = (pauses[service]?.until ?: 0L) > System.currentTimeMillis()
 
+    /** Set while Sync watch providers writes: services being written to don't pop up "busy" messages. */
+    @Volatile var quiet = false
+
     /** One toast per pause (at most one every 10 minutes per service). */
     private fun tell(key: String, daily: Boolean, reason: String = "") {
+        if (quiet && !daily) return
         val now = System.currentTimeMillis()
         if (now - (told[key] ?: 0L) < 10 * 60_000L) return
         told[key] = now

@@ -83,8 +83,10 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
     private suspend fun send(method: String, path: String, body: JSONObject?): HttpResult =
         signIn.call {
             writes.call {
-                if (method == "DELETE" && body == null) Http.delete(base + path, headers())
-                else Http.postJson(base + path, (body ?: JSONObject()).toString(), headers(), method = method)
+                // Every request carries a JSON body, a DELETE too ("{}"): PunchPlay reads one whenever the request
+                // says it's JSON, and refused a bare DELETE with 400 "Invalid JSON" (marking a movie unwatched did
+                // nothing, its check mark stayed).
+                Http.postJson(base + path, (body ?: JSONObject()).toString(), headers(), method = method)
             }
         }.also { log("$method $path", it) }
 
@@ -322,11 +324,29 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
             if (kindOf(o) == MediaType.MOVIE && !isEpisode(o)) resume["m:$id"] = pct to at
             else sxe(o)?.let { (sn, e) -> resume["e:$id:$sn:$e"] = pct to at }
         }
-        return SyncData(
-            h.movies,
-            h.episodes.mapValues { (_, eps) -> eps.filterKeys { !it.startsWith("0:") } }.filterValues { it.isNotEmpty() },
-            resume,
-        )
+        // Episodes only where the entry names its show (showTmdbId). One without it falls back to its own
+        // tmdbId, which isn't a show's id (an anime film filed as an episode, or the episode's own id): copied
+        // to other accounts that came out as unrelated shows (Soccer Aid, Journal Editorial Report…).
+        val episodes = HashMap<Int, HashMap<String, Long>>()
+        var noShow = 0
+        // Each one listed once (title, the id it would have been filed under, season x episode): these are the
+        // shows earlier syncs could have copied elsewhere by mistake, so the log says exactly how many.
+        val listed = HashSet<String>()
+        h.entries.filter { isEpisode(it) }.forEach { e ->
+            val show = e.int("showTmdbId", "show_tmdb_id") ?: run {
+                noShow++
+                val id = e.int("tmdbId", "tmdb_id")
+                val line = "\"${e.str("showTitle") ?: e.str("title") ?: "?"}\" filed as show $id, ${sxe(e)?.let { (a, b) -> "S${a}E$b" } ?: "no number"}"
+                if (listed.add(line) && listed.size <= 60) AppLog.i("sync", "PunchPlay: left out $line (an episode with no show id)")
+                return@forEach
+            }
+            val (sn, n) = sxe(e) ?: return@forEach
+            if (sn == 0) return@forEach
+            val m = episodes.getOrPut(show) { HashMap() }
+            m["$sn:$n"] = maxOf(m["$sn:$n"] ?: 0L, at(e))
+        }
+        if (noShow > 0) AppLog.i("sync", "PunchPlay: $noShow episode entries without a show id left out (${listed.map { it.substringAfter("filed as show ").substringBefore(",") }.distinct().size} different ids)")
+        return SyncData(h.movies, episodes, resume)
     }
 
     /** PunchPlay takes one movie, or one show's season, a request (with the title's name, from TMDb). */
@@ -334,13 +354,25 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
         if (!linked) return false
         var sent = 0
         var failed = 0
+        // PunchPlay allows about one write a second (it answered 429 after ~60 a minute): one a second, and a
+        // "too many" is waited out and the same one sent again (it used to be skipped, so most seasons were lost).
+        suspend fun patient(path: String, body: JSONObject): Boolean {
+            repeat(6) {
+                val r = send("POST", path, body)
+                if (r.ok) return true
+                if (r.code != 429) return false
+                val wait = (r.header("retry-after")?.trim()?.toLongOrNull() ?: 20L).coerceIn(2L, 120L)
+                kotlinx.coroutines.delay(wait * 1000 + 500)
+            }
+            return false
+        }
         try {
             for ((id, at) in movies) {
                 val (title, year) = titleInfo(MediaType.MOVIE, id)
                 val body = JSONObject().put("title", title).put("watchedAt", msToIso(if (at > 0) at else System.currentTimeMillis()))
                     .apply { year?.let { put("year", it) } }
-                if (!send("POST", "title/movie/$id/history", body).ok) failed++
-                sent++; done(sent)
+                if (patient("title/movie/$id/history", body)) { sent++; done(sent) } else failed++
+                kotlinx.coroutines.delay(1_000)
             }
             for ((show, eps) in episodes) {
                 val (title, year) = titleInfo(MediaType.TV, show)
@@ -359,14 +391,13 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
                                 })
                             }
                         })
-                    if (!send("POST", "title/show/$show/season/$sn/watch", body).ok) failed++
-                    sent += list.size; done(sent)
+                    if (patient("title/show/$show/season/$sn/watch", body)) { sent += list.size; done(sent) } else failed++
+                    kotlinx.coroutines.delay(1_000)
                 }
             }
         } finally { changed() }
         if (failed > 0) AppLog.w("punchplay", "sync: $failed requests not taken")
-        // Most went in: count it as done (the summary still says how many requests didn't).
-        return failed * 4 < (movies.size + episodes.size).coerceAtLeast(1)
+        return failed == 0
     }
 
     override fun syncRequests(movies: Int, episodes: Map<Int, Map<String, Long>>): Int =
