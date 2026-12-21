@@ -872,7 +872,30 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
     private suspend fun watchedHere(type: MediaType, tmdbId: Int, season: Int?, episode: Int?) {
         // Marked watched ends WeTrakr's session for it: its resume point goes here too.
         playingHeld = playingHeld?.filterNot { o -> tmdbOf(o) == tmdbId && (type == MediaType.MOVIE || season == null || sxe(o) == (season to episode)) }
-        if (type == MediaType.TV && (season == null || episode == null)) { readSoon(); return }
+        if (type == MediaType.TV && (season == null || episode == null)) {
+            // A season or whole show: its aired episodes (from TMDb) go in the kept copy at once, so the check
+            // marks show straight away instead of after the next read (the journal doesn't say which show a
+            // season mark's episodes belong to, and the next read could be minutes away). Read again soon to
+            // pick up exactly what WeTrakr logged.
+            val today = java.time.LocalDate.now().toString()
+            val seasons = if (season != null) listOf(season)
+                else runCatching { tmdb.details(MediaType.TV, tmdbId)?.seasons?.map { it.number }?.filter { it > 0 } }.getOrNull().orEmpty()
+            val keys = seasons.flatMap { sn ->
+                runCatching { tmdb.season(tmdbId, sn) }.getOrDefault(emptyList())
+                    .filter { it.airDate.isNotBlank() && it.airDate <= today }.map { "${it.season}:${it.number}" }
+            }
+            if (keys.isNotEmpty()) {
+                val now = System.currentTimeMillis()
+                local { st ->
+                    val m = st.episodes.getOrPut(tmdbId) { HashMap() }
+                    keys.forEach { k -> m.putIfAbsent(k, now) }
+                    st.planning.remove("t:$tmdbId")
+                    st.watching += tmdbId
+                }
+            }
+            readSoon()
+            return
+        }
         val now = System.currentTimeMillis()
         local { st ->
             if (type == MediaType.MOVIE) { st.movies[tmdbId] = now; st.planning.remove("m:$tmdbId") }

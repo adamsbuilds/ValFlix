@@ -373,6 +373,14 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         fun dropNextCache() { nextCache = null }
 
         /**
+         * Shows watched or marked in ValFlix since their next episode was worked out: asked again whatever
+         * Trakt's last-watched time says (right after a mark it can still give the old one, and a caught-up
+         * show stayed in Next Episode and Continue Watching with the episode just marked).
+         */
+        private val staleNext: MutableSet<Int> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+        fun nextChanged(tmdbId: Int) { staleNext += tmdbId; nextCache = null }
+
+        /**
          * Each show's next episode as last worked out, with the show's last-watched time then. A show
          * whose last-watched time hasn't changed isn't asked again, so after watching one episode only
          * that show is re-read, not all 30 (~1 s instead of ~5 s back on Home or TV Shows). Saved on the
@@ -477,8 +485,10 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
                     val tmdb = tmdbIdOf(ids) ?: return@async null
                     if (tmdb in hidden) return@async null
                     val traktId = ids.optInt("trakt")
-                    val lastWatched = o.optString("last_watched_at")
+                    // With the play count, so a mark that leaves the last-watched time as it was still counts as a change.
+                    val lastWatched = o.optString("last_watched_at") + "|" + o.optInt("plays")
                     // Nothing new watched in this show since it was last worked out: reuse it.
+                    if (staleNext.remove(tmdb)) nextShows.remove(traktId)
                     nextShows[traktId]?.let { (was, at, entry) ->
                         val keep = if (entry != null) 24 * 3_600_000L else 3_600_000L
                         if (was == lastWatched && System.currentTimeMillis() - at < keep) return@async entry
@@ -869,6 +879,7 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         ensureFresh()
         val r = tPost("${api}sync/history", historyBody(type, tmdbId, season, episode), headers())
         if (!r.ok) com.adamsbuilds.valflix.core.AppLog.w("trakt", "POST sync/history -> HTTP ${r.code} ${r.body.take(160)}")
+        if (r.ok && type == MediaType.TV) nextChanged(tmdbId)
         return r.ok
     }
 
@@ -877,6 +888,7 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         ensureFresh()
         val r = tPost("${api}sync/history/remove", historyBody(type, tmdbId, season, episode), headers())
         if (!r.ok) com.adamsbuilds.valflix.core.AppLog.w("trakt", "POST sync/history/remove -> HTTP ${r.code} ${r.body.take(160)}")
+        if (r.ok && type == MediaType.TV) nextChanged(tmdbId)
         return r.ok
     }
 
@@ -930,6 +942,7 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
     override suspend fun scrobble(event: WatchEvent): Boolean {
         if (!linked) return false
         ensureFresh()
+        if (event.type == MediaType.TV && event.progressPct >= 80.0) nextChanged(event.tmdbId)
         val body = JSONObject().put("progress", event.progressPct.coerceIn(0.0, 100.0))
         if (event.type == MediaType.MOVIE) {
             body.put("movie", JSONObject().put("ids", JSONObject().put("tmdb", event.tmdbId)))

@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.1.131",
+    "date": "2026-12-21",
+    "notes": [
+      "Continue Watching and Next Episode: shows you're caught up on no longer appear until their next episode has aired",
+      "Trakt: a show you just watched or marked updates its next episode right away",
+      "WeTrakr: marking a whole season or show watched shows the check marks straight away"
+    ]
+  },
+  {
     "version": "0.1.130",
     "date": "2026-12-20",
     "notes": [
