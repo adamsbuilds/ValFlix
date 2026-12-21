@@ -380,6 +380,11 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
     @Volatile private var sectionsHeld: String? = null
 
     @Volatile private var poolSlow = false
+    /** last_playback_at as last seen, and as last taken in (null: WeTrakr didn't send it). */
+    @Volatile private var playbackNow: String? = null
+    @Volatile private var playbackKnown: String? = null
+    /** When ValFlix itself last told WeTrakr about playback (its own moves of last_playback_at). */
+    @Volatile private var ownPlaybackAt = 0L
     /** The last check saw a change the journal doesn't show yet. */
     @Volatile private var journalBehind = false
 
@@ -417,13 +422,17 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
             }
         } }
         // A change newer than journal_visible_until isn't in the journal yet (it shows about 5 s later).
+        // Playback (last_playback_at) is followed on its own: it isn't in the journal, and it only means the
+        // resume points moved. The rest of each section is what the journal is read for.
+        fun tracking(sec: String): Any? = o?.optJSONObject(sec)?.let { j -> JSONObject(j.toString()).apply { remove("last_playback_at") } } ?: o?.opt(sec)
         journalBehind = o?.let { a ->
             val visible = isoMs(a.str("journal_visible_until")) ?: return@let false
-            val newest = listOf("movies", "shows", "episodes").maxOfOrNull { newestIn(a.opt(it)) } ?: 0L
+            val newest = listOf("movies", "shows", "episodes").maxOfOrNull { newestIn(tracking(it)) } ?: 0L
             newest > visible
         } ?: false
+        playbackNow = o?.let { a -> listOf("movies", "episodes").mapNotNull { a.optJSONObject(it)?.str("last_playback_at") }.takeIf { it.isNotEmpty() }?.joinToString("|") }
         sectionsAt = now
-        sectionsHeld = o?.let { a -> listOf("movies", "shows", "episodes").joinToString("|") { a.opt(it)?.toString().orEmpty() }.hashCode().toString() }
+        sectionsHeld = o?.let { listOf("movies", "shows", "episodes").joinToString("|") { tracking(it)?.toString().orEmpty() }.hashCode().toString() }
         return sectionsHeld
     }
 
@@ -448,6 +457,21 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         // ValFlix's own change was applied already; the journal shows it a few seconds later.
         if (System.currentTimeMillis() - ownWriteAt < 8_000L) return@withLock held
         val stamp = activitiesStamp() ?: return@withLock held
+        // Playback moved: the resume points are read again, unless it was ValFlix's own (already set here).
+        playbackNow?.let { pb ->
+            if (pb != playbackKnown) {
+                // Ours when the newest playback time is no later than ValFlix's own last one (2 minutes' leeway
+                // for the clocks); a check can come minutes after it, so the time itself is compared.
+                val newest = pb.split("|").mapNotNull { isoMs(it) }.maxOrNull()
+                val outside = playbackKnown != null && (newest == null || newest - ownPlaybackAt > 2 * 60_000L)
+                playbackKnown = pb
+                if (outside) {
+                    playingStale = true
+                    held.version++
+                    AppLog.i("wetrakr", "playback changed elsewhere: reading resume points again")
+                }
+            }
+        }
         if (stamp == held.stamp) return@withLock held
         // One try per change: if it didn't work out, not again on every screen (only when something
         // else changes, or after 5 minutes).
@@ -462,7 +486,8 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
                 else held.stamp = stamp
                 // Playback on another device isn't in the journal: resume points are read again (soon), unless
                 // this was just ValFlix's own change coming back.
-                if (System.currentTimeMillis() - ownWriteAt > 30_000L) playingStale = true
+                // (Without last_playback_at to go by: any outside change may have been playback too.)
+                if (playbackNow == null && System.currentTimeMillis() - ownWriteAt > 30_000L) playingStale = true
                 // (A failed or early try waits: the next one comes after the 10 s, not on every screen meanwhile.)
                 journalTried = if (behind) stamp to (System.currentTimeMillis() - 5 * 60_000L + 10_000L) else null
                 saveStore(held); held
@@ -707,7 +732,7 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
     private val playingLock = kotlinx.coroutines.sync.Mutex()
 
     private suspend fun playingRowsLocked(): List<JSONObject> {
-        val due = playingStale && System.currentTimeMillis() - playingReadAt >= 60_000L
+        val due = playingStale
         playingHeld?.takeIf { playingFor != -1 && !due }?.let { return it }
         val rows = coroutineScope {
             val m = async { paged("sync/tracking/playing/movies", maxPages = 2) }
@@ -913,6 +938,7 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         if (!linked) return false
         val live = liveSession == liveKey(event)
         liveSession = null
+        ownPlaybackAt = System.currentTimeMillis()
         if (event.progressPct < 2) { if (live) dropLive(event, already = true); return true }
         val pct = Math.round(event.progressPct.coerceIn(0.0, 100.0) * 10) / 10.0
         fun body() = scrobbleTarget(event.type, event.tmdbId, event.season, event.episode)
@@ -951,6 +977,7 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
      */
     override suspend fun playing(event: WatchEvent, playing: Boolean) {
         if (!linked || event.durationMs <= 0) return
+        ownPlaybackAt = System.currentTimeMillis()
         val key = liveKey(event)
         if (!playing && liveSession != key) return
         val pct = Math.round(event.progressPct.coerceIn(0.0, 99.0) * 10) / 10.0
@@ -969,8 +996,12 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         if (!already && liveSession != liveKey(event)) return
         liveSession = null
         val r = send("DELETE", "scrobble/playing", scrobbleTarget(event.type, event.tmdbId, event.season, event.episode))
+        ownPlaybackAt = System.currentTimeMillis()
         AppLog.i("wetrakr", "now playing: left at the start -> " + if (r.ok || r.code == 404) "cleared" else "HTTP ${r.code}")
-        playingFor = -1
+        // Started from the start and left: no resume point for it now (set here, not read again).
+        if (r.ok || r.code == 404) playingHeld = playingHeld?.filterNot { o ->
+            tmdbOf(o) == event.tmdbId && (event.type == MediaType.MOVIE || sxe(o) == (event.season to event.episode))
+        } else playingFor = -1
     }
 
     // ---- Watchlist ("Planning") ----
