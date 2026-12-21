@@ -75,6 +75,7 @@ private sealed interface SettingsDialog {
     data class Order(val title: String, val help: String, val all: List<Pair<String, String>>, val current: List<String>, val save: (List<String>) -> Unit) : SettingsDialog
     data object Hidden : SettingsDialog
     data class Choice(val title: String, val options: List<Pair<String, String>>, val current: String, val pick: (String) -> Unit) : SettingsDialog
+    data object SyncProviders : SettingsDialog
 }
 
 /** Lets one text-entry step open the next (username, then password…) once it's accepted. */
@@ -252,6 +253,7 @@ fun SettingsTab() {
         is SettingsDialog.Order -> OrderDialog(d.title, d.help, d.all, d.current, d.save, onDismiss = { dialog = null })
         is SettingsDialog.Hidden -> HiddenTitlesDialog(onDismiss = { dialog = null })
         is SettingsDialog.Choice -> ChoiceDialog(d.title, d.options, d.current, onPick = d.pick, onDismiss = { dialog = DialogChain.next; DialogChain.next = null })
+        is SettingsDialog.SyncProviders -> SyncProvidersDialog(onDismiss = { dialog = null })
     }
 }
 
@@ -395,10 +397,16 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                 }
                 header("Watch history & lists")
                 graph.metaAccounts.forEach { accountRow(this, it) }
+                item(key = "acct:sync") {
+                    SettingRow(
+                        "Sync watch providers", "",
+                        detail = "Copies watch history and progress between your linked accounts (only adds; watchlists and lists aren't touched). Shows what each would get first",
+                    ) { open(SettingsDialog.SyncProviders) }
+                }
                 item(key = "acct:note") {
                     Text(
                         "Link Trakt, Simkl, MDBList, PunchPlay or WeTrakr to bring in Continue Watching, Next Episode, Recently Watched and your watchlists. " +
-                            "What you watch goes to your watch provider only; to keep several accounts in step, use the services' own syncing on their websites. " +
+                            "What you watch goes to your watch provider only; to bring several accounts in step, use Sync watch providers above. " +
                             "With nothing linked, ValFlix keeps track on this device. Lists from Trakt, MDBList, PunchPlay and WeTrakr show up under Add to list…, " +
                             "in Library and in Search. Pick which rows each screen shows under Appearance › Rows.\n\n" +
                             "ValFlix uses Trakt but is not endorsed or certified by Trakt.",

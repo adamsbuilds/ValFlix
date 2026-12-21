@@ -83,6 +83,93 @@ interface WatchTracker {
     suspend fun activityStamp(): String? = null
     /** The personal rows this service can fill (offered as its own rows in Appearance › Rows). */
     val rowKinds: Set<RowKind> get() = emptySet()
+
+    // ---- Sync watch providers (Settings › Accounts): history and resume points copied between accounts ----
+
+    /** Whether this service can take part (it reads its history with times and adds plays in bulk). */
+    val canSync: Boolean get() = false
+
+    /**
+     * Everything watched, with when (null: couldn't read it). By default from the check-mark reads, times
+     * unknown (0); services that keep the times give them.
+     */
+    suspend fun syncRead(): SyncData? {
+        val movies = watchedMovieIds() ?: return null
+        val shows = watchedShows() ?: return null
+        val resume = playbackProgress().orEmpty()
+        return SyncData(movies.associateWith { 0L }, shows.mapValues { (_, eps) -> eps.associateWith { 0L } }, resume.mapValues { it.value to 0L })
+    }
+
+    /** Adds these plays (times in ms, 0 = unknown), in as few requests as the service allows. [done]: items sent so far. */
+    suspend fun syncAdd(movies: Map<Int, Long>, episodes: Map<Int, Map<String, Long>>, done: (Int) -> Unit): Boolean = false
+
+    /** About how many requests [syncAdd] needs for this much (for the preview). */
+    fun syncRequests(movies: Int, episodes: Map<Int, Map<String, Long>>): Int = 0
+
+    /** Requests one resume point takes (sent with [scrobble]). */
+    val resumeRequests: Int get() = 1
+}
+
+/**
+ * One account's history for Sync watch providers. Times in ms, 0 when the service didn't say.
+ * [episodes]: show TMDb id -> "season:episode" (no specials). [resume]: "m:<tmdb>" or "e:<show>:<s>:<e>" -> percent, when.
+ */
+class SyncData(
+    val movies: Map<Int, Long>,
+    val episodes: Map<Int, Map<String, Long>>,
+    val resume: Map<String, Pair<Float, Long>>,
+)
+
+/** An ISO time as ms (0 when missing or unreadable). */
+fun isoToMs(s: String?): Long {
+    if (s.isNullOrBlank()) return 0L
+    return runCatching { java.time.Instant.parse(s).toEpochMilli() }.getOrNull()
+        ?: runCatching { java.time.OffsetDateTime.parse(s).toInstant().toEpochMilli() }.getOrNull() ?: 0L
+}
+
+fun msToIso(ms: Long): String = java.time.Instant.ofEpochMilli(ms).toString()
+
+/**
+ * Trakt-style history bodies ({ movies: [...], shows: [{ ids, seasons: [{ number, episodes: [...] }] }] }),
+ * [size] items each (a movie or an episode is one item). [stamp] puts the time on an item (or leaves it out).
+ */
+fun historyBatches(
+    movies: Map<Int, Long>,
+    episodes: Map<Int, Map<String, Long>>,
+    size: Int,
+    stamp: (org.json.JSONObject, Long) -> Unit,
+    show: (org.json.JSONObject) -> Unit = {},
+): List<Pair<org.json.JSONObject, Int>> {
+    val out = mutableListOf<Pair<org.json.JSONObject, Int>>()
+    var body = org.json.JSONObject(); var count = 0
+    fun flush() { if (count > 0) out += body to count; body = org.json.JSONObject(); count = 0 }
+    fun arr(key: String) = body.optJSONArray(key) ?: org.json.JSONArray().also { body.put(key, it) }
+    movies.forEach { (id, at) ->
+        if (count >= size) flush()
+        arr("movies").put(org.json.JSONObject().put("ids", org.json.JSONObject().put("tmdb", id)).also { stamp(it, at) })
+        count++
+    }
+    episodes.forEach { (showId, eps) ->
+        val parsed = eps.mapNotNull { (k, at) -> k.split(":").takeIf { it.size == 2 }?.let { p -> p[0].toIntOrNull()?.let { s -> p[1].toIntOrNull()?.let { e -> Triple(s, e, at) } } } }
+            .sortedWith(compareBy({ it.first }, { it.second }))
+        var i = 0
+        while (i < parsed.size) {
+            if (count >= size) flush()
+            val take = parsed.subList(i, minOf(parsed.size, i + (size - count)))
+            val o = org.json.JSONObject().put("ids", org.json.JSONObject().put("tmdb", showId)).also(show)
+            val seasons = org.json.JSONArray()
+            take.groupBy { it.first }.toSortedMap().forEach { (sn, list) ->
+                seasons.put(org.json.JSONObject().put("number", sn).put("episodes", org.json.JSONArray().apply {
+                    list.forEach { (_, en, at) -> put(org.json.JSONObject().put("number", en).also { stamp(it, at) }) }
+                }))
+            }
+            arr("shows").put(o.put("seasons", seasons))
+            count += take.size
+            i += take.size
+        }
+    }
+    flush()
+    return out
 }
 
 /** What a list change came back with. [error] is the service's reason when it refused. */

@@ -307,6 +307,71 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
     override suspend fun showWatchedEpisodes(tmdbId: Int, imdbId: String?): Set<String>? =
         hist()?.episodes?.get(tmdbId)?.keys ?: if (linked) emptySet() else null
 
+    // ---- Sync watch providers ----
+
+    override val canSync: Boolean get() = linked
+
+    /** From the history already kept here, with its times, and the in-progress titles. */
+    override suspend fun syncRead(): SyncData? {
+        val h = hist() ?: return null
+        val resume = HashMap<String, Pair<Float, Long>>()
+        progressItems().forEach { o ->
+            val id = titleId(o) ?: return@forEach
+            val pct = pctOf(o) ?: return@forEach
+            val at = timeOf(o, "updatedAt", "updated_at", "lastWatchedAt", "pausedAt")
+            if (kindOf(o) == MediaType.MOVIE && !isEpisode(o)) resume["m:$id"] = pct to at
+            else sxe(o)?.let { (sn, e) -> resume["e:$id:$sn:$e"] = pct to at }
+        }
+        return SyncData(
+            h.movies,
+            h.episodes.mapValues { (_, eps) -> eps.filterKeys { !it.startsWith("0:") } }.filterValues { it.isNotEmpty() },
+            resume,
+        )
+    }
+
+    /** PunchPlay takes one movie, or one show's season, a request (with the title's name, from TMDb). */
+    override suspend fun syncAdd(movies: Map<Int, Long>, episodes: Map<Int, Map<String, Long>>, done: (Int) -> Unit): Boolean {
+        if (!linked) return false
+        var sent = 0
+        var failed = 0
+        try {
+            for ((id, at) in movies) {
+                val (title, year) = titleInfo(MediaType.MOVIE, id)
+                val body = JSONObject().put("title", title).put("watchedAt", msToIso(if (at > 0) at else System.currentTimeMillis()))
+                    .apply { year?.let { put("year", it) } }
+                if (!send("POST", "title/movie/$id/history", body).ok) failed++
+                sent++; done(sent)
+            }
+            for ((show, eps) in episodes) {
+                val (title, year) = titleInfo(MediaType.TV, show)
+                val bySeason = eps.entries.mapNotNull { (k, at) -> k.split(":").takeIf { it.size == 2 }?.let { p -> p[0].toIntOrNull()?.let { sn -> p[1].toIntOrNull()?.let { e -> Triple(sn, e, at) } } } }
+                    .groupBy { it.first }
+                for ((sn, list) in bySeason) {
+                    val info = runCatching { tmdb.season(show, sn) }.getOrDefault(emptyList()).associateBy { it.number }
+                    val newest = list.maxOf { it.third }
+                    val body = JSONObject().put("title", title).put("watchedAt", msToIso(if (newest > 0) newest else System.currentTimeMillis()))
+                        .apply { year?.let { put("year", it) } }
+                        .put("episodes", JSONArray().apply {
+                            list.forEach { (_, en, _) ->
+                                val e = info[en]
+                                put(JSONObject().put("episodeNumber", en).apply {
+                                    e?.let { put("name", it.name).put("airDate", it.airDate); if (it.runtime > 0) put("runtime", it.runtime) }
+                                })
+                            }
+                        })
+                    if (!send("POST", "title/show/$show/season/$sn/watch", body).ok) failed++
+                    sent += list.size; done(sent)
+                }
+            }
+        } finally { changed() }
+        if (failed > 0) AppLog.w("punchplay", "sync: $failed requests not taken")
+        // Most went in: count it as done (the summary still says how many requests didn't).
+        return failed * 4 < (movies.size + episodes.size).coerceAtLeast(1)
+    }
+
+    override fun syncRequests(movies: Int, episodes: Map<Int, Map<String, Long>>): Int =
+        movies + episodes.values.sumOf { eps -> eps.keys.map { it.substringBefore(':') }.distinct().size }
+
     /** Percent watched of an in-progress item. */
     private fun pctOf(o: JSONObject): Float? {
         o.optDouble("progress", Double.NaN).takeIf { !it.isNaN() }?.let { return (if (it <= 1.0) it * 100 else it).toFloat() }

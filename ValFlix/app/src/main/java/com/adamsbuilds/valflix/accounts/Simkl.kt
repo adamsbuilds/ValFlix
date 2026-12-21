@@ -431,6 +431,73 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
         return out
     }
 
+    // ---- Sync watch providers ----
+
+    override val canSync: Boolean get() = linked
+
+    /**
+     * From the library already kept here (no extra requests beyond keeping it current), with times. Anime is
+     * left out as a source: Simkl numbers anime episodes its own way (AniDB), not TMDb's seasons, so copying
+     * them elsewhere could mark the wrong episodes. (Anime sent to Simkl is fine: Simkl maps TMDb's numbers.)
+     */
+    override suspend fun syncRead(): SyncData? {
+        lib() ?: return null
+        val sv = saved ?: return null
+        val movies = HashMap<Int, Long>()
+        sv.items["movies"].orEmpty().filter { it.optString("status") == "completed" }.forEach { o ->
+            movieId(o)?.let { movies[it] = isoToMs(o.optString("last_watched_at")) }
+        }
+        val episodes = HashMap<Int, Map<String, Long>>()
+        sv.items["shows"].orEmpty().forEach { show ->
+            val id = showId(show) ?: return@forEach
+            val eps = HashMap<String, Long>()
+            show.optJSONArray("seasons")?.objects()?.forEach { season ->
+                val sn = season.optInt("number")
+                if (sn > 0) season.optJSONArray("episodes")?.objects()?.forEach { ep ->
+                    if (ep.has("watched_at") && !ep.isNull("watched_at")) eps["$sn:${ep.optInt("number")}"] = isoToMs(ep.optString("watched_at"))
+                }
+            }
+            if (eps.isNotEmpty()) episodes[id] = eps
+        }
+        val resume = HashMap<String, Pair<Float, Long>>()
+        paused().forEach { o ->
+            val pct = o.optDouble("progress", 0.0).toFloat()
+            val at = isoToMs(o.optString("paused_at"))
+            when (o.optString("type")) {
+                "movie" -> movieId(o)?.let { resume["m:$it"] = pct to at }
+                else -> {
+                    val show = showId(o) ?: return@forEach
+                    val ep = o.optJSONObject("episode") ?: return@forEach
+                    resume["e:$show:${ep.optInt("season")}:${ep.optInt("number")}"] = pct to at
+                }
+            }
+        }
+        return SyncData(movies, episodes, resume)
+    }
+
+    override suspend fun syncAdd(movies: Map<Int, Long>, episodes: Map<Int, Map<String, Long>>, done: (Int) -> Unit): Boolean {
+        if (!linked) return false
+        var sent = 0
+        val batches = historyBatches(movies, episodes, 500, { o, at -> if (at > 0) o.put("watched_at", msToIso(at)) }) {
+            // Our season/episode numbers are TMDb's (TV-style): Simkl maps them for anime.
+            it.put("use_tvdb_anime_seasons", true)
+        }
+        try {
+            for ((body, n) in batches) {
+                val r = post("sync/history", body)
+                if (!r.ok) { AppLog.w("simkl", "sync: POST sync/history -> HTTP ${r.code} ${r.body.take(160)}"); return false }
+                // A title Simkl can't match is skipped by Simkl; the rest of the batch still went in.
+                val nf = r.obj()?.optJSONObject("not_found")
+                val missed = nf?.keys()?.asSequence()?.sumOf { nf.optJSONArray(it)?.length() ?: 0 } ?: 0
+                if (missed > 0) AppLog.i("simkl", "sync: $missed of $n not matched by Simkl")
+                sent += n; done(sent)
+            }
+        } finally { changed() }
+        return true
+    }
+
+    override fun syncRequests(movies: Int, episodes: Map<Int, Map<String, Long>>): Int = (movies + episodes.values.sumOf { it.size } + 499) / 500
+
     override suspend fun showWatchedEpisodes(tmdbId: Int, imdbId: String?): Set<String>? {
         val show = lib()?.shows?.firstOrNull { showId(it) == tmdbId } ?: return if (linked) emptySet() else null
         val out = HashSet<String>()

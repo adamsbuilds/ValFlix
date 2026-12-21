@@ -521,6 +521,46 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
     override suspend fun showWatchedEpisodes(tmdbId: Int, imdbId: String?): Set<String>? =
         watchedLib()?.episodes?.get(tmdbId)?.keys ?: if (linked) emptySet() else null
 
+    // ---- Sync watch providers ----
+
+    override val canSync: Boolean get() = linked
+
+    /** From the watched library already kept here, with its times, and the resume points with theirs. */
+    override suspend fun syncRead(): SyncData? {
+        val lib = watchedLib() ?: return null
+        val resume = HashMap<String, Pair<Float, Long>>()
+        paused().forEach { o ->
+            val pct = o.optDouble("progress", 0.0).toFloat()
+            val at = isoToMs(o.optString("paused_at"))
+            if (o.optString("type") == "movie") tmdbIdOf(o.optJSONObject("movie")?.optJSONObject("ids"))?.let { resume["m:$it"] = pct to at }
+            else {
+                val show = tmdbIdOf(o.optJSONObject("show")?.optJSONObject("ids"))
+                val ep = o.optJSONObject("episode")
+                if (show != null && ep != null) resume["e:$show:${ep.optInt("season")}:${ep.optInt("number")}"] = pct to at
+            }
+        }
+        return SyncData(
+            lib.movies,
+            lib.episodes.mapValues { (_, eps) -> eps.filterKeys { !it.startsWith("0:") } }.filterValues { it.isNotEmpty() },
+            resume,
+        )
+    }
+
+    override suspend fun syncAdd(movies: Map<Int, Long>, episodes: Map<Int, Map<String, Long>>, done: (Int) -> Unit): Boolean {
+        if (!linked) return false
+        var sent = 0
+        try {
+            for ((body, n) in historyBatches(movies, episodes, 500, { o, at -> if (at > 0) o.put("watched_at", msToIso(at)) })) {
+                val r = post("sync/watched", body)
+                if (!r.ok) { AppLog.w("mdblist", "sync: POST sync/watched -> HTTP ${r.code} ${r.body.take(160)}"); return false }
+                sent += n; done(sent)
+            }
+        } finally { changed() }
+        return true
+    }
+
+    override fun syncRequests(movies: Int, episodes: Map<Int, Map<String, Long>>): Int = (movies + episodes.values.sumOf { it.size } + 499) / 500
+
     override suspend fun playbackProgress(): Map<String, Float>? {
         if (!linked) return null
         val out = HashMap<String, Float>()

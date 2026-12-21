@@ -1004,6 +1004,49 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         } else playingFor = -1
     }
 
+    // ---- Sync watch providers ----
+
+    override val canSync: Boolean get() = linked
+    override val resumeRequests: Int get() = 2
+
+    /** From the library kept on the device (no requests when it's current) and the resume points. */
+    override suspend fun syncRead(): SyncData? {
+        val st = synced() ?: return null
+        val resume = HashMap<String, Pair<Float, Long>>()
+        playingRows().forEach { o ->
+            val id = tmdbOf(o) ?: return@forEach
+            val pct = pctOf(o) ?: return@forEach
+            val at = playedAt(o)
+            if (isEpisodeRow(o)) sxe(o)?.let { (sn, e) -> resume["e:$id:$sn:$e"] = pct to at } else resume["m:$id"] = pct to at
+        }
+        return SyncData(
+            HashMap(st.movies),
+            st.episodes.mapValues { (_, eps) -> eps.filterKeys { !it.startsWith("0:") } }.filterValues { it.isNotEmpty() },
+            resume,
+        )
+    }
+
+    /** Up to 1,000 items a request (WeTrakr takes 5,000 or 1 MB); an unknown time goes in as unknown, not today. */
+    override suspend fun syncAdd(movies: Map<Int, Long>, episodes: Map<Int, Map<String, Long>>, done: (Int) -> Unit): Boolean {
+        if (!linked) return false
+        var sent = 0
+        val batches = historyBatches(movies, episodes, 1000, { o, at -> if (at > 0) o.put("tracked_at", msToIso(at)) else o.put("tracked_at_unknown", true) }) {
+            it.put("status", "watched")
+        }
+        for ((body, n) in batches) {
+            body.optJSONArray("movies")?.let { arr -> for (i in 0 until arr.length()) arr.optJSONObject(i)?.put("status", "watched") }
+            val r = send("POST", "sync/tracking", body)
+            if (!took("sync: add $n watched", r) && !r.ok) return false
+            sent += n; done(sent)
+        }
+        // The library kept here is read again in full (a few requests), rather than thousands of journal entries.
+        storeLock.withLock { full(store) }
+        playingStale = true
+        return true
+    }
+
+    override fun syncRequests(movies: Int, episodes: Map<Int, Map<String, Long>>): Int = (movies + episodes.values.sumOf { it.size } + 999) / 1000
+
     // ---- Watchlist ("Planning") ----
 
     override val hasWatchlist = true

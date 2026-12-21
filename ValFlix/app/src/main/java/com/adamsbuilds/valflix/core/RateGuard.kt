@@ -236,6 +236,16 @@ object RateGuard {
 
     private val limitNamesLogged = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
 
+    /**
+     * Requests left today for [service] as last seen this run (Sync watch providers checks there's room):
+     * Simkl and MDBList their own, WeTrakr the smaller of ValFlix's shared allowance and this user's part.
+     * Null when unknown (no daily allowance, or not seen yet).
+     */
+    fun leftToday(service: String): Long? = when (service) {
+        "WeTrakr" -> listOfNotNull(allowanceNow["WeTrakr shared"]?.first, allowanceNow["WeTrakr yours"]?.first).minOrNull()
+        else -> allowanceNow[service]?.first
+    }
+
     /** WeTrakr's shared pool for all ValFlix users as last seen: left, of how many (when it says). */
     @Volatile private var appPool: Pair<Long, Long?>? = null
 
