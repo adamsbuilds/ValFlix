@@ -188,6 +188,12 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
     val episodeRowState = androidx.compose.foundation.lazy.rememberLazyListState()
     // How the episode row places a card when you move onto it (the same rule its own scrolling follows).
     val episodeRowSpec = androidx.compose.foundation.gestures.LocalBringIntoViewSpec.current
+    // The episode row's sizes (it spans the screen), for opening it in place without waiting for it to be drawn.
+    val epDensity = androidx.compose.ui.platform.LocalDensity.current
+    val epRowWidthPx = with(epDensity) { LocalConfiguration.current.screenWidthDp.dp.toPx() }
+    val epCardPx = with(epDensity) { l.episodeWidth.toPx() }
+    val epGapPx = with(epDensity) { l.gap.toPx() }
+    val epEdgePx = with(epDensity) { l.edge.toPx() }
     // The episode you were last on in each season: coming back into the row (from the seasons above
     // or the cast below) lands on it, so the row doesn't jump to whichever card is nearest.
     val lastEpisode = remember { androidx.compose.runtime.mutableStateMapOf<Int, Int>() }
@@ -252,16 +258,20 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
         if (index >= 0) {
             scrollToEpisode = null
             runCatching {
-                episodeRowState.scrollToItem(index)
-                // Then on to where moving down onto it would put it (with the episodes before it showing),
-                // so going down to the episodes doesn't shift the whole row.
-                androidx.compose.runtime.withFrameNanos { }
-                val info = episodeRowState.layoutInfo
-                info.visibleItemsInfo.firstOrNull { it.index == index }?.let { card ->
-                    val distance = episodeRowSpec.calculateScrollDistance(
-                        (card.offset - info.viewportStartOffset).toFloat(), card.size.toFloat(), info.viewportSize.width.toFloat(),
-                    )
-                    if (kotlin.math.abs(distance) >= 1f) episodeRowState.dispatchRawDelta(distance)
+                // On a TV the row opens with the card straight where moving down onto it will put it (the
+                // episodes before it showing), worked out before the row is drawn, so nothing shifts when you
+                // go down to the episodes. The row's own focus rule says where that is; the start of the list
+                // stops it like it stops the focus (it can't scroll back past the first episode), and so does
+                // the end (the row never leaves empty space after the last one).
+                val target = if (!l.isTv || epRowWidthPx <= 0f) null
+                    else -episodeRowSpec.calculateScrollDistance(0f, epCardPx, epRowWidthPx)
+                if (target == null || target <= epEdgePx) episodeRowState.scrollToItem(index)
+                else {
+                    val step = epCardPx + epGapPx
+                    // How far along the row's content its left edge starts, so the card lands at [target].
+                    val from = (index * step - (target - epEdgePx)).coerceAtLeast(0f)
+                    val first = (from / step).toInt()
+                    episodeRowState.scrollToItem(first, (from - first * step).toInt())
                 }
             }
         }
