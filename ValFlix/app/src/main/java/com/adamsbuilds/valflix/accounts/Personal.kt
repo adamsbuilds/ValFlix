@@ -86,13 +86,36 @@ class PersonalRows(private val prefs: Prefs, private val tmdb: Tmdb, private val
         return emptyList()
     }
 
-    private fun arrange(kind: RowKind, all: List<RowEntry>): List<RowEntry> =
-        when (kind) {
+    /**
+     * Continue Watching and Next Episode: a show's "next episode" card only once that episode has aired
+     * (TMDb's air date). Caught up on a show whose next episode comes next week, it isn't offered until then,
+     * whichever service said what's next (some name the coming episode before it's out). Part-watched
+     * episodes always stay. If TMDb can't be asked, the card stays.
+     */
+    private suspend fun airedOnly(kind: RowKind, all: List<RowEntry>): List<RowEntry> {
+        if (kind != RowKind.CONTINUE && kind != RowKind.SHOWS_NEXT) return all
+        val today = java.time.LocalDate.now().toString()
+        return coroutineScope {
+            all.map { e ->
+                async {
+                    if (e.type != MediaType.TV || e.progress != null || e.season == null || e.episode == null) return@async e
+                    val ep = runCatching { tmdb.season(e.tmdbId, e.season) }.getOrNull() ?: return@async e
+                    val date = ep.firstOrNull { it.number == e.episode }?.airDate
+                    if (date.isNullOrBlank() || date > today) null else e
+                }
+            }.mapNotNull { it.await() }
+        }
+    }
+
+    private suspend fun arrange(kind: RowKind, all0: List<RowEntry>): List<RowEntry> {
+        val all = airedOnly(kind, all0)
+        return when (kind) {
             // Lists keep the account's order; everything else is newest first.
             RowKind.WATCHLIST_MOVIES, RowKind.WATCHLIST_SHOWS,
             RowKind.RECOMMENDED_MOVIES, RowKind.RECOMMENDED_SHOWS -> all.distinctBy { it.type to it.tmdbId }
             else -> newestPerTitle(all)
         }
+    }
 
     /** One card per movie/show: the most recent entry, preferring one with a part-watched episode at equal times. */
     private fun newestPerTitle(all: List<RowEntry>): List<RowEntry> =
