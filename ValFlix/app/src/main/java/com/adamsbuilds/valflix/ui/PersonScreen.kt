@@ -49,6 +49,9 @@ import java.util.Locale
 @Composable
 fun PersonScreen(id: Int, name: String) {
     val graph = LocalContext.current.graph
+    // Watched marks and "left" counts for the cards here: read the watch provider's lists if they're
+    // missing or old (right after switching provider, these screens showed none until a title page was opened).
+    LaunchedEffect(Unit) { graph.watch.refresh() }
     val nav = LocalNav.current
     val l = LocalLayout.current
     var person by remember { mutableStateOf<Person?>(null) }

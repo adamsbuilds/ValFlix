@@ -1125,8 +1125,11 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                     }
                 }
                 item(key = "a:progress") {
-                    SettingRow("Clear resume points", "", detail = "Empties Continue Watching") {
-                        open(SettingsDialog.Confirm("Clear resume points?", "Continue Watching and resume positions will be emptied.", "Clear") {
+                    // Resume points and the watched marks kept on this device live in the same store (a watched
+                    // title is one played to the end), so this clears both. Watch providers' own are never touched.
+                    SettingRow("Clear watch history on this device", "", detail = "Resume points and watched marks saved here") {
+                        open(SettingsDialog.Confirm("Clear watch history on this device?",
+                            "Resume points and watched marks saved on this device will be cleared. Nothing is removed from your watch providers.", "Clear") {
                             prefs.allProgress().forEach { prefs.clearProgress(it.key) }
                             UiCache.clear()
                         })

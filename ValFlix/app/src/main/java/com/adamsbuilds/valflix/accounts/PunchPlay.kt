@@ -217,6 +217,8 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
         "punchplay:$changeStamp"
     }
 
+    override fun freshen() = activity.drop()
+
     override suspend fun activityStamp(): String? = if (linked) activity.current() else null
 
     private val history = Cached<History>(5 * 60_000L, activity)
@@ -285,8 +287,10 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
             }
             if (met) break
             cursor = o.str("nextCursor")
-        } while (cursor != null && ++pages < 40)
-        val sv = if (met) SavedHistory(fresh + kept!!.entries, kept.fullAt) else SavedHistory(fresh, System.currentTimeMillis())
+        } while (cursor != null && ++pages < 150)
+        // Cut off before the end on a full read: not kept as complete, so the next read goes through it all again.
+        val cut = !met && cursor != null
+        val sv = if (met) SavedHistory(fresh + kept!!.entries, kept.fullAt) else SavedHistory(fresh, if (cut) 0L else System.currentTimeMillis())
         keepHistory(sv)
         AppLog.i("punchplay", if (met) "history: ${fresh.size} new entries, the rest kept on the device" else "history: read in full, ${fresh.size} entries")
         historyOf(sv.entries)
@@ -297,6 +301,16 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
     }.orEmpty()
 
     private fun changed() { history.drop(); inProgress.drop() }
+
+    /**
+     * The next history read goes through all of it. A sync adds entries with their old watch dates, which
+     * PunchPlay files among the old ones, not at the top: the usual read (newest pages until one it already
+     * has) stopped on the first page and missed them, so the same items were offered again on every check.
+     */
+    private fun readAllNext() {
+        val sv = savedHistory ?: loadSavedHistory() ?: return
+        keepHistory(SavedHistory(sv.entries, 0L))
+    }
 
     override suspend fun watchedMovieIds(): Set<Int>? = hist()?.movies?.keys
 
@@ -432,7 +446,7 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
                 done(sent)
                 if (i < batches.lastIndex) kotlinx.coroutines.delay(BULK_GAP_MS)
             }
-        } finally { changed() }
+        } finally { changed(); readAllNext() }
         if (reasons.isNotEmpty()) AppLog.w("punchplay", "sync: $failed not taken (" + reasons.entries.joinToString(", ") { "${it.key} ×${it.value}" } + ")")
         if (!fellBack) return failed == 0
         return oneByOne(movies, episodes, done)

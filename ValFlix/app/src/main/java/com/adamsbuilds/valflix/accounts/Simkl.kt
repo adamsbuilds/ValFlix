@@ -227,6 +227,8 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
         get("sync/activities").takeIf { it.ok }?.body
     }
 
+    override fun freshen() = activity.drop()
+
     override suspend fun activityStamp(): String? =
         activity.current()?.let { runCatching { JSONObject(it).str("all") }.getOrNull() ?: it }
 
