@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -185,6 +186,8 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
     var scrollToEpisode by remember { mutableStateOf<Int?>(null) }
     val seasonRowState = androidx.compose.foundation.lazy.rememberLazyListState()
     val episodeRowState = androidx.compose.foundation.lazy.rememberLazyListState()
+    // How the episode row places a card when you move onto it (the same rule its own scrolling follows).
+    val episodeRowSpec = androidx.compose.foundation.gestures.LocalBringIntoViewSpec.current
     // The episode you were last on in each season: coming back into the row (from the seasons above
     // or the cast below) lands on it, so the row doesn't jump to whichever card is nearest.
     val lastEpisode = remember { androidx.compose.runtime.mutableStateMapOf<Int, Int>() }
@@ -248,7 +251,19 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
         val index = episodes.distinctBy { it.number }.indexOfFirst { it.season == seasonNo && it.number == e }
         if (index >= 0) {
             scrollToEpisode = null
-            runCatching { episodeRowState.scrollToItem(index) }
+            runCatching {
+                episodeRowState.scrollToItem(index)
+                // Then on to where moving down onto it would put it (with the episodes before it showing),
+                // so going down to the episodes doesn't shift the whole row.
+                androidx.compose.runtime.withFrameNanos { }
+                val info = episodeRowState.layoutInfo
+                info.visibleItemsInfo.firstOrNull { it.index == index }?.let { card ->
+                    val distance = episodeRowSpec.calculateScrollDistance(
+                        (card.offset - info.viewportStartOffset).toFloat(), card.size.toFloat(), info.viewportSize.width.toFloat(),
+                    )
+                    if (kotlin.math.abs(distance) >= 1f) episodeRowState.dispatchRawDelta(distance)
+                }
+            }
         }
     }
 
@@ -597,14 +612,29 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                     if (f.hasFocus) pageTo { if (!tv) delay(60); reveal("cast", "cast", margin) }
                 }) {
                     Text("Cast & Crew", color = VF.Text, fontSize = l.rowTitle, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = l.edge, top = 12.dp))
+                    // Moving onto the cast (from above or below) always lands on the first person, never the nearest one.
+                    val castState = androidx.compose.foundation.lazy.rememberLazyListState()
+                    val firstCast = remember { FocusRequester() }
                     SidewaysRow { LazyRow(
+                        state = castState,
                         contentPadding = PaddingValues(horizontal = l.edge, vertical = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(l.gap),
+                        modifier = Modifier.focusProperties {
+                            enter = {
+                                if (castState.firstVisibleItemIndex == 0) firstCast
+                                else {
+                                    // Scrolled along: back to the start first, then onto the first person.
+                                    scope.launch { castState.scrollToItem(0); runCatching { firstCast.requestFocus() } }
+                                    FocusRequester.Cancel
+                                }
+                            }
+                        }.focusGroup(),
                     ) {
-                        items(d.cast) { c ->
+                        itemsIndexed(d.cast) { i, c ->
                             Column(Modifier.width(l.castSize + 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                 // Coming back from their page, this page starts fresh (top, Play focused).
-                                Focusable(onClick = { if (c.id > 0) nav.pushFresh(Screen.Person(c.id, c.name)) }, shape = CircleShape, modifier = Modifier.size(l.castSize)) { _ ->
+                                Focusable(onClick = { if (c.id > 0) nav.pushFresh(Screen.Person(c.id, c.name)) }, shape = CircleShape, modifier = Modifier.size(l.castSize),
+                                    focusRequester = if (i == 0) firstCast else null) { _ ->
                                     Box(Modifier.fillMaxSize().background(Color(0xFF26262E)), contentAlignment = Alignment.Center) {
                                         val url = Tmdb.img(c.profilePath, "w185")
                                         if (url != null) AsyncImage(url, c.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
