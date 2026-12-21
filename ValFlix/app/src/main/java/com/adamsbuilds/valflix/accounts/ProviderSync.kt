@@ -201,7 +201,7 @@ object ProviderSync {
             val addResume = resumeWinners.filter { (k, v) ->
                 val mine = d.resume[k]
                 mine == null || kotlin.math.abs(mine.first - v.first) > 1f
-            }.mapValues { it.value.first }
+            }.filter { (k, v) -> (resumeKey(k, v.first) !in no).also { if (!it) refusedHere++ } }.mapValues { it.value.first }
             val requests = t.syncRequests(addMovies.size, addEpisodes) + addResume.size * t.resumeRequests
             val left = RateGuard.leftToday(t.name)
             val problem = if (left != null && requests > 0 && requests > left - 25)
@@ -238,6 +238,7 @@ object ProviderSync {
     private suspend fun runPlan(plan: Plan) {
         kotlin.run {
             val lines = mutableListOf<String>()
+            val resumeTried = HashSet<WatchTracker>()
             for (tg in plan.targets) {
                 val t = tg.tracker
                 if (tg.problem != null) { lines += "${t.name}: left out (${tg.problem})"; continue }
@@ -252,20 +253,24 @@ object ProviderSync {
                     }.getOrElse { AppLog.w("sync", "${t.name}: ${it.javaClass.simpleName} ${it.message.orEmpty().take(120)}"); false }
                 }
                 var resumed = 0
-                if (ok && tg.resume.isNotEmpty()) {
+                // Resume points go too when most of the history went in (one title it didn't know isn't a reason to skip them).
+                if ((ok || went > 0) && tg.resume.isNotEmpty()) {
+                    resumeTried += t
                     _state.value = State.Running("${t.name}: setting ${tg.resume.size} resume point${if (tg.resume.size == 1) "" else "s"}…")
                     tg.resume.forEach { (k, pct) ->
                         val e = eventOf(k, pct) ?: return@forEach
                         if (runCatching { t.scrobble(e) }.getOrDefault(false)) resumed++
                     }
                 }
-                lines += if (!ok && went > 0) "${t.name}: didn't finish ($went of $total went in). Check again and sync to add the rest."
+                lines += if (!ok && went > 0 && total - went <= 5) "${t.name}: added $went of $total (it didn't know the rest)" +
+                    (if (tg.resume.isNotEmpty()) ", $resumed of ${tg.resume.size} resume point${if (tg.resume.size == 1) "" else "s"}" else "")
+                else if (!ok && went > 0) "${t.name}: didn't finish ($went of $total went in). Check again and sync to add the rest."
                 else if (!ok) "${t.name}: didn't take it. Nothing was changed there; try again later."
                 else "${t.name}: added ${describe(tg.movies.size, tg.episodeCount)}" +
                     (if (tg.resume.isNotEmpty()) ", $resumed of ${tg.resume.size} resume point${if (tg.resume.size == 1) "" else "s"}" else "")
             }
             // What each account still doesn't have afterwards: logged by name, and not offered to it again.
-            val sent = plan.targets.filter { it.problem == null && (it.movies.isNotEmpty() || it.episodes.isNotEmpty()) }
+            val sent = plan.targets.filter { it.problem == null && !it.nothing }
             if (sent.isNotEmpty()) {
                 _state.value = State.Running("Checking what each account kept…")
                 kotlinx.coroutines.delay(5_000)
@@ -274,7 +279,12 @@ object ProviderSync {
                     runCatching { t.freshen() }
                     val now = runCatching { t.syncRead() }.getOrNull() ?: continue
                     val missing = tg.movies.keys.filter { it !in now.movies }.map { "m:$it" } +
-                        tg.episodes.flatMap { (show, eps) -> eps.keys.filter { k -> now.episodes[show]?.containsKey(k) != true }.map { "e:$show:$it" } }
+                        tg.episodes.flatMap { (show, eps) -> eps.keys.filter { k -> now.episodes[show]?.containsKey(k) != true }.map { "e:$show:$it" } } +
+                        // A resume point it said yes to but doesn't show (or shows somewhere else): remembered with its
+                        // percentage, so a newer one for the same title is still offered.
+                        tg.resume.takeIf { t in resumeTried }.orEmpty()
+                            .filter { (k, pct) -> now.resume[k]?.let { kotlin.math.abs(it.first - pct) > 1f } ?: true }
+                            .map { (k, pct) -> resumeKey(k, pct) }
                     if (missing.isEmpty()) continue
                     // A whole batch missing is more likely a slow or failed read than refusals: not remembered.
                     val total = tg.movies.size + tg.episodeCount
@@ -294,8 +304,14 @@ object ProviderSync {
         }
     }
 
+    private fun resumeKey(key: String, pct: Float) = "r:$key:${pct.toInt()}"
+
     /** "Title (movie 123)" or "Show S1E4 (show 456)", for the log. */
     private suspend fun nameOf(key: String): String {
+        if (key.startsWith("r:")) {
+            val inner = key.removePrefix("r:").substringBeforeLast(':')
+            return nameOf(inner) + " resume point at ${key.substringAfterLast(':')}%"
+        }
         val p = key.split(":")
         val id = p.getOrNull(1)?.toIntOrNull() ?: return key
         val movie = p[0] == "m"
