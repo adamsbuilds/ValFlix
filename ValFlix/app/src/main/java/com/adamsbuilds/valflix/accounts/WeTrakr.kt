@@ -410,6 +410,12 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         if (sectionsHeld == null && sectionsAt != 0L && now - sectionsAt < 30_000L) return null
         val o = if (!linked) null else get("sync/last_activities").takeIf { it.ok }?.obj()
         o?.let { a -> sample("last activities keys") { a.keys().asSequence().joinToString() } }
+        // The fields inside the title sections (names only): which of them playback elsewhere moves.
+        o?.let { a -> sample("last activities fields") {
+            listOf("movies", "shows", "episodes").joinToString(" · ") { sec ->
+                "$sec{" + (a.optJSONObject(sec)?.keys()?.asSequence()?.joinToString(",") ?: "") + "}"
+            }
+        } }
         // A change newer than journal_visible_until isn't in the journal yet (it shows about 5 s later).
         journalBehind = o?.let { a ->
             val visible = isoMs(a.str("journal_visible_until")) ?: return@let false
@@ -486,13 +492,8 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         val planMovies = pm.await() ?: return@coroutineScope null
         val planShows = ps.await() ?: return@coroutineScope null
         movieRows.firstOrNull()?.let { r -> sample("watched movie row") { r.toString() } }
-        movieRows.forEach { r -> tmdbIdOf(r.optJSONObject("ids"))?.let { st.movies[it] = maxOf(st.movies[it] ?: 0L, at(r)) } }
-        episodeRows.forEach { r ->
-            val show = tmdbIdOf(r.optJSONObject("show_ids")) ?: tmdbIdOf(r.optJSONObject("show")?.optJSONObject("ids")) ?: return@forEach
-            val (s, n) = sxe(r) ?: return@forEach
-            val eps = st.episodes.getOrPut(show) { HashMap() }
-            eps["$s:$n"] = maxOf(eps["$s:$n"] ?: 0L, at(r))
-        }
+        fillMovies(st, movieRows)
+        fillEpisodes(st, episodeRows)
         planMovies.forEach { r -> tmdbIdOf(r.optJSONObject("ids"))?.let { st.planning["m:$it"] = RowEntry(MediaType.MOVIE, it, at = at(r)) } }
         planShows.forEach { r -> tmdbIdOf(r.optJSONObject("ids"))?.let { st.planning["t:$it"] = RowEntry(MediaType.TV, it, at = at(r)) } }
         w.await()?.mapNotNull { tmdbOf(it) }?.forEach { st.watching += it }
@@ -501,6 +502,42 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         store = st
         saveStore(st)
         st
+    }
+
+    private fun fillMovies(st: Store, rows: List<JSONObject>) =
+        rows.forEach { r -> tmdbIdOf(r.optJSONObject("ids"))?.let { st.movies[it] = maxOf(st.movies[it] ?: 0L, at(r)) } }
+
+    private fun fillEpisodes(st: Store, rows: List<JSONObject>) = rows.forEach { r ->
+        val show = tmdbIdOf(r.optJSONObject("show_ids")) ?: tmdbIdOf(r.optJSONObject("show")?.optJSONObject("ids")) ?: return@forEach
+        val (s, n) = sxe(r) ?: return@forEach
+        val eps = st.episodes.getOrPut(show) { HashMap() }
+        eps["$s:$n"] = maxOf(eps["$s:$n"] ?: 0L, at(r))
+    }
+
+    /**
+     * Watched lists to read again in full after the journal: a play taken away (only the whole list shows
+     * what's left). Just that list, not the library.
+     */
+    private val readAgain = HashSet<String>()
+    /**
+     * Episodes the journal names without their show and number (it gives only the episode's own ids):
+     * the watched episodes that changed since the last mark are read instead (one small request, each row
+     * with its show's TMDb id, season and number).
+     */
+    @Volatile private var readSince = false
+
+    /** Plays ValFlix made itself and already applied here (from WeTrakr's answers): skipped in the journal. */
+    private val ownPlays = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
+
+    private fun notePlays(r: HttpResult) {
+        fun walk(v: Any?) {
+            when (v) {
+                is JSONObject -> v.keys().forEach { k -> if (k == "play_id") v.str(k)?.let { ownPlays += it } else walk(v.opt(k)) }
+                is JSONArray -> for (i in 0 until v.length()) walk(v.opt(i))
+            }
+        }
+        walk(r.obj() ?: r.arr())
+        synchronized(ownPlays) { while (ownPlays.size > 500) ownPlays.remove(ownPlays.first()) }
     }
 
     /**
@@ -512,6 +549,9 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         var newest = st.mark
         var applied = 0
         var needFull = false
+        readAgain.clear()
+        readSince = false
+        var skipped = 0
         while (page <= 10) {
             val r = get("sync/journal?from_date=${st.mark.urlEncode()}&category=watched,watching,waiting,planning,dropped,paused&limit=1000&page=$page")
             if (r.code == 400 && r.body.contains("JOURNAL_EXPIRED")) { AppLog.i("wetrakr", "journal expired: reading the library in full"); return false }
@@ -527,6 +567,8 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
                 rows.map { "${it.str("category")}/${it.str("action") ?: it.str("status")}/${it.str("type")}" }.distinct().take(12).joinToString()
             }
             for (e in rows) {
+                // ValFlix's own play, already applied when it was made.
+                if (e.str("play_id")?.let { it in ownPlays } == true) { skipped++; e.str("action_at")?.let { newest = it }; continue }
                 if (!applyEntry(st, e)) needFull = true
                 e.str("action_at")?.let { newest = it }
                 applied++
@@ -535,7 +577,28 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
             if (rows.isEmpty() || page >= count) break
             page++
         }
-        if (needFull) { AppLog.i("wetrakr", "journal: $applied changes, one it can't spell out (a play taken away): reading the library in full"); return false }
+        if (needFull) { AppLog.i("wetrakr", "journal: $applied changes, one it can't spell out: reading the library in full"); return false }
+        if (skipped > 0) AppLog.i("wetrakr", "journal: $skipped of ValFlix's own plays skipped (already applied)")
+        if (readSince && "episodes" !in readAgain) {
+            // A few minutes back from the last mark, so nothing near it slips through.
+            val since = isoMs(st.mark)?.let { java.time.Instant.ofEpochMilli(it - 5 * 60_000L).toString() } ?: st.mark
+            val rows = compact("sync/tracking/watched/episodes?from_date=${since.urlEncode()}") ?: return null
+            fillEpisodes(st, rows)
+            AppLog.i("wetrakr", "journal: read ${rows.size} changed watched episodes (it didn't say which show)")
+            if (applied == 0) applied = 1
+        }
+        if (readAgain.isNotEmpty()) {
+            if ("movies" in readAgain) {
+                val rows = compact("sync/tracking/watched/movies") ?: return null
+                st.movies.clear(); fillMovies(st, rows)
+            }
+            if ("episodes" in readAgain) {
+                val rows = compact("sync/tracking/watched/episodes") ?: return null
+                st.episodes.clear(); fillEpisodes(st, rows)
+            }
+            AppLog.i("wetrakr", "journal: read your watched ${readAgain.sorted().joinToString(" and ")} again (a change it can't place)")
+            if (applied == 0) applied = 1
+        }
         st.mark = newest
         if (applied > 0) AppLog.i("wetrakr", "journal: $applied changes applied")
         journalApplied = applied
@@ -565,12 +628,19 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         val id = tmdbOf(e)
         when (category) {
             "watched" -> when (type) {
-                "movie" -> { if (id == null || !added) return false; st.movies[id] = maxOf(st.movies[id] ?: 0L, at) }
+                "movie" -> {
+                    if (id == null) return false
+                    // A play taken away: whether others are left only the list says.
+                    if (!added) { readAgain += "movies" } else { st.movies[id] = maxOf(st.movies[id] ?: 0L, at) }
+                }
                 "episode" -> {
-                    if (id == null || !added) return false
-                    val (s, n) = sxe(e) ?: return false
-                    val eps = st.episodes.getOrPut(id) { HashMap() }
-                    eps["$s:$n"] = maxOf(eps["$s:$n"] ?: 0L, at)
+                    val place = sxe(e)
+                    if (!added) readAgain += "episodes"
+                    else if (id == null || place == null) readSince = true
+                    else {
+                        val eps = st.episodes.getOrPut(id) { HashMap() }
+                        eps["${place.first}:${place.second}"] = maxOf(eps["${place.first}:${place.second}"] ?: 0L, at)
+                    }
                 }
                 // A show or season entering or leaving watched: its episodes come as their own plays.
                 else -> Unit
@@ -630,6 +700,13 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
 
     private suspend fun playingRows(): List<JSONObject> {
         synced() ?: return emptyList()
+        // Rows asking at the same moment share one read.
+        return playingLock.withLock { playingRowsLocked() }
+    }
+
+    private val playingLock = kotlinx.coroutines.sync.Mutex()
+
+    private suspend fun playingRowsLocked(): List<JSONObject> {
         val due = playingStale && System.currentTimeMillis() - playingReadAt >= 60_000L
         playingHeld?.takeIf { playingFor != -1 && !due }?.let { return it }
         val rows = coroutineScope {
@@ -783,7 +860,11 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
     override suspend fun markWatched(type: MediaType, tmdbId: Int, season: Int?, episode: Int?): Boolean {
         if (!linked) return false
         val body = if (type == MediaType.MOVIE) batch(type, item(tmdbId, "watched")) else batch(type, showPart(tmdbId, "watched", season, episode))
-        return took("mark watched", send("POST", "sync/tracking", body)).also { if (it) watchedHere(type, tmdbId, season, episode) }
+        val r = send("POST", "sync/tracking", body)
+        // A movie or one episode is applied here at once: its plays are skipped when the journal shows them.
+        // (A season or show isn't: the journal fills those in.)
+        if (r.ok && (type == MediaType.MOVIE || (season != null && episode != null))) notePlays(r)
+        return took("mark watched", r).also { if (it) watchedHere(type, tmdbId, season, episode) }
     }
 
     /** Takes every play away (rewatches too), so the title or episode leaves the history, as unwatching means. */
@@ -838,7 +919,7 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
             .put("progress", pct).put("app_version", "ValFlix ${com.adamsbuilds.valflix.BuildConfig.VERSION_NAME}")
         // Stop: at 80% or more WeTrakr logs the play; below that it keeps the session paused there (the
         // resume point). Without a session open from this playback, start + pause make one.
-        val ok = if (pct >= 80.0 || live) send("POST", "scrobble/stop", body()).ok
+        val ok = if (pct >= 80.0 || live) send("POST", "scrobble/stop", body()).also { if (pct >= 80.0 && it.ok) notePlays(it) }.ok
         else send("POST", "scrobble/start", body()).ok && send("POST", "scrobble/pause", body()).ok
         if (ok && pct >= 80.0) watchedHere(event.type, event.tmdbId, event.season, event.episode)
         // The resume point is set here (WeTrakr now has it the same), instead of reading them all again.
