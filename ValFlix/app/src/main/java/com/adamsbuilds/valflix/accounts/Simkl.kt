@@ -252,6 +252,8 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
         listOf("plantowatch", "watching", "completed", "hold", "dropped").joinToString("|") { a?.str(it) ?: "-" }
 
     private val libLock = kotlinx.coroutines.sync.Mutex()
+    /** Types to read in full on the next look ("movies", "shows", "anime"): ValFlix just took something off them. */
+    private val forceFull = java.util.Collections.synchronizedSet(HashSet<String>())
     @Volatile private var saved: Saved? = null
     @Volatile private var checkedStamp: String? = null
     private val store get() = java.io.File(prefs.filesDir, "simkl_library.json")
@@ -318,7 +320,7 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
             val actBody = activity.current()
             // Simkl didn't answer: keep what's saved.
             if (actBody == null) return@withLock sv?.let { asLibrary(it) }
-            if (sv != null && actBody == checkedStamp) return@withLock asLibrary(sv)
+            if (sv != null && actBody == checkedStamp && forceFull.isEmpty()) return@withLock asLibrary(sv)
             val act = runCatching { JSONObject(actBody) }.getOrNull() ?: return@withLock sv?.let { asLibrary(it) }
             val next = sv ?: Saved(HashMap(), HashMap(), HashMap(), HashMap())
             var complete = true
@@ -328,17 +330,21 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
                 val lists = listsStamp(a)
                 val removedAt = a?.str("removed_from_list").orEmpty()
                 val had = sv != null && next.items.containsKey(t) && next.stamps[t] != null
-                if (had && next.stamps[t] == lists && next.removed[t].orEmpty() == removedAt) continue
+                // Something ValFlix took off just now: read in full whatever Simkl's times say (they don't
+                // always move straight away, and a reading of only what's new never shows what went).
+                val forced = t in forceFull
+                if (!forced && had && next.stamps[t] == lists && next.removed[t].orEmpty() == removedAt) continue
                 // A type never used on Simkl (all its times null): nothing to read.
-                if (lists == listsStamp(null) && removedAt.isEmpty()) {
+                if (!forced && lists == listsStamp(null) && removedAt.isEmpty()) {
                     next.items[t] = emptyList(); next.stamps[t] = lists; next.removed[t] = ""
                     continue
                 }
                 // Something was taken off the library, or nothing's saved yet: read this type in full.
-                val full = !had || removedAt != next.removed[t].orEmpty() || next.since[t] == null
+                val full = forced || !had || removedAt != next.removed[t].orEmpty() || next.since[t] == null
                 val got = pull(t, if (full) null else next.since[t])
                 read += if (full) "$t in full" else t
                 if (got == null) { complete = false; continue }
+                forceFull.remove(t)
                 if (full) next.items[t] = got
                 else if (got.isNotEmpty()) {
                     val byId = LinkedHashMap<String, JSONObject>()
@@ -436,9 +442,10 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
     override val canSync: Boolean get() = linked
 
     /**
-     * From the library already kept here (no extra requests beyond keeping it current), with times. Anime is
-     * left out as a source: Simkl numbers anime episodes its own way (AniDB), not TMDb's seasons, so copying
-     * them elsewhere could mark the wrong episodes. (Anime sent to Simkl is fine: Simkl maps TMDb's numbers.)
+     * From the library already kept here (no extra requests beyond keeping it current), with times. Anime
+     * counts as what Simkl has (anime sent to Simkl is filed there as anime: left out, it looked missing on
+     * every check), but is never copied from Simkl: it numbers anime episodes its own way (AniDB), not TMDb's
+     * seasons, so copying them elsewhere could mark the wrong episodes.
      */
     override suspend fun syncRead(): SyncData? {
         lib() ?: return null
@@ -448,8 +455,17 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
             movieId(o)?.let { movies[it] = isoToMs(o.optString("last_watched_at")) }
         }
         val episodes = HashMap<Int, Map<String, Long>>()
-        sv.items["shows"].orEmpty().forEach { show ->
-            val id = showId(show) ?: return@forEach
+        val anime = HashSet<Int>()
+        (sv.items["shows"].orEmpty().map { it to false } + sv.items["anime"].orEmpty().map { it to true }).forEach { (show, isAnime) ->
+            val id = showId(show) ?: tmdbIdOf(show.optJSONObject("anime")?.optJSONObject("ids")) ?: return@forEach
+            if (isAnime) {
+                anime += id
+                // An anime film is filed as anime too: it's a film, so it counts (and copies) like any other.
+                if (show.optJSONObject("show")?.optString("type") == "movie" || show.optString("anime_type") == "movie") {
+                    if (show.optString("status") == "completed") movies[id] = isoToMs(show.optString("last_watched_at"))
+                    return@forEach
+                }
+            }
             val eps = HashMap<String, Long>()
             show.optJSONArray("seasons")?.objects()?.forEach { season ->
                 val sn = season.optInt("number")
@@ -472,7 +488,7 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
                 }
             }
         }
-        return SyncData(movies, episodes, resume)
+        return SyncData(movies, episodes, resume, noCopy = anime)
     }
 
     override suspend fun syncAdd(movies: Map<Int, Long>, episodes: Map<Int, Map<String, Long>>, done: (Int) -> Unit): Boolean {
@@ -589,11 +605,16 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
      * Whether Simkl took a write. It answers 201 even when it couldn't match the title (listed under
      * "not_found"), so that's checked and logged: a mark that "didn't stick" shows up in the log.
      */
-    private fun took(what: String, r: HttpResult): Boolean {
+    private fun took(what: String, r: HttpResult, removing: Boolean = false): Boolean {
         if (!r.ok) return false
         val o = r.obj() ?: return true
         val nf = o.optJSONObject("not_found")
         val missed = nf?.keys()?.asSequence()?.sumOf { nf.optJSONArray(it)?.length() ?: 0 } ?: 0
+        // Taking off something Simkl doesn't have (already gone): that's done, not an error.
+        if (removing && missed > 0) {
+            AppLog.i("simkl", "$what: Simkl didn't have it (already off)")
+            return true
+        }
         val added = o.optJSONObject("added")
         val kinds = added?.optJSONArray("statuses")?.objects()?.mapNotNull { it.optJSONObject("response")?.let { x -> listOfNotNull(x.str("simkl_type"), x.str("status")).joinToString(" ") } }.orEmpty()
         if (missed > 0) {
@@ -618,7 +639,10 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
     override suspend fun removeFromWatchlist(type: MediaType, tmdbId: Int): Boolean {
         if (inWatchlist(type, tmdbId) != true) return false
         val (key, o) = item(type, tmdbId)
-        return took("take $key $tmdbId off Plan to Watch", post("sync/history/remove", JSONObject().put(key, JSONArray().put(o)))).also { changed() }
+        return took("take $key $tmdbId off Plan to Watch", post("sync/history/remove", JSONObject().put(key, JSONArray().put(o))), removing = true).also {
+            if (it) forceFull += if (key == "movies") listOf("movies") else listOf("shows", "anime")
+            changed()
+        }
     }
 
     // ---- Watched / unwatched / progress ----
@@ -655,7 +679,12 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
         // A whole show with no episodes listed takes it off Simkl entirely, which is what "unwatched" means there.
         val eps = if (type == MediaType.MOVIE || season == null) null else episodesFor(tmdbId, season, episode)
         val what = "mark ${if (type == MediaType.MOVIE) "movie" else "show"} $tmdbId unwatched" + (eps?.let { " (${it.size} episode${if (it.size == 1) "" else "s"})" } ?: "")
-        return took(what, post("sync/history/remove", historyBody(type, tmdbId, eps))).also { changed() }
+        return took(what, post("sync/history/remove", historyBody(type, tmdbId, eps)), removing = true).also {
+            // Un-watched: the check mark goes at once (the library is read again in full, 1-2 requests,
+            // rather than waiting for Simkl's times to move, which left the mark and the row as they were).
+            if (it) forceFull += if (type == MediaType.MOVIE) listOf("movies") else listOf("shows", "anime")
+            changed()
+        }
     }
 
     override suspend fun clearPlayback(type: MediaType, tmdbId: Int, season: Int?, episode: Int?) {
