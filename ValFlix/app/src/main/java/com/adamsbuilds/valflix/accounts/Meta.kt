@@ -415,9 +415,10 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
      * like a page at a time (asked without pages it returns only the first 100), so this follows its
      * page count until it has everything.
      */
-    private suspend fun allPages(path: String, perPage: Int = 1000, maxPages: Int = 40): JSONArray? {
+    private suspend fun allPages(path: String, perPage: Int = 1000, maxPages: Int = 40, uniqueBy: ((JSONObject) -> Any?)? = null): JSONArray? {
         val out = JSONArray()
         var page = 1
+        var itemCount: Int? = null
         while (page <= maxPages) {
             val r = tGet("$api$path${if ('?' in path) "&" else "?"}page=$page&limit=$perPage", headers(), timeoutSec = 30)
             // Every page or none: a list cut short (Trakt refused page 5 of 11) would look complete and
@@ -427,9 +428,23 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
                 return null
             }
             for (i in 0 until arr.length()) out.put(arr.get(i))
+            r.header("x-pagination-item-count")?.toIntOrNull()?.let { itemCount = it }
             val pages = r.header("x-pagination-page-count")?.toIntOrNull() ?: break
             if (page >= pages || arr.length() == 0) break
             page++
+        }
+        // Read a page at a time, a list can come back with some entries twice and others missing (Trakt's
+        // order shifting between pages): a show then looked unwatched, and a sync check offered all its
+        // episodes back to Trakt. Such a read counts as failed, so the last good one is kept.
+        if (uniqueBy != null && page > 1) {
+            val keys = out.objects().mapNotNull(uniqueBy)
+            val distinct = keys.toSet().size
+            val expected = itemCount
+            if (distinct < keys.size || (expected != null && distinct < expected)) {
+                com.adamsbuilds.valflix.core.AppLog.w("trakt", "GET ${path.substringBefore('?')}: ${keys.size} entries over $page pages, " +
+                    "$distinct different${expected?.let { " (Trakt says $it)" } ?: ""}: pages overlapped, read not used")
+                return null
+            }
         }
         return out
     }
@@ -738,7 +753,7 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
     override suspend fun watchedShows(): Map<Int, Set<String>>? {
         if (!linked) return null
         ensureFresh()
-        val arr = allPages("sync/watched/shows?extended=progress", perPage = 100) ?: return null
+        val arr = allPages("sync/watched/shows?extended=progress", perPage = 100, uniqueBy = { o -> o.optJSONObject("show")?.optJSONObject("ids")?.opt("trakt") }) ?: return null
         return withContext(Dispatchers.Default) { parseWatchedShows(arr) }
     }
 
@@ -769,7 +784,7 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         if (!linked) return null
         ensureFresh()
         val mv = allPages("sync/watched/movies") ?: return null
-        val sh = allPages("sync/watched/shows?extended=progress", perPage = 100) ?: return null
+        val sh = allPages("sync/watched/shows?extended=progress", perPage = 100, uniqueBy = { o -> o.optJSONObject("show")?.optJSONObject("ids")?.opt("trakt") }) ?: return null
         val pb = allPages("sync/playback", perPage = 200) ?: return null
         val movies = HashMap<Int, Long>()
         mv.objects().forEach { o -> tmdbIdOf(o.optJSONObject("movie")?.optJSONObject("ids"))?.let { movies[it] = isoToMs(o.optString("last_watched_at")) } }
