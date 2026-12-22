@@ -91,6 +91,8 @@ class OsdState {
     var buffered by mutableLongStateOf(0L)
     var playing by mutableStateOf(false)
     var buffering by mutableStateOf(true)
+    /** Static while loading (autoplay): old-TV static over everything until the video's first frame. */
+    var tvStatic by mutableStateOf(false)
     /** Where Left/Right have moved the bar to; applied when they stop. */
     var scrubTo by mutableStateOf<Long?>(null)
 

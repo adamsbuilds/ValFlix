@@ -131,6 +131,11 @@ fun SourcesScreen(
     var autoLaunchedHash by remember { mutableStateOf<String?>(null) }
     // The playing source was started for you (Autoplay / Remember source), not picked from the list.
     var startedAutomatically by remember { mutableStateOf(false) }
+    // Static while loading: old-TV static covers this screen while Autoplay works, and goes the moment
+    // you'd need the list (nothing fits, nothing plays, autoplay gives up, or you're back from a film).
+    var tvStatic by remember {
+        mutableStateOf(graph.prefs.staticLoading && ((graph.prefs.autoplay && !choose) || autoStart) && playCloud == null)
+    }
 
     // Remember source: which source was played last for this movie / episode.
     val rememberKey = "lastsrc.${item.type.path}.${item.id}" + (episode?.let { ".${it.season}.${it.number}" } ?: "")
@@ -172,6 +177,7 @@ fun SourcesScreen(
         resolving = null
         autoIndex = -1
         com.adamsbuilds.valflix.core.AppLog.w("resolve", "autoplay: $autoFailures sources in a row didn't play, stopping (pick one from the list)")
+        tvStatic = false
         Toast.makeText(context, "$autoFailures sources in a row wouldn't play, so pick one from the list.", Toast.LENGTH_LONG).show()
         return true
     }
@@ -189,6 +195,7 @@ fun SourcesScreen(
         val candidates = playable.filter { engine.fitsAutoplay(it, q) }
         if (candidates.isEmpty() && playable.isNotEmpty() && result?.partial != true) {
             autoIndex = -1
+            tvStatic = false
             val lowOnly = result?.theaterOnly == true && playable.all { !graph.prefs.qualityEnabled(it.quality) }
             Toast.makeText(
                 context,
@@ -228,6 +235,7 @@ fun SourcesScreen(
             if (result?.partial == true) { autoplayWaiting = true; return@launch }
             val more = result?.sources?.filter { (it.isDirect || it.cachedOn.isNotEmpty()) && it.key !in failed && engine.fitsAutoplay(it, q) }.orEmpty()
             if (more.any { m -> candidates.none { it.key == m.key } }) { runAutoplay(0); return@launch }
+            tvStatic = false
             Toast.makeText(context, "None of the sources would play. Pick one from the list to see what's wrong.", Toast.LENGTH_LONG).show()
         }
     }
@@ -267,6 +275,7 @@ fun SourcesScreen(
             } else {
                 autoIndex = -1
                 autoFailures = 0
+                tvStatic = false
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -308,6 +317,7 @@ fun SourcesScreen(
                 val next = from.drop(from.indexOfFirst { it.key == src.key } + 1)
                     .firstOrNull { it.key !in failed && (it.isDirect || it.cachedOn.isNotEmpty()) }
                 if (list == null || next == null) {
+                    tvStatic = false
                     Toast.makeText(context, "$who couldn't play that one after all, so it's been removed. Try the next source.", Toast.LENGTH_LONG).show()
                     return@launch
                 }
@@ -367,6 +377,8 @@ fun SourcesScreen(
             autoplayed = true
             runAutoplay(0)
         }
+        // The search is done and nothing was started (nothing playable found): the list is needed.
+        if (!autoplayed) tvStatic = false
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -387,32 +399,35 @@ fun SourcesScreen(
             }
         }
 
-        Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = l.edge, vertical = l.safeV)) {
-            if (l.isPhone) {
-                left()
-                Spacer(Modifier.height(16.dp))
-                SourceList(result, failed, query?.imdbId?.isBlank() == true, firstFocus, { s, list -> play(s, list = list) }, { linkTarget = it }, Modifier.fillMaxWidth().weight(1f), audioKinds, onMenu = { s, list -> sourceMenu = s to list })
-            } else {
-                Row(Modifier.fillMaxSize()) {
+        // Static while loading: only the static, so nothing hidden under it can be pressed (Back still works).
+        if (tvStatic) TvStatic(Modifier.fillMaxSize()) else {
+            Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = l.edge, vertical = l.safeV)) {
+                if (l.isPhone) {
                     left()
-                    Spacer(Modifier.width(28.dp))
-                    SourceList(result, failed, query?.imdbId?.isBlank() == true, firstFocus, { s, list -> play(s, list = list) }, { linkTarget = it }, Modifier.weight(1f).fillMaxHeight(), audioKinds, onMenu = { s, list -> sourceMenu = s to list })
+                    Spacer(Modifier.height(16.dp))
+                    SourceList(result, failed, query?.imdbId?.isBlank() == true, firstFocus, { s, list -> play(s, list = list) }, { linkTarget = it }, Modifier.fillMaxWidth().weight(1f), audioKinds, onMenu = { s, list -> sourceMenu = s to list })
+                } else {
+                    Row(Modifier.fillMaxSize()) {
+                        left()
+                        Spacer(Modifier.width(28.dp))
+                        SourceList(result, failed, query?.imdbId?.isBlank() == true, firstFocus, { s, list -> play(s, list = list) }, { linkTarget = it }, Modifier.weight(1f).fillMaxHeight(), audioKinds, onMenu = { s, list -> sourceMenu = s to list })
+                    }
                 }
             }
-        }
 
-        resolving?.let { src ->
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.7f)), contentAlignment = Alignment.Center) {
-                GlassPanel(Modifier.padding(24.dp)) {
-                    Column(Modifier.padding(36.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Loading(label = when {
-                            autoIndex >= 0 -> "Autoplay: trying source ${autoIndex + 1} of $autoTotal…"
-                            src.isDirect -> "Opening ${src.provider}…"
-                            src.cloud != null -> "Opening it from your " + (result?.debridNames?.get(src.cloud.service) ?: "debrid") + " cloud…"
-                            else -> "Getting the link from " + (src.cachedOn.mapNotNull { result?.debridNames?.get(it) }.firstOrNull() ?: "your debrid") + "…"
-                        })
-                        Spacer(Modifier.height(10.dp))
-                        Text(src.name, color = VF.TextFaint, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(420.dp))
+            resolving?.let { src ->
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.7f)), contentAlignment = Alignment.Center) {
+                    GlassPanel(Modifier.padding(24.dp)) {
+                        Column(Modifier.padding(36.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Loading(label = when {
+                                autoIndex >= 0 -> "Autoplay: trying source ${autoIndex + 1} of $autoTotal…"
+                                src.isDirect -> "Opening ${src.provider}…"
+                                src.cloud != null -> "Opening it from your " + (result?.debridNames?.get(src.cloud.service) ?: "debrid") + " cloud…"
+                                else -> "Getting the link from " + (src.cachedOn.mapNotNull { result?.debridNames?.get(it) }.firstOrNull() ?: "your debrid") + "…"
+                            })
+                            Spacer(Modifier.height(10.dp))
+                            Text(src.name, color = VF.TextFaint, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(420.dp))
+                        }
                     }
                 }
             }
