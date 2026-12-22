@@ -203,6 +203,11 @@ private val ANIME_ROWS = listOf(
  * ("tmdb:<path>" or "tx:<name>").
  */
 object Rows {
+    init {
+        // The weekly check of older shows (Trakt) found next episodes: Continue Watching / Next Episode reload.
+        com.adamsbuilds.valflix.accounts.Trakt.onNextFound = { invalidatePersonal() }
+    }
+
     private val personal = linkedMapOf(
         "continue" to RowKind.CONTINUE,
         "shows_next" to RowKind.SHOWS_NEXT,
