@@ -3,6 +3,9 @@ package com.adamsbuilds.valflix.accounts
 import com.adamsbuilds.valflix.core.AppLog
 import com.adamsbuilds.valflix.core.Prefs
 import com.adamsbuilds.valflix.tmdb.MediaType
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Dropped shows and movies: kept out of Continue Watching, Next Episode and Movies in Progress.
@@ -46,14 +49,24 @@ class Drops(private val prefs: Prefs) {
      */
     suspend fun drop(tracker: WatchTracker, type: MediaType, tmdbId: Int): Boolean? {
         synchronized(lock) { save(local().apply { put(key(type, tmdbId), System.currentTimeMillis()) }) }
-        val sent = runCatching { tracker.setDropped(type, tmdbId, true) }.getOrElse { false }
-        AppLog.i("drop", "dropped ${key(type, tmdbId)}" + when (sent) {
-            true -> " on ${tracker.name}"
-            false -> ": ${tracker.name} didn't take it, kept on this device"
-            null -> ": ${tracker.name} has no drop for this, kept on this device"
-        })
-        return sent
+        // Finished even when the menu that asked closes first (the row reloading under it did that, and the
+        // cancelled request was then reported as "didn't take it" though PunchPlay had answered).
+        return withContext(NonCancellable) {
+            val sent = send(tracker, type, tmdbId, true)
+            AppLog.i("drop", "dropped ${key(type, tmdbId)}" + when (sent) {
+                true -> " on ${tracker.name}"
+                false -> ": ${tracker.name} didn't take it, kept on this device"
+                null -> ": ${tracker.name} has no drop for this, kept on this device"
+            })
+            sent
+        }
     }
+
+    private suspend fun send(tracker: WatchTracker, type: MediaType, tmdbId: Int, dropped: Boolean): Boolean? =
+        try { tracker.setDropped(type, tmdbId, dropped) } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            AppLog.w("drop", "${if (dropped) "drop" else "un-drop"} ${key(type, tmdbId)} on ${tracker.name}: ${e.javaClass.simpleName} ${e.message.orEmpty().take(120)}")
+            false
+        }
 
     /** Un-drops it here and on [tracker] (when it was dropped there, or [onService] says so). */
     suspend fun undrop(tracker: WatchTracker, type: MediaType, tmdbId: Int, why: String) {
@@ -61,8 +74,14 @@ class Drops(private val prefs: Prefs) {
         val wasHere = synchronized(lock) { local().let { m -> (m.remove(k) != null).also { if (it) save(m) } } }
         val onService = runCatching { tracker.droppedKeys() }.getOrNull()?.contains(k) == true
         if (!wasHere && !onService) return
-        val sent = if (wasHere || onService) runCatching { tracker.setDropped(type, tmdbId, false) }.getOrNull() else null
-        AppLog.i("drop", "un-dropped $k ($why)" + if (sent == true) " on ${tracker.name}" else "")
+        withContext(NonCancellable) {
+            val sent = send(tracker, type, tmdbId, false)
+            AppLog.i("drop", "un-dropped $k ($why)" + when (sent) {
+                true -> " on ${tracker.name}"
+                false -> ": ${tracker.name} didn't take it"
+                null -> ""
+            })
+        }
     }
 
     /**
