@@ -643,7 +643,13 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
     private fun JSONObject.int(vararg keys: String): Int? =
         keys.firstNotNullOfOrNull { k -> if (has(k) && !isNull(k)) optString(k).toIntOrNull() else null }
 
-    private suspend fun upNextItems(): List<JSONObject>? = if (!linked) null else upNext.get {
+    /** When Up Next was last read from MDBList: read again after 6 hours even if nothing of yours changed (a new episode may have aired). */
+    @Volatile private var upNextReadAt = 0L
+
+    private suspend fun upNextItems(): List<JSONObject>? = if (!linked) null else {
+        if (upNextReadAt > 0 && System.currentTimeMillis() - upNextReadAt > 6 * 3_600_000L) upNext.drop()
+        upNext.get {
+        upNextReadAt = System.currentTimeMillis()
         val out = mutableListOf<JSONObject>()
         var offset = 0
         var pages = 0
@@ -661,6 +667,7 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
             AppLog.i("mdblist", "up next sample: " + out.first().toString().take(400))
         }
         out
+        }
     }
 
     /** The episode an Up Next entry names as next, if it names one (MDBList's docs don't say how; several shapes are read). */
