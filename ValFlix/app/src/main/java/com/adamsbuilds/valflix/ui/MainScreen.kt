@@ -42,6 +42,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
@@ -573,7 +574,7 @@ fun HomeLayout(
                 }
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().wheelByRow(listState, rows.size, scope),
                     // TV: room below so the last row can pin to the top. Touch: just a little space at the end.
                     contentPadding = PaddingValues(bottom = if (showHero) l.screenH * 0.5f else 24.dp),
                 ) {
@@ -758,3 +759,33 @@ internal fun episodeHeadline(ep: com.adamsbuilds.valflix.tmdb.Episode): String {
     val generic = name.isEmpty() || Regex("""(?i)^(episode|ep\.?)\s*0*${ep.number}$""").matches(name)
     return if (generic) code else "$code  ·  $name"
 }
+
+/**
+ * A mouse wheel moves the rows a whole row per notch, gliding each one to the top like the remote does
+ * (Android's own wheel scrolling moved a set distance and stopped half way through a row of posters).
+ * Taken before the list's own wheel scrolling sees it; touch, the remote and dragging are untouched.
+ */
+private fun Modifier.wheelByRow(
+    state: androidx.compose.foundation.lazy.LazyListState,
+    count: Int,
+    scope: kotlinx.coroutines.CoroutineScope,
+): Modifier = this.then(Modifier.pointerInput(state, count) {
+    var target = -1
+    var job: kotlinx.coroutines.Job? = null
+    awaitPointerEventScope {
+        while (true) {
+            val e = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+            if (e.type != androidx.compose.ui.input.pointer.PointerEventType.Scroll) continue
+            val c = e.changes.firstOrNull() ?: continue
+            val dy = c.scrollDelta.y
+            if (dy == 0f || count == 0) continue
+            c.consume()
+            // Notches while still gliding count on from where it's heading, not where it is.
+            val from = if (job?.isActive == true && target >= 0) target else state.firstVisibleItemIndex
+            target = (from + if (dy > 0) 1 else -1).coerceIn(0, count - 1)
+            val to = target
+            job?.cancel()
+            job = scope.launch { state.smoothScrollToItem(to) }
+        }
+    }
+})
