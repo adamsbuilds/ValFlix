@@ -1919,7 +1919,8 @@ class PlayerActivity : ComponentActivity() {
         val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
         if (audioGroups.isEmpty()) return
         languageChecked = true
-        preferFirstAudioTrack(exo, audioGroups)
+        // The language switched to when the picked track was commentary (the switch lands after this runs).
+        val switchedTo = preferFirstAudioTrack(exo, audioGroups)
         pickSubtitles(exo, tracks)
         autoFetchSubtitles(tracks)
         val prefs = graph.prefs
@@ -1955,7 +1956,7 @@ class PlayerActivity : ComponentActivity() {
         }
 
         val subsLang = foreignSubsLanguage() ?: return
-        val playing = audioGroups.firstOrNull { it.isSelected }?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it).language } }
+        val playing = switchedTo ?: audioGroups.firstOrNull { it.isSelected }?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it).language } }
         // Unknown audio language: leave subtitles as they are.
         if (playing.isNullOrBlank() || playing == "und") return
         if (sameLanguage(playing, mine) || sameLanguage(playing, prefs.audioLanguage2)) return
@@ -2021,37 +2022,53 @@ class PlayerActivity : ComponentActivity() {
      * file, like Kodi, rather than the highest bitrate. Extra high-bitrate tracks some releases add
      * can be ones a soundbar can't decode, which plays as silence.
      */
-    private fun preferFirstAudioTrack(exo: Player, audioGroups: List<Tracks.Group>) {
-        val playingGroup = audioGroups.firstOrNull { it.isSelected } ?: return
-        val pi = (0 until playingGroup.length).firstOrNull { playingGroup.isTrackSelected(it) } ?: return
+    /** Returns the language of the track it switched to, when it switched to another language (else null). */
+    private fun preferFirstAudioTrack(exo: Player, audioGroups: List<Tracks.Group>): String? {
+        val playingGroup = audioGroups.firstOrNull { it.isSelected } ?: return null
+        val pi = (0 until playingGroup.length).firstOrNull { playingGroup.isTrackSelected(it) } ?: return null
         val playing = playingGroup.getTrackFormat(pi)
         fun sameLang(a: String?, b: String?) =
             if (a.isNullOrBlank() || a == "und" || b.isNullOrBlank() || b == "und") (a.isNullOrBlank() || a == "und") && (b.isNullOrBlank() || b == "und")
             else sameLanguage(a, b)
         val all = audioGroups.flatMap { g -> (0 until g.length).map { g to it } }.filter { (g, i) -> g.isTrackSupported(i) }
-        // Commentary or audio description picked for the main audio: the movie's own track in that language instead.
+        // Commentary or audio description picked for the main audio: the movie's own track in that language
+        // instead. When there's none in that language (a Spanish film whose only English track is the director's
+        // commentary), the main track in your second language, then the film's original language (TMDb's),
+        // then the file's default main track, then its first.
         if (trackKind(playingGroup, pi).special) {
-            val main = all.filter { (g, i) -> !trackKind(g, i).special && sameLang(g.getTrackFormat(i).language, playing.language) }
-            val (g, i) = main.firstOrNull { (g, i) -> (g.getTrackFormat(i).selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0 } ?: main.firstOrNull() ?: return
-            AppLog.i("player", "audio: the picked track is commentary or audio description (\"${playing.label}\"): playing the main ${playing.language ?: "und"} track")
+            val mains = all.filter { (g, i) -> !trackKind(g, i).special }
+            fun isDefault(p: Pair<Tracks.Group, Int>) = (p.first.getTrackFormat(p.second).selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0
+            fun inLang(lang: String?): Pair<Tracks.Group, Int>? {
+                if (lang.isNullOrBlank()) return null
+                val m = mains.filter { (g, i) -> sameLang(g.getTrackFormat(i).language, lang) }
+                return m.firstOrNull(::isDefault) ?: m.firstOrNull()
+            }
+            val prefs = graph.prefs
+            val pick = inLang(playing.language) ?: inLang(prefs.audioLanguage2) ?: inLang(session?.originalLanguage)
+                ?: mains.firstOrNull(::isDefault) ?: mains.firstOrNull() ?: return null
+            val (g, i) = pick
+            val lang = g.getTrackFormat(i).language ?: "und"
+            AppLog.i("player", "audio: the picked track is commentary or audio description (\"${playing.label}\"): playing the main $lang track" +
+                if (!sameLang(lang, playing.language)) " (no main ${playing.language ?: "und"} track)" else "")
             exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
                 .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i))
                 .build()
-            return
+            return lang.takeIf { !sameLang(it, playing.language) }
         }
         val candidates = all.filter { (g, i) ->
             val f = g.getTrackFormat(i)
             f.channelCount == playing.channelCount && sameLang(f.language, playing.language) && !trackKind(g, i).special
         }
-        if (candidates.size < 2) return
+        if (candidates.size < 2) return null
         val (g, i) = candidates.firstOrNull { (g, i) -> (g.getTrackFormat(i).selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0 }
             ?: candidates.first()
-        if (g === playingGroup && i == pi) return
+        if (g === playingGroup && i == pi) return null
         val f = g.getTrackFormat(i)
         AppLog.i("player", "audio: picking the file's ${if ((f.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0) "default" else "first"} ${f.language ?: "und"} ${f.channelCount}ch track over the ${playing.bitrate / 1000}kbps one")
         exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
             .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i))
             .build()
+        return null
     }
 
     // ---------------------------------------------------------------- Info panel + stall log

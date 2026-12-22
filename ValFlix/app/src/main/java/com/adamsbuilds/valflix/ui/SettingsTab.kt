@@ -972,6 +972,12 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                     val posters = prefs.bool("ui.posters", false)
                     SettingRow("Card style", if (posters) "Posters" else "Landscape", detail = "Posters fit even more titles per row") { prefs.set("ui.posters", !posters) }
                 }
+                if (prefs.bool("ui.posters", false)) item(key = "ui:poster_titles") {
+                    val hidden = prefs.posterTitlesHidden
+                    SettingRow("Titles under posters", if (hidden) "Hidden" else "Shown", detail = "Hide the name under each poster for a cleaner look") {
+                        prefs.set("ui.poster_titles_hidden", !hidden)
+                    }
+                }
                 if (prefs.bool("ui.posters", false)) item(key = "ui:progress_cards") {
                     val wide = prefs.progressRowsLandscape
                     SettingRow(
