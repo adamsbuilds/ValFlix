@@ -21,12 +21,29 @@ class MainActivity : ComponentActivity() {
     /**
      * A mouse's left button works like a finger: click opens, hold opens the menu, and dragging moves rows
      * sideways and pages up and down (Android's lists only scroll for touch, never for a mouse drag). Only
-     * left-button mouse presses are changed; the right button (Back), the wheel (lists scroll for it already),
+     * left-button mouse presses are changed; the right button (Back, below), the wheel (lists scroll for it already),
      * the remote, the keyboard and real touch reach the app exactly as before.
      */
     private var mouseAsFinger = false
 
+    /** A right-button press going on: it's Back, and none of it reaches the app (it clicked like the left button). */
+    private var mouseBack = false
+
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        val mouse = ev.pointerCount == 1 && ev.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN)
+            mouseBack = mouse && (ev.buttonState and MotionEvent.BUTTON_SECONDARY) != 0 && (ev.buttonState and MotionEvent.BUTTON_PRIMARY) == 0
+        if (mouseBack) {
+            if (ev.actionMasked == MotionEvent.ACTION_UP) {
+                mouseBack = false
+                // The same as the remote's Back key, so every screen handles it the way it handles that.
+                val now = android.os.SystemClock.uptimeMillis()
+                dispatchKeyEvent(android.view.KeyEvent(now, now, android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_BACK, 0))
+                dispatchKeyEvent(android.view.KeyEvent(now, now, android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_BACK, 0))
+            }
+            else if (ev.actionMasked == MotionEvent.ACTION_CANCEL) mouseBack = false
+            return true
+        }
         val touch = mouseAsTouch(ev) ?: return super.dispatchTouchEvent(ev)
         return try { super.dispatchTouchEvent(touch) } finally { touch.recycle() }
     }
@@ -35,9 +52,10 @@ class MainActivity : ComponentActivity() {
     // pointer: swallowed while the click is going in as a finger.
     override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
         val a = ev.actionMasked
-        if ((a == MotionEvent.ACTION_BUTTON_PRESS || a == MotionEvent.ACTION_BUTTON_RELEASE) &&
-            ev.actionButton == MotionEvent.BUTTON_PRIMARY && ev.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE &&
-            (mouseAsFinger || a == MotionEvent.ACTION_BUTTON_RELEASE)) return true
+        if ((a == MotionEvent.ACTION_BUTTON_PRESS || a == MotionEvent.ACTION_BUTTON_RELEASE) && ev.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE) {
+            if (ev.actionButton == MotionEvent.BUTTON_PRIMARY && (mouseAsFinger || a == MotionEvent.ACTION_BUTTON_RELEASE)) return true
+            if (ev.actionButton == MotionEvent.BUTTON_SECONDARY) return true
+        }
         return super.dispatchGenericMotionEvent(ev)
     }
 
