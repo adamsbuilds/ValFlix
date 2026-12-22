@@ -186,6 +186,8 @@ data class Shelf(
     val sortKey: String? = null,
     /** A row of movie collections (box sets) as tiles that open the collection page. */
     val collections: List<CollectionHit>? = null,
+    /** A browse or recommendation row: titles you hid with Hide from Home are left out of it. */
+    val hideable: Boolean = false,
 )
 
 class Tmdb(private val prefs: Prefs) {

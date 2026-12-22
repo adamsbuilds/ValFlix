@@ -482,7 +482,6 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                         if (dropped) PillButton("Un-drop", onClick = {
                             scope.launch {
                                 graph.providers.drops.undrop(provider, item.type, item.id, "Un-drop on the title page")
-                                Rows.gone -= item.key()
                                 dropped = false
                                 UiCache.clear()
                                 Toast.makeText(context, "${item.title} is back in your rows", Toast.LENGTH_SHORT).show()
