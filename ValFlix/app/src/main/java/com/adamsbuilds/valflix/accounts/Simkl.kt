@@ -404,6 +404,10 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
     private fun isAnimeFilm(o: JSONObject) =
         o.optJSONObject("show")?.optString("type") == "movie" || o.optString("anime_type") == "movie"
 
+    /** An anime film's TMDb id (a film's), or null when [o] isn't one. */
+    private fun animeFilmId(o: JSONObject): Int? =
+        if (isAnimeFilm(o)) showId(o) ?: tmdbIdOf(o.optJSONObject("anime")?.optJSONObject("ids")) else null
+
     override suspend fun watchedMovieIds(): Set<Int>? {
         val l = lib() ?: return null
         return (l.movies.filter { it.optString("status") == "completed" }.mapNotNull(::movieId) +
@@ -554,6 +558,8 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
     )
 
     private fun showEntry(o: JSONObject, epField: String): RowEntry? {
+        // Anime films sit with the anime but are films: as a show they came out as whatever show has that id.
+        if (isAnimeFilm(o)) return null
         val id = showId(o) ?: return null
         val sxe = parseSxE(o.str(epField))
         return RowEntry(MediaType.TV, id, sxe?.first, sxe?.second, null, timeOf(o, "last_watched_at", "added_to_watchlist_at"))
@@ -563,7 +569,7 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
         val pct = o.optDouble("progress", 0.0).toFloat()
         if (pct < 2f || pct > 92f) return@mapNotNull null
         val at = timeOf(o, "paused_at")
-        movieId(o)?.let { return@mapNotNull RowEntry(MediaType.MOVIE, it, progress = pct, at = at) }
+        (movieId(o) ?: animeFilmId(o))?.let { return@mapNotNull RowEntry(MediaType.MOVIE, it, progress = pct, at = at) }
         val show = showId(o) ?: tmdbIdOf(o.optJSONObject("anime")?.optJSONObject("ids")) ?: return@mapNotNull null
         val ep = o.optJSONObject("episode")
         RowEntry(MediaType.TV, show, ep?.optInt("season"), ep?.optInt("number"), pct, at)
@@ -576,16 +582,16 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
             RowKind.CONTINUE -> pausedEntries() + watching()
             RowKind.SHOWS_NEXT -> pausedEntries().filter { it.type == MediaType.TV } + watching()
             RowKind.MOVIES_IN_PROGRESS -> pausedEntries().filter { it.type == MediaType.MOVIE }
-            RowKind.MOVIES_RECENT -> lib.movies.filter { it.optString("status") == "completed" }.mapNotNull { o ->
-                movieId(o)?.let { RowEntry(MediaType.MOVIE, it, at = timeOf(o, "last_watched_at")) }
+            RowKind.MOVIES_RECENT -> (lib.movies + lib.shows.filter(::isAnimeFilm)).filter { it.optString("status") == "completed" }.mapNotNull { o ->
+                (movieId(o) ?: animeFilmId(o))?.let { RowEntry(MediaType.MOVIE, it, at = timeOf(o, "last_watched_at")) }
             }.sortedByDescending { it.at }
             RowKind.SHOWS_RECENT -> lib.shows.filter { it.optString("status") in setOf("watching", "completed") }
                 .mapNotNull { showEntry(it, "last_watched") }.sortedByDescending { it.at }
-            RowKind.WATCHLIST_MOVIES -> lib.movies.filter { it.optString("status") == "plantowatch" }.mapNotNull { o ->
-                movieId(o)?.let { RowEntry(MediaType.MOVIE, it, at = timeOf(o, "added_to_watchlist_at")) }
+            RowKind.WATCHLIST_MOVIES -> (lib.movies + lib.shows.filter(::isAnimeFilm)).filter { it.optString("status") == "plantowatch" }.mapNotNull { o ->
+                (movieId(o) ?: animeFilmId(o))?.let { RowEntry(MediaType.MOVIE, it, at = timeOf(o, "added_to_watchlist_at")) }
             }.sortedByDescending { it.at }
             RowKind.WATCHLIST_SHOWS -> lib.shows.filter { it.optString("status") == "plantowatch" }
-                .mapNotNull { o -> showId(o)?.let { RowEntry(MediaType.TV, it, at = timeOf(o, "added_to_watchlist_at")) } }
+                .mapNotNull { o -> if (isAnimeFilm(o)) null else showId(o)?.let { RowEntry(MediaType.TV, it, at = timeOf(o, "added_to_watchlist_at")) } }
                 .sortedByDescending { it.at }
             else -> null
         }
@@ -597,8 +603,8 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
 
     override suspend fun inWatchlist(type: MediaType, tmdbId: Int): Boolean? {
         val lib = lib() ?: return null
-        val items = if (type == MediaType.MOVIE) lib.movies else lib.shows
-        return items.any { (if (type == MediaType.MOVIE) movieId(it) else showId(it)) == tmdbId && it.optString("status") == "plantowatch" }
+        val items = if (type == MediaType.MOVIE) lib.movies + lib.shows.filter(::isAnimeFilm) else lib.shows.filterNot(::isAnimeFilm)
+        return items.any { (if (type == MediaType.MOVIE) movieId(it) ?: animeFilmId(it) else showId(it)) == tmdbId && it.optString("status") == "plantowatch" }
     }
 
     private suspend fun item(type: MediaType, tmdbId: Int): Pair<String, JSONObject> =
@@ -654,7 +660,7 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
         if (!linked) return null
         val l = lib() ?: return null
         return (l.movies.filter { it.optString("status") == "dropped" }.mapNotNull(::movieId).map { "m:$it" } +
-            l.shows.filter { it.optString("status") == "dropped" }.mapNotNull { showId(it) ?: tmdbIdOf(it.optJSONObject("anime")?.optJSONObject("ids")) }
+            l.shows.filter { it.optString("status") == "dropped" && !isAnimeFilm(it) }.mapNotNull { showId(it) ?: tmdbIdOf(it.optJSONObject("anime")?.optJSONObject("ids")) }
                 .map { "t:$it" }).toSet()
     }
 
@@ -714,10 +720,17 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
         // A whole show with no episodes listed takes it off Simkl entirely, which is what "unwatched" means there.
         val eps = if (type == MediaType.MOVIE || season == null) null else episodesFor(tmdbId, season, episode)
         val what = "mark ${if (type == MediaType.MOVIE) "movie" else "show"} $tmdbId unwatched" + (eps?.let { " (${it.size} episode${if (it.size == 1) "" else "s"})" } ?: "")
-        return took(what, post("sync/history/remove", historyBody(type, tmdbId, eps)), removing = true).also {
+        // An anime film is kept with the anime: it's taken off by the ids Simkl filed it under (sent as a film,
+        // Simkl may not find it there).
+        val film = if (type == MediaType.MOVIE) lib()?.shows?.firstOrNull { animeFilmId(it) == tmdbId } else null
+        val body = film?.let { f ->
+            val ids = (f.optJSONObject("show") ?: f.optJSONObject("anime"))?.optJSONObject("ids")
+            ids?.let { JSONObject().put("shows", JSONArray().put(JSONObject().put("ids", it))) }
+        } ?: historyBody(type, tmdbId, eps)
+        return took(what, post("sync/history/remove", body), removing = true).also {
             // Un-watched: the check mark goes at once (the library is read again in full, 1-2 requests,
             // rather than waiting for Simkl's times to move, which left the mark and the row as they were).
-            if (it) forceFull += if (type == MediaType.MOVIE) listOf("movies") else listOf("shows", "anime")
+            if (it) forceFull += if (type == MediaType.MOVIE) listOf("movies", "anime") else listOf("shows", "anime")
             changed()
         }
     }
