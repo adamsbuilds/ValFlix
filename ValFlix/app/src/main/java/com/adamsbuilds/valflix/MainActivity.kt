@@ -1,6 +1,7 @@
 package com.adamsbuilds.valflix
 
 import android.os.Bundle
+import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.core.view.WindowCompat
@@ -15,6 +16,47 @@ class MainActivity : ComponentActivity() {
                 com.adamsbuilds.valflix.ui.SmoothScroll.repeating = event.repeatCount > 0
         } else if (event.action == android.view.KeyEvent.ACTION_UP) com.adamsbuilds.valflix.ui.SmoothScroll.repeating = false
         return super.dispatchKeyEvent(event)
+    }
+
+    /**
+     * A mouse's left button works like a finger: click opens, hold opens the menu, and dragging moves rows
+     * sideways and pages up and down (Android's lists only scroll for touch, never for a mouse drag). Only
+     * left-button mouse presses are changed; the right button (Back), the wheel (lists scroll for it already),
+     * the remote, the keyboard and real touch reach the app exactly as before.
+     */
+    private var mouseAsFinger = false
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        val touch = mouseAsTouch(ev) ?: return super.dispatchTouchEvent(ev)
+        return try { super.dispatchTouchEvent(touch) } finally { touch.recycle() }
+    }
+
+    // The button press/release that come alongside a left click would reach the app as a second, mouse
+    // pointer: swallowed while the click is going in as a finger.
+    override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+        val a = ev.actionMasked
+        if ((a == MotionEvent.ACTION_BUTTON_PRESS || a == MotionEvent.ACTION_BUTTON_RELEASE) &&
+            ev.actionButton == MotionEvent.BUTTON_PRIMARY && ev.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE &&
+            (mouseAsFinger || a == MotionEvent.ACTION_BUTTON_RELEASE)) return true
+        return super.dispatchGenericMotionEvent(ev)
+    }
+
+    private fun mouseAsTouch(ev: android.view.MotionEvent): android.view.MotionEvent? {
+        val mouse = ev.pointerCount == 1 && ev.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> mouseAsFinger = mouse && (ev.buttonState and MotionEvent.BUTTON_PRIMARY) != 0
+            else -> if (!mouse) mouseAsFinger = false
+        }
+        if (!mouseAsFinger) return null
+        val action = ev.actionMasked
+        if (action != MotionEvent.ACTION_DOWN && action != MotionEvent.ACTION_MOVE && action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL) return null
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) mouseAsFinger = false
+        val props = arrayOf(MotionEvent.PointerProperties().apply { ev.getPointerProperties(0, this); toolType = MotionEvent.TOOL_TYPE_FINGER })
+        val coords = arrayOf(MotionEvent.PointerCoords().apply { ev.getPointerCoords(0, this) })
+        return MotionEvent.obtain(
+            ev.downTime, ev.eventTime, action, 1, props, coords, ev.metaState, 0,
+            ev.xPrecision, ev.yPrecision, ev.deviceId, ev.edgeFlags, android.view.InputDevice.SOURCE_TOUCHSCREEN, ev.flags,
+        )
     }
 
     override fun onStop() {
