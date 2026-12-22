@@ -33,7 +33,7 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
 
     override val linked: Boolean get() = prefs.str("simkl.token").isNotBlank()
     override fun unlink() {
-        prefs.remove("simkl.token", "simkl.refresh", "simkl.expires")
+        prefs.remove("simkl.token", "simkl.refresh", "simkl.expires", "simkl.shows_full_at")
         signIn.forget()
         saved = null; checkedStamp = null; playback.drop()
         runCatching { store.delete() }
@@ -319,6 +319,9 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
         if (!linked) return null
         return libLock.withLock {
             val sv = saved ?: loadSaved()?.also { saved = it }
+            // Shows and anime read in full twice a day anyway: Simkl's next episode for a show you're caught
+            // up on changes when a new one airs, but your activity times don't, so it was never read again.
+            if (sv != null && System.currentTimeMillis() - prefs.long("simkl.shows_full_at") > 12 * 3_600_000L) forceFull += listOf("shows", "anime")
             val actBody = activity.current()
             // Simkl didn't answer: keep what's saved.
             if (actBody == null) return@withLock sv?.let { asLibrary(it) }
@@ -347,6 +350,7 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
                 read += if (full) "$t in full" else t
                 if (got == null) { complete = false; continue }
                 forceFull.remove(t)
+                if (full && t == "shows") prefs.setNow(mapOf("simkl.shows_full_at" to System.currentTimeMillis()))
                 if (full) next.items[t] = got
                 else if (got.isNotEmpty()) {
                     val byId = LinkedHashMap<String, JSONObject>()
