@@ -409,6 +409,8 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
          */
         private fun sweepFile(prefs: Prefs) = java.io.File(prefs.filesDir, "trakt_sweep")
         @Volatile private var sweeping = false
+        /** Set by the rows: called when the weekly check found next episodes, so rows on screen reload. */
+        @Volatile var onNextFound: (() -> Unit)? = null
         private val sweepScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
 
         private fun loadNextShows(prefs: Prefs) {
@@ -604,7 +606,10 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
                 saveNextShows(prefs)
                 // Only counted as done when it got through; cut short, it tries again next time.
                 if (failed < 5) runCatching { sweepFile(prefs).writeText(System.currentTimeMillis().toString()) }
-                if (found > 0) nextCache = null
+                if (found > 0) {
+                    nextCache = null
+                    onNextFound?.let { cb -> withContext(Dispatchers.Main) { runCatching { cb() } } }
+                }
                 AppLog.i("trakt", "weekly check of older shows: $asked asked, $found with a next episode" +
                     (if (failed >= 5) ", stopped early (Trakt didn't answer)" else "") + " (${(System.currentTimeMillis() - started) / 1000} s)")
             } finally {
