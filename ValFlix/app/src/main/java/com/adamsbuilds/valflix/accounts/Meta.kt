@@ -9,6 +9,7 @@ import com.adamsbuilds.valflix.core.str
 import com.adamsbuilds.valflix.core.urlEncode
 import com.adamsbuilds.valflix.tmdb.MediaType
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -75,7 +76,7 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         prefs.remove("trakt.token", "trakt.refresh", "trakt.expires", "trakt.user", "trakt.client", "trakt.mylists", "trakt.rejected", "trakt.dead")
         // The saved next episodes belong to that account.
         nextShows.clear(); nextCache = null
-        runCatching { nextShowsFile(prefs).delete() }
+        runCatching { nextShowsFile(prefs).delete(); sweepFile(prefs).delete() }
     }
 
     private fun headers(withAuth: Boolean = true): Map<String, String> {
@@ -400,6 +401,16 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
 
         private fun nextShowsFile(prefs: Prefs) = java.io.File(prefs.filesDir, "trakt_next.json")
 
+        /**
+         * The weekly sweep: once a week, in the background, every watched show beyond the 30 most recent is
+         * asked about (a few at a time, slowly), so a new season that came out longer ago than the calendar
+         * reaches is found too. What it finds is kept with the others above, and a show kept with a next
+         * episode stays in the rows (asked again daily) until you're caught up on it, drop it or hide it.
+         */
+        private fun sweepFile(prefs: Prefs) = java.io.File(prefs.filesDir, "trakt_sweep")
+        @Volatile private var sweeping = false
+        private val sweepScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+
         private fun loadNextShows(prefs: Prefs) {
             if (nextShowsLoaded) return
             nextShowsLoaded = true
@@ -509,16 +520,21 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         val aired = airedLately()
         // Your 30 most recently watched shows, and any older one with an episode out since you last watched it.
         val recent = watched.sortedByDescending { it.optString("last_watched_at") }
+        loadNextShows(prefs)
+        fun traktOf(o: JSONObject) = o.optJSONObject("show")?.optJSONObject("ids")?.optInt("trakt") ?: 0
         val newSince = recent.drop(30).filter { o ->
-            val t = aired[o.optJSONObject("show")?.optJSONObject("ids")?.optInt("trakt") ?: 0] ?: return@filter false
+            val t = aired[traktOf(o)] ?: return@filter false
             t > isoToMs(o.optString("last_watched_at"))
         }
+        // Older shows already found with a next episode (by the calendar earlier, or the weekly sweep): kept
+        // until you're caught up, so they don't drop out when the release leaves the calendar's reach.
+        val kept = recent.drop(30).filter { o -> o !in newSince && nextShows[traktOf(o)]?.third != null }
+        maybeSweep(recent.drop(30), hidden)
         val gate = Semaphore(6)
-        loadNextShows(prefs)
         val asked = java.util.concurrent.atomic.AtomicInteger()
         val started = System.currentTimeMillis()
         val out = coroutineScope {
-            (recent.take(30) + newSince).map { o ->
+            (recent.take(30) + newSince + kept).map { o ->
                 async {
                     val ids = o.optJSONObject("show")?.optJSONObject("ids") ?: return@async null
                     val tmdb = tmdbIdOf(ids) ?: return@async null
@@ -544,11 +560,57 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
                 }
             }.mapNotNull { it.await() }
         }
-        com.adamsbuilds.valflix.core.AppLog.i("trakt", "next episodes: ${asked.get()} of ${minOf(watched.size, 30) + newSince.size} shows asked" +
-            (if (newSince.isNotEmpty()) " (${newSince.size} older with new episodes out)" else "") + " (${System.currentTimeMillis() - started} ms)")
+        com.adamsbuilds.valflix.core.AppLog.i("trakt", "next episodes: ${asked.get()} of ${minOf(watched.size, 30) + newSince.size + kept.size} shows asked" +
+            (if (newSince.isNotEmpty()) " · ${newSince.size} older with new episodes out" else "") +
+            (if (kept.isNotEmpty()) " · ${kept.size} older kept from before" else "") + " (${System.currentTimeMillis() - started} ms)")
         nextCache = Triple(System.currentTimeMillis(), stamp, out)
         if (asked.get() > 0) saveNextShows(prefs)
         return out
+    }
+
+    /** Starts the weekly sweep (see [sweepFile]) when it's due; the rows don't wait for it. */
+    private fun maybeSweep(older: List<JSONObject>, hidden: Set<Int>) {
+        if (sweeping || older.isEmpty()) return
+        val last = runCatching { sweepFile(prefs).takeIf { it.exists() }?.readText()?.trim()?.toLong() }.getOrNull() ?: 0L
+        if (System.currentTimeMillis() - last < 7 * 24 * 3_600_000L) return
+        sweeping = true
+        sweepScope.launch {
+            val started = System.currentTimeMillis()
+            var asked = 0
+            var found = 0
+            var failed = 0
+            try {
+                for (o in older) {
+                    val ids = o.optJSONObject("show")?.optJSONObject("ids") ?: continue
+                    val tmdb = tmdbIdOf(ids) ?: continue
+                    if (tmdb in hidden) continue
+                    val traktId = ids.optInt("trakt")
+                    val lastWatched = o.optString("last_watched_at") + "|" + o.optInt("plays")
+                    // Asked lately already (it's in the rows): nothing to learn.
+                    val prev = nextShows[traktId]
+                    if (prev != null && prev.first == lastWatched && System.currentTimeMillis() - prev.second < 24 * 3_600_000L) continue
+                    val r = tGet("${api}shows/$traktId/progress/watched?hidden=false&specials=false", headers())
+                    asked++
+                    val p = r.obj()
+                    if (p == null) { if (++failed >= 5) break; continue }
+                    val entry = p.optJSONObject("next_episode")?.let { next ->
+                        RowEntry(MediaType.TV, tmdb, next.optInt("season"), next.optInt("number"), null, timeOf(o, "last_watched_at"))
+                    }
+                    if (entry != null) found++
+                    nextShows[traktId] = Triple(lastWatched, System.currentTimeMillis(), entry)
+                    // Gentle on Trakt: about two shows a second.
+                    kotlinx.coroutines.delay(500)
+                }
+                saveNextShows(prefs)
+                // Only counted as done when it got through; cut short, it tries again next time.
+                if (failed < 5) runCatching { sweepFile(prefs).writeText(System.currentTimeMillis().toString()) }
+                if (found > 0) nextCache = null
+                AppLog.i("trakt", "weekly check of older shows: $asked asked, $found with a next episode" +
+                    (if (failed >= 5) ", stopped early (Trakt didn't answer)" else "") + " (${(System.currentTimeMillis() - started) / 1000} s)")
+            } finally {
+                sweeping = false
+            }
+        }
     }
 
     override val rowKinds: Set<RowKind> = RowKind.entries.toSet()
