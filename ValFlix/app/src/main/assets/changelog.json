@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.1.132",
+    "date": "2026-12-21",
+    "notes": [
+      "New: mouse support. Click to open, hold the left button for a card's menu, drag rows and pages to move them, right-click to go back, and the wheel moves Home and the tabs a row at a time",
+      "New: with poster cards, you can hide the titles under posters (Settings › Appearance)",
+      "Fixed: a foreign film whose only English track is commentary now plays its main audio (with your foreign-audio subtitles) instead of the commentary"
+    ]
+  },
+  {
     "version": "0.1.131",
     "date": "2026-12-21",
     "notes": [
