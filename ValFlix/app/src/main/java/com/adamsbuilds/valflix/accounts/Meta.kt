@@ -409,6 +409,9 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
          */
         private fun sweepFile(prefs: Prefs) = java.io.File(prefs.filesDir, "trakt_sweep")
         @Volatile private var sweeping = false
+        /** Trakt refused its Up Next to this app: not asked again this run. */
+        @Volatile private var upNextRefused = false
+        @Volatile private var sampledUpNext = false
         /** Set by the rows: called when the weekly check found next episodes, so rows on screen reload. */
         @Volatile var onNextFound: (() -> Unit)? = null
         private val sweepScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
@@ -485,6 +488,47 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
     }
 
     /** The next episode of each show you've been watching lately (skipping shows you hid on Trakt). */
+    /**
+     * Trakt's Up Next (GET sync/progress/up_next): each show with its next episode (placed newest watched first here). Null when
+     * Trakt won't give it to this app or it failed (then it's worked out show by show as before); after a refusal
+     * (401/403/404/405/501) it isn't asked again until the app restarts.
+     */
+    private suspend fun upNext(hidden: Set<Int>): List<RowEntry>? {
+        if (upNextRefused) return null
+        val started = System.currentTimeMillis()
+        val out = mutableListOf<RowEntry>()
+        var page = 1
+        while (page <= 10) {
+            val r = tGet("${api}sync/progress/up_next?page=$page&limit=100", headers(), timeoutSec = 30)
+            if (r.code in listOf(401, 403, 404, 405, 501)) {
+                if (r.code != 401) upNextRefused = true
+                AppLog.i("trakt", "up next: Trakt didn't give it (${r.code}), worked out show by show instead")
+                return null
+            }
+            val items = r.arr()?.objects()
+            if (items == null) {
+                AppLog.w("trakt", "up next: couldn't read page $page (${r.code}), worked out show by show instead")
+                return null
+            }
+            if (page == 1 && !sampledUpNext && items.isNotEmpty()) {
+                sampledUpNext = true
+                AppLog.i("trakt", "up next sample: " + items.first().toString().take(400))
+            }
+            items.forEach { o ->
+                val tmdb = tmdbIdOf(o.optJSONObject("show")?.optJSONObject("ids")) ?: return@forEach
+                if (tmdb in hidden) return@forEach
+                val p = o.optJSONObject("progress") ?: return@forEach
+                val next = p.optJSONObject("next_episode") ?: return@forEach
+                out += RowEntry(MediaType.TV, tmdb, next.optInt("season"), next.optInt("number"), null, isoToMs(p.optString("last_watched_at")))
+            }
+            if (items.size < 100) break
+            page++
+        }
+        val list = out.distinctBy { it.id }.sortedByDescending { it.at }
+        AppLog.i("trakt", "next episodes: ${list.size} from Trakt's Up Next ($page page${if (page == 1) "" else "s"}, ${System.currentTimeMillis() - started} ms)")
+        return list
+    }
+
     /** See [airedCache]: three 33-day calendar pages (Trakt's most), up to now. */
     private suspend fun airedLately(): Map<Int, Long> {
         airedCache?.let { (at, m) -> if (System.currentTimeMillis() - at < 6 * 3_600_000L) return m }
@@ -518,6 +562,12 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         val hidden = allPages("users/hidden/progress_watched?type=show", perPage = 250)?.objects().orEmpty()
             .mapNotNull { tmdbIdOf(it.optJSONObject("show")?.optJSONObject("ids")) }.toSet() +
             droppedKeys().orEmpty().mapNotNull { it.removePrefix("t:").toIntOrNull() }
+        // Trakt's own Up Next (its newer API): one list, as Trakt's site has it. Worked out here only when
+        // Trakt doesn't give it (not open to this app, or it failed).
+        upNext(hidden)?.let { list ->
+            nextCache = Triple(System.currentTimeMillis(), stamp, list)
+            return list
+        }
         val watched = allPages("sync/watched/shows?extended=noseasons")?.objects() ?: return emptyList()
         val aired = airedLately()
         // Your 30 most recently watched shows, and any older one with an episode out since you last watched it.
