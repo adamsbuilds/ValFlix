@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.1.134",
+    "date": "2026-12-22",
+    "notes": [
+      "Continue Watching and Next Episode: shows you'd caught up on now come back when a new season or episode comes out, however long ago you last watched them (Trakt and WeTrakr; Simkl and MDBList now check for new episodes more often)",
+      "A newly released episode moves its show to the front of Continue Watching and Next Episode on release day. Whatever you watch after that still comes first",
+      "Simkl: anime films (like Spirited Away or Akira) now show as films with their right title, and can be marked unwatched"
+    ]
+  },
+  {
     "version": "0.1.133",
     "date": "2026-12-22",
     "notes": [
