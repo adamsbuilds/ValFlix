@@ -558,8 +558,11 @@ private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit, onRate: () ->
             })
             // Continue Watching, Next Episode, Movies in Progress: Drop takes it out of them (and marks it
             // dropped on the watch provider where it can) until it's played again.
+            // The menu closes at once and the answer comes as a toast: run outside the menu, so closing it (or
+            // the row reloading under it) doesn't cut the request off.
             if (t.context.direct && item.id > 0) PillButton(if (item.type == MediaType.MOVIE) "Drop movie" else "Drop show", onClick = {
-                scope.launch {
+                CardMenu.close()
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main).launch {
                     val sent = graph.providers.drops.drop(provider, item.type, item.id)
                     UiCache.clear()
                     done(when (sent) {
