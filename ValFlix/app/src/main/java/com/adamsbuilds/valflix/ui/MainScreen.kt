@@ -337,12 +337,12 @@ private fun BrowseTab(key: String, grabFocus: Boolean = false, onGrabbed: () -> 
                 newItems.any { it.key() == card.key() } -> Unit
                 // An endless row you'd scrolled past its first batch: the reload only has that first batch,
                 // so the row you're in is kept as it was (it catches up next time) rather than cut short under you,
-                // less any card taken out from the long-press menu (dropped, hidden), which goes at once.
+                // less anything dropped from the long-press menu (Continue Watching and friends), which goes now.
                 oldShelf?.feed != null && newShelf != null && focusIndex >= newItems.size -> {
                     val feed = oldShelf.feed
-                    feed.items.removeAll { it.key() in Rows.gone }
+                    if (oldShelf.direct) feed.items.removeAll { graph.providers.drops.droppedAt(it.type, it.id) != null }
                     swapped = loaded.map { if (it.title == row) oldShelf else it }
-                    if (card.key() in Rows.gone && feed.items.isNotEmpty()) {
+                    if (feed.items.isNotEmpty() && feed.items.none { it.key() == card.key() }) {
                         val at = focusIndex.coerceAtMost(feed.items.lastIndex)
                         restoreKey = feed.items[at].key(); restoreRow = row
                         restoreIndex = at; restoreFirstVisible = -1; restoreDone = false
@@ -376,6 +376,31 @@ private fun BrowseTab(key: String, grabFocus: Boolean = false, onGrabbed: () -> 
         if (hero == null) hero = loaded.firstOrNull { it.items.isNotEmpty() }?.items?.firstOrNull()
         // A reload's card may be gone (cleared from Continue Watching and its row now empty): don't keep waiting for it.
         if (reloading && restoreKey != null && !restoreDone) launch { delay(1_500); if (!restoreDone) restoreDone = true }
+    }
+    // Hide from Home: the title's card leaves the browse and recommendation rows on screen at once, without
+    // loading them again. If focus was on it, the card now in its place takes focus.
+    var hiddenSeen by remember(key) { mutableStateOf(Rows.hiddenVersion) }
+    LaunchedEffect(key, Rows.hiddenVersion) {
+        if (Rows.hiddenVersion == hiddenSeen) return@LaunchedEffect
+        hiddenSeen = Rows.hiddenVersion
+        delay(250) // the menu closes first
+        val hidden = graph.prefs.hiddenTitles.toSet()
+        val row = focusRow
+        val card = hero?.key()
+        val list = shelves ?: return@LaunchedEffect
+        val after = list.map { s ->
+            if (!s.hideable) return@map s
+            s.feed?.items?.removeAll { it.key() in hidden }
+            s.copy(items = s.items.filter { it.key() !in hidden })
+        }
+        val left = after.firstOrNull { it.title == row && it.hideable }?.let { it.feed?.items ?: it.items }
+        if (tvLayout && card != null && card in hidden && !left.isNullOrEmpty()) {
+            val at = focusIndex.coerceIn(0, left.lastIndex)
+            restoreKey = left[at].key(); restoreRow = row
+            restoreIndex = at; restoreFirstVisible = -1; restoreDone = false
+        }
+        shelves = after
+        com.adamsbuilds.valflix.core.AppLog.i("rows", "hidden from Home: its card taken out of the rows on screen")
     }
     // Logo, runtime and genres for the hero once focus rests on an item (TV only; touch screens have no hero).
     // Keyed by the card's episode too: the same show's episode card in another row (Next Episode below

@@ -203,12 +203,6 @@ private val ANIME_ROWS = listOf(
  * ("tmdb:<path>" or "tx:<name>").
  */
 object Rows {
-    /**
-     * Cards taken out of rows from the long-press menu (dropped, hidden from Home), by card key. A reload keeps a row
-     * you'd scrolled deep into as it was (it only has the first batch), so these are taken out of that kept row.
-     */
-    val gone: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
-
     init {
         // The weekly check of older shows (Trakt) found next episodes: Continue Watching / Next Episode reload.
         com.adamsbuilds.valflix.accounts.Trakt.onNextFound = { invalidatePersonal() }
@@ -762,13 +756,14 @@ object Rows {
             val entries = merged(kinds.map { graph.personal.load(it) })
             val listMs = System.currentTimeMillis() - t0
             val loadAll = if (kinds.any { it in growingKinds }) suspend { merged(kinds.map { graph.personal.loadAll(it) }) } else null
-            val rowKeep = if (id in setOf("recs_movies", "recs_shows", "anime_recs")) withoutHidden(graph, keep) else keep
+            val hideable = id in setOf("recs_movies", "recs_shows", "anime_recs")
+            val rowKeep = if (hideable) withoutHidden(graph, keep) else keep
             // Sorted (Sort By): the whole row in that order.
             val sorted = isSortable(id) && sortOf(graph.prefs, id).isNotBlank()
             val from = graph.providers.current.name
             val shelf = if (sorted) entryShelf(title, sortEntries(graph, id, loadAll?.invoke() ?: entries), null, cardsFor(graph, id), rowKeep, landscape = id in episodeRows, direct = id in directRows, listMs = listMs, service = from)
             else entryShelf(title, entries, loadAll, cardsFor(graph, id), rowKeep, landscape = id in episodeRows, direct = id in directRows, listMs = listMs, service = from)
-            return listOf(shelf.copy(sortKey = id.takeIf { isSortable(it) })).also { UiCache.put(key, it) }
+            return listOf(shelf.copy(sortKey = id.takeIf { isSortable(it) }, hideable = hideable)).also { UiCache.put(key, it) }
         }
         serviceRow(graph, id)?.let { (tracker, row) ->
             val kinds = kindsOf(row) ?: return emptyList()
@@ -879,7 +874,7 @@ object Rows {
             var first = pager.next()
             // A row that came up short after filtering gets a second batch straight away.
             if (first.size in 1..11) first = first + pager.next()
-            val shelf = Shelf(title, first, def.paths.first(), feed = RowFeed(first) { pager.next() })
+            val shelf = Shelf(title, first, def.paths.first(), feed = RowFeed(first) { pager.next() }, hideable = true)
             return listOf(shelf).also { UiCache.put(key, it) }
         }
         return emptyList()
@@ -931,6 +926,12 @@ object Rows {
     /** Ticks whenever personal rows were dropped, so open pages reload them. */
     var version by androidx.compose.runtime.mutableIntStateOf(0)
         private set
+
+    /** Ticks when a title was hidden with Hide from Home, so open pages take its card out at once (nothing is loaded again). */
+    var hiddenVersion by androidx.compose.runtime.mutableIntStateOf(0)
+        private set
+
+    fun titleHidden() { hiddenVersion++ }
 
     /** Open pages load their rows again (a cloud row's cards changed); cached rows come straight back. */
     fun reload() { version++ }

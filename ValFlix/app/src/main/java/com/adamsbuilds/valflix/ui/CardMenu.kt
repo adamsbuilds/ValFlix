@@ -562,7 +562,6 @@ private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit, onRate: () ->
             // the row reloading under it) doesn't cut the request off.
             if (t.context.direct && item.id > 0) PillButton(if (item.type == MediaType.MOVIE) "Drop movie" else "Drop show", onClick = {
                 CardMenu.close()
-                Rows.gone += item.key()
                 kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main).launch {
                     val sent = graph.providers.drops.drop(provider, item.type, item.id)
                     UiCache.clear()
@@ -643,8 +642,8 @@ private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit, onRate: () ->
             val hidden = key in graph.prefs.hiddenTitles
             PillButton(if (hidden) "Show in rows again" else "Hide from Home", onClick = {
                 graph.prefs.hiddenTitles = if (hidden) graph.prefs.hiddenTitles - key else graph.prefs.hiddenTitles + key
-                if (hidden) Rows.gone -= item.key() else Rows.gone += item.key()
                 UiCache.clear()
+                if (!hidden) Rows.titleHidden()
                 Toast.makeText(
                     context,
                     if (hidden) "${item.title} can show in your rows again" else "${item.title} won't show in your rows. Settings › Appearance › Hidden titles brings it back",
