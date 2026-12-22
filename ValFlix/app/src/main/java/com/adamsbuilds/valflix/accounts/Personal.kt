@@ -92,6 +92,7 @@ class PersonalRows(private val prefs: Prefs, private val tmdb: Tmdb, private val
      * whichever service said what's next (some name the coming episode before it's out). Part-watched
      * episodes always stay. If TMDb can't be asked, the card stays.
      */
+    /** Next episodes that have aired, each placed by the newer of last watched and its air date. */
     private suspend fun airedOnly(kind: RowKind, all: List<RowEntry>): List<RowEntry> {
         if (kind != RowKind.CONTINUE && kind != RowKind.SHOWS_NEXT) return all
         val today = java.time.LocalDate.now().toString()
@@ -101,7 +102,12 @@ class PersonalRows(private val prefs: Prefs, private val tmdb: Tmdb, private val
                     if (e.type != MediaType.TV || e.progress != null || e.season == null || e.episode == null) return@async e
                     val ep = runCatching { tmdb.season(e.tmdbId, e.season) }.getOrNull() ?: return@async e
                     val date = ep.firstOrNull { it.number == e.episode }?.airDate
-                    if (date.isNullOrBlank() || date > today) null else e
+                    if (date.isNullOrBlank() || date > today) return@async null
+                    // Placed by whichever is newer: when you last watched the show, or when this episode came out
+                    // (a new season of a show you'd caught up on moves up on release day; anything you watch
+                    // after that still goes in front of it).
+                    val aired = runCatching { java.time.LocalDate.parse(date).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli() }.getOrNull()
+                    if (aired != null && aired > e.at) e.copy(at = aired) else e
                 }
             }.mapNotNull { it.await() }
         }

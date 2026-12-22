@@ -1,5 +1,6 @@
 package com.adamsbuilds.valflix.accounts
 
+import kotlinx.coroutines.sync.withPermit
 import com.adamsbuilds.valflix.core.AppLog
 import com.adamsbuilds.valflix.core.Http
 import com.adamsbuilds.valflix.core.HttpResult
@@ -794,7 +795,17 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         val watchingNow = st.watching.toList()
         val shows = watchingNow.ifEmpty { eps.entries.sortedByDescending { it.value.values.maxOrNull() ?: 0L }.map { it.key } }
             .sortedByDescending { eps[it]?.values?.maxOrNull() ?: 0L }
-        shows.take(40).map { show ->
+        // Your 40 most recently watched shows, and any older one whose newest episode (TMDb) came out after
+        // you last watched it: a new season of a show you'd caught up on long ago.
+        val gate = kotlinx.coroutines.sync.Semaphore(6)
+        val older = shows.drop(40).map { show ->
+            async {
+                val last = eps[show]?.values?.maxOrNull() ?: return@async null
+                val aired = lastAiredOf(show) { gate.withPermit { runCatching { tmdb.details(MediaType.TV, show) }.getOrNull() } } ?: return@async null
+                show.takeIf { aired > last }
+            }
+        }.mapNotNull { it.await() }
+        (shows.take(40) + older).map { show ->
             async {
                 val seen = eps[show].orEmpty()
                 val furthest = seen.keys.mapNotNull { k -> k.split(":").let { p -> p.getOrNull(0)?.toIntOrNull()?.let { s -> p.getOrNull(1)?.toIntOrNull()?.let { e -> s to e } } } }
@@ -805,6 +816,19 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
                 RowEntry(MediaType.TV, show, next.season, next.number, null, seen.values.maxOrNull() ?: 0L)
             }
         }.mapNotNull { it.await() }
+    }
+
+    /** Each older show's newest aired episode (as ms, start of its air day), worked out at most every 12 hours. */
+    private val lastAired = java.util.concurrent.ConcurrentHashMap<Int, Pair<Long, Long?>>()
+
+    private suspend fun lastAiredOf(show: Int, details: suspend () -> com.adamsbuilds.valflix.tmdb.Details?): Long? {
+        lastAired[show]?.let { (at, v) -> if (System.currentTimeMillis() - at < 12 * 3_600_000L) return v }
+        val d = details() ?: return null
+        val v = d.lastAired?.airDate?.takeIf { it.isNotBlank() }?.let {
+            runCatching { java.time.LocalDate.parse(it).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli() }.getOrNull()
+        }
+        lastAired[show] = System.currentTimeMillis() to v
+        return v
     }
 
     /** The Watchlist: WeTrakr's "Planning" list, in WeTrakr's order. */
