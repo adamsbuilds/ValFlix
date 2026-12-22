@@ -452,6 +452,24 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
         return oneByOne(movies, episodes, done)
     }
 
+    /**
+     * Drop: PunchPlay's title status (Dropped; un-dropping sets Watching), for movies and shows, through
+     * the same bulk write as history. PunchPlay's own Continue Watching leaves dropped titles out; drops
+     * made elsewhere aren't read back (ValFlix keeps its own note of the ones it made).
+     */
+    override suspend fun setDropped(type: MediaType, tmdbId: Int, dropped: Boolean): Boolean? {
+        if (!linked) return false
+        val row = JSONObject().put("kind", if (type == MediaType.MOVIE) "movie" else "show").put("tmdb_id", tmdbId)
+            .put("show_status", if (dropped) "DROPPED" else "WATCHING")
+        val r = send("POST", "sync/ratings", JSONObject().put("items", JSONArray().put(row)),
+            mapOf("Idempotency-Key" to "vf-" + java.util.UUID.randomUUID().toString()))
+        val status = r.obj()?.optJSONArray("results")?.optJSONObject(0)?.optString("status").orEmpty()
+        val ok = r.ok && (status.isBlank() || status in OK_STATUSES)
+        if (!ok) AppLog.w("punchplay", "${if (dropped) "drop" else "un-drop"} ${row.optString("kind")} $tmdbId -> HTTP ${r.code} ${status.ifBlank { r.body.take(160) }}")
+        changed()
+        return ok
+    }
+
     /** The older way: one movie, or one show's season, a request (with the title's name, from TMDb). */
     private suspend fun oneByOne(movies: Map<Int, Long>, episodes: Map<Int, Map<String, Long>>, done: (Int) -> Unit): Boolean {
         var sent = 0

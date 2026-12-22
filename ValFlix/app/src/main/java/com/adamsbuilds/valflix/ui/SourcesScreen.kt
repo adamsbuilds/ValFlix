@@ -131,10 +131,10 @@ fun SourcesScreen(
     var autoLaunchedHash by remember { mutableStateOf<String?>(null) }
     // The playing source was started for you (Autoplay / Remember source), not picked from the list.
     var startedAutomatically by remember { mutableStateOf(false) }
-    // Static while loading: old-TV static covers this screen while Autoplay works, and goes the moment
-    // you'd need the list (nothing fits, nothing plays, autoplay gives up, or you're back from a film).
+    // Loading page: covers this screen while Autoplay works, and goes the moment you'd need the list
+    // (nothing fits, nothing plays, autoplay gives up, OK pressed on it, or you're back from a film).
     var tvStatic by remember {
-        mutableStateOf(graph.prefs.staticLoading && ((graph.prefs.autoplay && !choose) || autoStart) && playCloud == null)
+        mutableStateOf(graph.prefs.loadingPage && ((graph.prefs.autoplay && !choose) || autoStart) && playCloud == null)
     }
 
     // Remember source: which source was played last for this movie / episode.
@@ -399,8 +399,17 @@ fun SourcesScreen(
             }
         }
 
-        // Static while loading: only the static, so nothing hidden under it can be pressed (Back still works).
-        if (tvStatic) TvStatic(Modifier.fillMaxSize()) else {
+        // Loading page: only the page, so nothing hidden under it can be pressed (Back still cancels).
+        // OK on it stops Autoplay and shows the list.
+        if (tvStatic) LoadingPage(Tmdb.img(item.backdropPath, "w1280"), item.title, subtitle.orEmpty(), onChoose = {
+            resolveJob?.cancel()
+            resolving = null
+            autoIndex = -1
+            autoplayed = true
+            autoplayWaiting = false
+            tvStatic = false
+            com.adamsbuilds.valflix.core.AppLog.i("resolve", "autoplay: stopped from the loading page, showing the list")
+        }) else {
             Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = l.edge, vertical = l.safeV)) {
                 if (l.isPhone) {
                     left()

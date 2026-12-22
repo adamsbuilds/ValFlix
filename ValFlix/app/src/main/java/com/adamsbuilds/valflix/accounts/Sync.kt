@@ -47,6 +47,14 @@ interface WatchTracker {
     /** Playback left before anything worth recording: a session [playing] opened is dropped. */
     suspend fun dropLive(event: WatchEvent) {}
 
+    // ---- Drop (Continue Watching / Next Episode › Drop; see [Drops]) ----
+
+    /** Drops ([dropped] true) or un-drops a show or movie on the service. True when taken; null when it has no drop for that kind. */
+    suspend fun setDropped(type: MediaType, tmdbId: Int, dropped: Boolean): Boolean? = null
+
+    /** What's dropped on the service, as "m:<tmdb>" / "t:<tmdb>" (null: no drops read from it). */
+    suspend fun droppedKeys(): Set<String>? = null
+
     // ---- What's watched, for check marks and progress bars (null = couldn't tell) ----
 
     /** TMDb ids of every watched movie. */

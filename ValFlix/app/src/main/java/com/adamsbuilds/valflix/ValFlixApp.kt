@@ -123,7 +123,7 @@ class AppGraph(context: Context) {
     val watch = WatchState(prefs, providers, tmdb)
     /** Exact air times for upcoming episodes (TVmaze, else Trakt or Simkl; TMDb only has dates). */
     val airTimes = com.adamsbuilds.valflix.accounts.AirTimes(trakt, simkl, providers, tmdb)
-    val personal = PersonalRows(prefs, tmdb) { providers.current }
+    val personal = PersonalRows(prefs, tmdb, providers.drops) { providers.current }
     /** Favorites (this device only), shown in Library. */
     val favorites = com.adamsbuilds.valflix.core.Favorites(prefs)
     val collectionFavorites = com.adamsbuilds.valflix.core.CollectionFavorites(prefs)

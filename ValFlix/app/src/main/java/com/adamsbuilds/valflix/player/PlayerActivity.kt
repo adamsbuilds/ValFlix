@@ -221,7 +221,10 @@ class PlayerActivity : ComponentActivity() {
         meta = intent.getStringExtra("meta") ?: ""
         trailer = intent.getBooleanExtra("trailer", false)
         autoplay = intent.getBooleanExtra("autoplay", false)
-        osd.tvStatic = autoplay && !trailer && graph.prefs.staticLoading
+        if (autoplay && !trailer && graph.prefs.loadingPage) {
+            val backdrop = meta.split("|").getOrNull(3)?.takeIf { it.isNotBlank() }
+            osd.loading = Triple(title, subtitle, com.adamsbuilds.valflix.tmdb.Tmdb.img(backdrop, "w1280"))
+        }
         playUrl = url
         firstUrl = url
         if (!trailer) playingVia = graph.sources.lastVia
@@ -354,7 +357,9 @@ class PlayerActivity : ComponentActivity() {
             Box(Modifier.fillMaxSize().background(Color.Black)) {
                 AndroidView({ view }, Modifier.fillMaxSize())
                 PlayerOverlay(osd, actions)
-                if (osd.tvStatic) com.adamsbuilds.valflix.ui.TvStatic(Modifier.fillMaxSize())
+                osd.loading?.let { (t, line, art) ->
+                    com.adamsbuilds.valflix.ui.LoadingPage(art, t, line, onChoose = { chooseSourceWhileLoading() })
+                }
             }
         }
         hideSystemBars()
@@ -437,11 +442,11 @@ class PlayerActivity : ComponentActivity() {
             }
 
             // The picture is up: the static goes (it also goes once it's really playing, whichever comes first).
-            override fun onRenderedFirstFrame() { osd.tvStatic = false }
+            override fun onRenderedFirstFrame() { osd.loading = null }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 osd.playing = isPlaying
-                if (isPlaying) osd.tvStatic = false
+                if (isPlaying) osd.loading = null
                 // Really playing for the first time: Now Playing starts.
                 if (isPlaying && liveSent == null) liveUpdate()
                 // Paused: keep the controls up.
@@ -1313,6 +1318,13 @@ class PlayerActivity : ComponentActivity() {
                 setDefaultRequestProperties(mapOf("Authorization" to graph.easynews.authHeader()))
             }
         }
+
+    /** OK on the loading page: back to the source list, with Autoplay stopped there (not a failure, not Back). */
+    private fun chooseSourceWhileLoading() {
+        AppLog.i("player", "loading page: OK, back to the source list")
+        osd.loading = null
+        finish()
+    }
 
     /** Back out of the player (not a failure): with Autoplay the sources list is skipped on the way out. */
     private fun closeByBack() {
@@ -2647,6 +2659,13 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun onKey(code: Int, repeat: Int) {
+        // Loading page: Back cancels, OK stops Autoplay and shows the source list.
+        if (osd.loading != null) {
+            val back = code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE
+            val ok = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER
+            if (repeat == 0 && back) closeByBack() else if (repeat == 0 && ok) chooseSourceWhileLoading()
+            return
+        }
         val p = player ?: return
         // Casting (phones): Back leaves the player (the TV carries on), or closes the device list.
         if (osd.casting != null || osd.castOpen) {

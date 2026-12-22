@@ -606,10 +606,10 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                 item(key = "p:auto") {
                     SettingRow("Autoplay", if (prefs.autoplay) "On" else "Off", detail = "Plays the best source; if one fails it quietly moves on to the next") { prefs.autoplay = !prefs.autoplay }
                 }
-                if (prefs.autoplay) item(key = "play:static") {
-                    val on = prefs.staticLoading
-                    SettingRow("Static while loading", if (on) "On" else "Off", detail = "Old-TV static fills the screen while Autoplay finds and starts a file, instead of the source list") {
-                        prefs.set("play.static_loading", !on)
+                if (prefs.autoplay) item(key = "play:loading") {
+                    val on = prefs.loadingPage
+                    SettingRow("Loading page", if (on) "On" else "Off", detail = "While Autoplay finds and starts a file, show a loading page instead of the source list (OK on it shows the list)") {
+                        prefs.set("play.loading_page", !on)
                     }
                 }
                 // Autoplay's own limits: it plays within these, while the list (and Choose source) can still show more.

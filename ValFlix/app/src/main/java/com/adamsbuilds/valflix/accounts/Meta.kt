@@ -471,8 +471,10 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
             val age = System.currentTimeMillis() - at
             if (age < 90_000 || (stamp != null && stamp == was && age < 3_600_000L)) return list
         }
+        // Hidden from progress (Trakt's older way) and dropped (its current one): both left out.
         val hidden = allPages("users/hidden/progress_watched?type=show", perPage = 250)?.objects().orEmpty()
-            .mapNotNull { tmdbIdOf(it.optJSONObject("show")?.optJSONObject("ids")) }.toSet()
+            .mapNotNull { tmdbIdOf(it.optJSONObject("show")?.optJSONObject("ids")) }.toSet() +
+            droppedKeys().orEmpty().mapNotNull { it.removePrefix("t:").toIntOrNull() }
         val watched = allPages("sync/watched/shows?extended=noseasons")?.objects() ?: return emptyList()
         val gate = Semaphore(6)
         loadNextShows(prefs)
@@ -889,6 +891,32 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         val r = tPost("${api}sync/history/remove", historyBody(type, tmdbId, season, episode), headers())
         if (!r.ok) com.adamsbuilds.valflix.core.AppLog.w("trakt", "POST sync/history/remove -> HTTP ${r.code} ${r.body.take(160)}")
         if (r.ok && type == MediaType.TV) nextChanged(tmdbId)
+        return r.ok
+    }
+
+    // ---- Drop: Trakt drops shows only (users/hidden/dropped); a movie is kept on the device ----
+
+    @Volatile private var droppedCache: Pair<Long, Set<String>>? = null
+
+    override suspend fun droppedKeys(): Set<String>? {
+        if (!linked) return null
+        droppedCache?.let { (at, keys) -> if (System.currentTimeMillis() - at < 10 * 60_000L) return keys }
+        val rows = allPages("users/hidden/dropped?type=show", perPage = 250) ?: return droppedCache?.second
+        val keys = rows.objects().mapNotNull { tmdbIdOf(it.optJSONObject("show")?.optJSONObject("ids")) }.map { "t:$it" }.toSet()
+        droppedCache = System.currentTimeMillis() to keys
+        return keys
+    }
+
+    override suspend fun setDropped(type: MediaType, tmdbId: Int, dropped: Boolean): Boolean? {
+        if (type != MediaType.TV) return null
+        if (!linked) return false
+        ensureFresh()
+        val body = JSONObject().put("shows", JSONArray().put(JSONObject().put("ids", JSONObject().put("tmdb", tmdbId))))
+        val path = "users/hidden/dropped" + if (dropped) "" else "/remove"
+        val r = tPost("$api$path", body.toString(), headers())
+        if (!r.ok) com.adamsbuilds.valflix.core.AppLog.w("trakt", "POST $path -> HTTP ${r.code} ${r.body.take(160)}")
+        droppedCache = null
+        nextChanged(tmdbId)
         return r.ok
     }
 

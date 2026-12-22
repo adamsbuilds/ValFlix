@@ -58,6 +58,9 @@ class WatchProviders(
     /** Where a watched change goes: the watch provider only. */
     fun writeTargets(): List<WatchTracker> = listOf(current)
 
+    /** Dropped shows and movies (Continue Watching / Next Episode › Drop). */
+    val drops = Drops(prefs)
+
     /**
      * Call after [id] was linked. Makes it the provider when it's the only linked service and returns
      * false; returns true when another service is already linked, so the user should be asked.
@@ -132,6 +135,10 @@ class WatchProviders(
         writeTargets().forEach { t ->
             val ok = runCatching { t.scrobble(event) }.getOrDefault(false)
             note(t, "stopped ${what(event.type, event.tmdbId, event.season, event.episode)} at $pct", ok)
+        }
+        // Played again: a dropped show or movie isn't dropped any more.
+        runCatching {
+            if (drops.isDropped(current, event.type, event.tmdbId)) drops.undrop(current, event.type, event.tmdbId, "played again")
         }
     }
 
