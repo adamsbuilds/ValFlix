@@ -524,7 +524,7 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
             if (items.size < 100) break
             page++
         }
-        val list = out.distinctBy { it.id }.sortedByDescending { it.at }
+        val list = out.distinctBy { it.tmdbId }.sortedByDescending { it.at }
         AppLog.i("trakt", "next episodes: ${list.size} from Trakt's Up Next ($page page${if (page == 1) "" else "s"}, ${System.currentTimeMillis() - started} ms)")
         return list
     }
