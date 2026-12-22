@@ -378,6 +378,13 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
          * show stayed in Next Episode and Continue Watching with the episode just marked).
          */
         private val staleNext: MutableSet<Int> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+        /**
+         * Episodes that aired lately for your shows (Trakt's "my shows" calendar, the last ~99 days): each show's
+         * newest one, by Trakt show id. Kept 6 hours. With it, a show you'd caught up on long ago whose new
+         * season is out is asked about too, not only your 30 most recently watched.
+         */
+        @Volatile private var airedCache: Pair<Long, Map<Int, Long>>? = null
         fun nextChanged(tmdbId: Int) { staleNext += tmdbId; nextCache = null }
 
         /**
@@ -465,6 +472,29 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
     }
 
     /** The next episode of each show you've been watching lately (skipping shows you hid on Trakt). */
+    /** See [airedCache]: three 33-day calendar pages (Trakt's most), up to now. */
+    private suspend fun airedLately(): Map<Int, Long> {
+        airedCache?.let { (at, m) -> if (System.currentTimeMillis() - at < 6 * 3_600_000L) return m }
+        val now = System.currentTimeMillis()
+        val today = java.time.LocalDate.now(java.time.ZoneOffset.UTC)
+        val out = HashMap<Int, Long>()
+        var ok = false
+        for (i in 3 downTo 1) {
+            val start = today.minusDays(33L * i - 1)
+            val r = tGet("${api}calendars/my/shows/$start/33", headers())
+            val items = r.arr()?.objects() ?: continue
+            ok = true
+            items.forEach { o ->
+                val id = o.optJSONObject("show")?.optJSONObject("ids")?.optInt("trakt") ?: return@forEach
+                if (o.optJSONObject("episode")?.optInt("season", 0) == 0) return@forEach
+                val t = isoToMs(o.optString("first_aired"))
+                if (t in 1..now && t > (out[id] ?: 0L)) out[id] = t
+            }
+        }
+        if (ok) airedCache = now to out
+        return out
+    }
+
     private suspend fun nextEpisodes(): List<RowEntry> {
         val stamp = nextStamp.current()
         nextCache?.let { (at, was, list) ->
@@ -476,12 +506,19 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
             .mapNotNull { tmdbIdOf(it.optJSONObject("show")?.optJSONObject("ids")) }.toSet() +
             droppedKeys().orEmpty().mapNotNull { it.removePrefix("t:").toIntOrNull() }
         val watched = allPages("sync/watched/shows?extended=noseasons")?.objects() ?: return emptyList()
+        val aired = airedLately()
+        // Your 30 most recently watched shows, and any older one with an episode out since you last watched it.
+        val recent = watched.sortedByDescending { it.optString("last_watched_at") }
+        val newSince = recent.drop(30).filter { o ->
+            val t = aired[o.optJSONObject("show")?.optJSONObject("ids")?.optInt("trakt") ?: 0] ?: return@filter false
+            t > isoToMs(o.optString("last_watched_at"))
+        }
         val gate = Semaphore(6)
         loadNextShows(prefs)
         val asked = java.util.concurrent.atomic.AtomicInteger()
         val started = System.currentTimeMillis()
         val out = coroutineScope {
-            watched.sortedByDescending { it.optString("last_watched_at") }.take(30).map { o ->
+            (recent.take(30) + newSince).map { o ->
                 async {
                     val ids = o.optJSONObject("show")?.optJSONObject("ids") ?: return@async null
                     val tmdb = tmdbIdOf(ids) ?: return@async null
@@ -507,7 +544,8 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
                 }
             }.mapNotNull { it.await() }
         }
-        com.adamsbuilds.valflix.core.AppLog.i("trakt", "next episodes: ${asked.get()} of ${minOf(watched.size, 30)} shows asked (${System.currentTimeMillis() - started} ms)")
+        com.adamsbuilds.valflix.core.AppLog.i("trakt", "next episodes: ${asked.get()} of ${minOf(watched.size, 30) + newSince.size} shows asked" +
+            (if (newSince.isNotEmpty()) " (${newSince.size} older with new episodes out)" else "") + " (${System.currentTimeMillis() - started} ms)")
         nextCache = Triple(System.currentTimeMillis(), stamp, out)
         if (asked.get() > 0) saveNextShows(prefs)
         return out
