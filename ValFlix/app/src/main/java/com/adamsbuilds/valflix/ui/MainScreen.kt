@@ -336,9 +336,17 @@ private fun BrowseTab(key: String, grabFocus: Boolean = false, onGrabbed: () -> 
                 // Still there: its card stays put (cards are kept by title), so focus is left alone.
                 newItems.any { it.key() == card.key() } -> Unit
                 // An endless row you'd scrolled past its first batch: the reload only has that first batch,
-                // so the row you're in is kept as it was (it catches up next time) rather than cut short under you.
+                // so the row you're in is kept as it was (it catches up next time) rather than cut short under you,
+                // less any card taken out from the long-press menu (dropped, hidden), which goes at once.
                 oldShelf?.feed != null && newShelf != null && focusIndex >= newItems.size -> {
+                    val feed = oldShelf.feed
+                    feed.items.removeAll { it.key() in Rows.gone }
                     swapped = loaded.map { if (it.title == row) oldShelf else it }
+                    if (card.key() in Rows.gone && feed.items.isNotEmpty()) {
+                        val at = focusIndex.coerceAtMost(feed.items.lastIndex)
+                        restoreKey = feed.items[at].key(); restoreRow = row
+                        restoreIndex = at; restoreFirstVisible = -1; restoreDone = false
+                    }
                 }
                 // Gone (cleared from Continue Watching, say): focus goes to the card now in its place.
                 newShelf != null && newItems.isNotEmpty() -> {

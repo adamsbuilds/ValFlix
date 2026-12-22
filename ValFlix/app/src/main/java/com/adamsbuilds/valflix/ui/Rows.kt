@@ -203,6 +203,12 @@ private val ANIME_ROWS = listOf(
  * ("tmdb:<path>" or "tx:<name>").
  */
 object Rows {
+    /**
+     * Cards taken out of rows from the long-press menu (dropped, hidden from Home), by card key. A reload keeps a row
+     * you'd scrolled deep into as it was (it only has the first batch), so these are taken out of that kept row.
+     */
+    val gone: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
     init {
         // The weekly check of older shows (Trakt) found next episodes: Continue Watching / Next Episode reload.
         com.adamsbuilds.valflix.accounts.Trakt.onNextFound = { invalidatePersonal() }
