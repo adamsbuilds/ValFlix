@@ -221,6 +221,7 @@ class PlayerActivity : ComponentActivity() {
         meta = intent.getStringExtra("meta") ?: ""
         trailer = intent.getBooleanExtra("trailer", false)
         autoplay = intent.getBooleanExtra("autoplay", false)
+        osd.tvStatic = autoplay && !trailer && graph.prefs.staticLoading
         playUrl = url
         firstUrl = url
         if (!trailer) playingVia = graph.sources.lastVia
@@ -353,6 +354,7 @@ class PlayerActivity : ComponentActivity() {
             Box(Modifier.fillMaxSize().background(Color.Black)) {
                 AndroidView({ view }, Modifier.fillMaxSize())
                 PlayerOverlay(osd, actions)
+                if (osd.tvStatic) com.adamsbuilds.valflix.ui.TvStatic(Modifier.fillMaxSize())
             }
         }
         hideSystemBars()
@@ -434,8 +436,12 @@ class PlayerActivity : ComponentActivity() {
                 }
             }
 
+            // The picture is up: the static goes (it also goes once it's really playing, whichever comes first).
+            override fun onRenderedFirstFrame() { osd.tvStatic = false }
+
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 osd.playing = isPlaying
+                if (isPlaying) osd.tvStatic = false
                 // Really playing for the first time: Now Playing starts.
                 if (isPlaying && liveSent == null) liveUpdate()
                 // Paused: keep the controls up.
