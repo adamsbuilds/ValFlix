@@ -40,14 +40,14 @@ data class RowEntry(
  * Builds personal rows from the watch provider (ValFlix's own resume points when that's ValFlix itself),
  * so they work with any provider, or none. [loadFrom] gives one service's own rows (offered separately in Appearance › Rows).
  */
-class PersonalRows(private val prefs: Prefs, private val tmdb: Tmdb, private val provider: () -> WatchTracker) {
+class PersonalRows(private val prefs: Prefs, private val tmdb: Tmdb, private val drops: Drops, private val provider: () -> WatchTracker) {
 
     suspend fun load(kind: RowKind): List<RowEntry> = coroutineScope {
         val p = provider()
         val fromProvider = async { rowOrRetry(p, kind) { p.row(kind) } }
         // ValFlix's own resume points only while it's the watch provider; otherwise the service's rows alone.
         val local = if (p is LocalTracker) runCatching { local(kind) }.getOrDefault(emptyList()) else emptyList()
-        arrange(kind, fromProvider.await() + local)
+        arrange(kind, fromProvider.await() + local, p)
     }
 
     /** The whole of a row from the watch provider, for scrolling past the first batch. */
@@ -55,16 +55,16 @@ class PersonalRows(private val prefs: Prefs, private val tmdb: Tmdb, private val
         val p = provider()
         val fromProvider = async { rowOrRetry(p, kind) { p.rowAll(kind) } }
         val local = if (p is LocalTracker) runCatching { local(kind) }.getOrDefault(emptyList()) else emptyList()
-        arrange(kind, fromProvider.await() + local)
+        arrange(kind, fromProvider.await() + local, p)
     }
 
     /** The whole of one service's own row. */
     suspend fun loadAllFrom(tracker: WatchTracker, kind: RowKind): List<RowEntry> =
-        arrange(kind, rowOrRetry(tracker, kind) { tracker.rowAll(kind) })
+        arrange(kind, rowOrRetry(tracker, kind) { tracker.rowAll(kind) }, tracker)
 
     /** One service's own row, without ValFlix's resume points mixed in. */
     suspend fun loadFrom(tracker: WatchTracker, kind: RowKind): List<RowEntry> =
-        arrange(kind, rowOrRetry(tracker, kind) { tracker.row(kind) })
+        arrange(kind, rowOrRetry(tracker, kind) { tracker.row(kind) }, tracker)
 
     /**
      * A row, tried a second time if the first try was cancelled by something else (a shared read begun by a
@@ -107,8 +107,11 @@ class PersonalRows(private val prefs: Prefs, private val tmdb: Tmdb, private val
         }
     }
 
-    private suspend fun arrange(kind: RowKind, all0: List<RowEntry>): List<RowEntry> {
-        val all = airedOnly(kind, all0)
+    private suspend fun arrange(kind: RowKind, all0: List<RowEntry>, tracker: WatchTracker): List<RowEntry> {
+        // Continue Watching, Next Episode, Movies in Progress: without what you dropped.
+        val undropped = if (kind == RowKind.CONTINUE || kind == RowKind.SHOWS_NEXT || kind == RowKind.MOVIES_IN_PROGRESS)
+            drops.filter(tracker, all0) else all0
+        val all = airedOnly(kind, undropped)
         return when (kind) {
             // Lists keep the account's order; everything else is newest first.
             RowKind.WATCHLIST_MOVIES, RowKind.WATCHLIST_SHOWS,

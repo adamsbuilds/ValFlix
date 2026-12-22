@@ -1079,6 +1079,29 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
     override suspend fun inWatchlist(type: MediaType, tmdbId: Int): Boolean? =
         if (!linked) null else planningEntries().any { it.type == type && it.tmdbId == tmdbId }
 
+    // ---- Drop: WeTrakr's Dropped status, movies and shows ----
+
+    @Volatile private var droppedCache: Pair<Long, Set<String>>? = null
+
+    override suspend fun droppedKeys(): Set<String>? {
+        if (!linked) return null
+        droppedCache?.let { (at, keys) -> if (System.currentTimeMillis() - at < 10 * 60_000L) return keys }
+        val movies = compact("sync/tracking/dropped/movies") ?: return droppedCache?.second
+        val shows = compact("sync/tracking/dropped/shows") ?: return droppedCache?.second
+        val keys = (movies.mapNotNull { tmdbOf(it) }.map { "m:$it" } + shows.mapNotNull { tmdbOf(it) }.map { "t:$it" }).toSet()
+        droppedCache = System.currentTimeMillis() to keys
+        return keys
+    }
+
+    override suspend fun setDropped(type: MediaType, tmdbId: Int, dropped: Boolean): Boolean? {
+        if (!linked) return false
+        val ok = if (dropped) took("drop", send("POST", "sync/tracking", batch(type, item(tmdbId, "dropped"))))
+        else took("un-drop", send("POST", "sync/tracking/remove", batch(type, item(tmdbId, "dropped"))))
+        droppedCache = null
+        if (ok && type == MediaType.TV) local { st -> if (dropped) st.watching -= tmdbId }
+        return ok
+    }
+
     override suspend fun addToWatchlist(type: MediaType, tmdbId: Int): Boolean {
         if (!linked) return false
         val ok = took("add to watchlist", send("POST", "sync/tracking", batch(type, item(tmdbId, "planning"))))

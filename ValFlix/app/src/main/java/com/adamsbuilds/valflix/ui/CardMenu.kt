@@ -556,6 +556,19 @@ private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit, onRate: () ->
                     done("Progress cleared")
                 }
             })
+            // Continue Watching, Next Episode, Movies in Progress: Drop takes it out of them (and marks it
+            // dropped on the watch provider where it can) until it's played again.
+            if (t.context.direct && item.id > 0) PillButton(if (item.type == MediaType.MOVIE) "Drop movie" else "Drop show", onClick = {
+                scope.launch {
+                    val sent = graph.providers.drops.drop(provider, item.type, item.id)
+                    UiCache.clear()
+                    done(when (sent) {
+                        true -> "${item.title} dropped on ${provider.name}. Play it again to bring it back"
+                        false -> "${item.title} dropped here, but ${provider.name} didn't take it. Play it again to bring it back"
+                        null -> "${item.title} dropped. Play it again to bring it back"
+                    })
+                }
+            })
             if (provider.hasWatchlist) {
                 val on = onWatchlist
                 PillButton(

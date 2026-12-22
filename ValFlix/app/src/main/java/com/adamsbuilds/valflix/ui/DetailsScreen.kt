@@ -474,6 +474,19 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                                 }
                             }, modifier = downToSeason)
                         }
+                        // Dropped (from Continue Watching / Next Episode, here or on the service): Un-drop brings it back.
+                        var dropped by remember(item.type, item.id, provider.id) { mutableStateOf(false) }
+                        LaunchedEffect(item.type, item.id, provider.id) {
+                            dropped = graph.providers.drops.isDropped(provider, item.type, item.id)
+                        }
+                        if (dropped) PillButton("Un-drop", onClick = {
+                            scope.launch {
+                                graph.providers.drops.undrop(provider, item.type, item.id, "Un-drop on the title page")
+                                dropped = false
+                                UiCache.clear()
+                                Toast.makeText(context, "${item.title} is back in your rows", Toast.LENGTH_SHORT).show()
+                            }
+                        }, modifier = downToSeason)
                         if (provider.hasWatchlist) {
                             val onList = inWatchlist == true
                             PillButton(

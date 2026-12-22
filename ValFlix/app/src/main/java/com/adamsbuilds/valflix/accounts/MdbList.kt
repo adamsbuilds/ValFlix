@@ -510,7 +510,39 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
         emptyList()
     }.orEmpty()
 
-    private fun changed() { watched.drop(); playback.drop(); upNext.drop(); activity.drop() }
+    private fun changed() { watched.drop(); playback.drop(); upNext.drop(); dropped.drop(); activity.drop() }
+
+    // ---- Drop: MDBList's Dropped flag, shows only (sync/dropped); a movie is kept on the device ----
+
+    private val dropped = Cached<Set<String>>(10 * 60_000L, activity)
+
+    override suspend fun droppedKeys(): Set<String>? = if (!linked) null else dropped.get {
+        val keys = HashSet<String>()
+        var cursor: String? = null
+        var pages = 0
+        do {
+            val r = get("sync/dropped?limit=1000" + (cursor?.let { "&cursor=${it.urlEncode()}" } ?: ""))
+            if (!r.ok) return@get null
+            val o = r.obj() ?: return@get null
+            o.optJSONArray("shows")?.objects()?.forEach { row ->
+                val ids = (row.optJSONObject("show") ?: row).optJSONObject("ids")
+                ids?.optInt("tmdb", 0)?.takeIf { it > 0 }?.let { keys += "t:$it" }
+            }
+            val pg = o.optJSONObject("pagination")
+            cursor = pg?.optString("next_cursor")?.takeIf { it.isNotBlank() && it != "null" && pg.optBoolean("has_more", true) }
+        } while (cursor != null && ++pages < 20)
+        keys
+    }
+
+    override suspend fun setDropped(type: MediaType, tmdbId: Int, dropped: Boolean): Boolean? {
+        if (type != MediaType.TV) return null
+        if (!linked) return false
+        val path = "sync/dropped" + if (dropped) "" else "/remove"
+        val r = post(path, JSONObject().put("shows", JSONArray().put(JSONObject().put("ids", JSONObject().put("tmdb", tmdbId)))))
+        if (!r.ok) AppLog.w("mdblist", "POST $path -> HTTP ${r.code} ${r.body.take(160)}")
+        changed()
+        return r.ok
+    }
 
     override suspend fun watchedMovieIds(): Set<Int>? = watchedLib()?.movies?.keys
 

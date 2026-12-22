@@ -647,6 +647,26 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
         return took("add $key $tmdbId to Plan to Watch", post("sync/add-to-list", JSONObject().put(key, JSONArray().put(o.put("to", "plantowatch"))))).also { changed() }
     }
 
+    // ---- Drop: Simkl's Dropped status for shows (anime too). Un-dropping a movie would have to pick
+    // another status for it (Plan to Watch or Completed), so a movie is kept on the device instead. ----
+
+    override suspend fun droppedKeys(): Set<String>? {
+        if (!linked) return null
+        val l = lib() ?: return null
+        return (l.movies.filter { it.optString("status") == "dropped" }.mapNotNull(::movieId).map { "m:$it" } +
+            l.shows.filter { it.optString("status") == "dropped" }.mapNotNull { showId(it) ?: tmdbIdOf(it.optJSONObject("anime")?.optJSONObject("ids")) }
+                .map { "t:$it" }).toSet()
+    }
+
+    override suspend fun setDropped(type: MediaType, tmdbId: Int, dropped: Boolean): Boolean? {
+        if (type != MediaType.TV) return null
+        if (!linked) return false
+        val (key, o) = item(type, tmdbId)
+        val to = if (dropped) "dropped" else "watching"
+        return took("move $key $tmdbId to ${if (dropped) "Dropped" else "Watching"}", post("sync/add-to-list", JSONObject().put(key, JSONArray().put(o.put("to", to)))))
+            .also { forceFull += listOf("shows", "anime"); changed() }
+    }
+
     override suspend fun rate(type: MediaType, tmdbId: Int, rating: Int?): Boolean =
         post("sync/ratings" + if (rating == null) "/remove" else "", ratingBody(type, tmdbId, rating)).ok
 
