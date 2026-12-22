@@ -67,6 +67,8 @@ data class Layout(
     val pageTitle: TextUnit,
     /** Height of the phone's status bar (0 on TVs); page tops sit below it. */
     val topInset: Dp = 0.dp,
+    /** Titles under poster cards (Settings › Appearance; on unless hidden there). */
+    val posterTitles: Boolean = true,
 )
 
 val LocalLayout = staticCompositionLocalOf { computeLayout(960, 540, tv = true, cardSize = 0, posters = false) }
@@ -137,7 +139,8 @@ fun ValFlixTheme(forceTv: Boolean? = null, content: @Composable () -> Unit) {
     val big = prefs?.cardBig ?: false
     val cardSize = if (posters) (if (big) 1 else 0) else (if (big) 2 else 1)
     val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val layout = computeLayout(config.screenWidthDp, config.screenHeightDp, tv, cardSize, posters).copy(topInset = statusBar)
+    val layout = computeLayout(config.screenWidthDp, config.screenHeightDp, tv, cardSize, posters)
+        .copy(topInset = statusBar, posterTitles = !(prefs?.posterTitlesHidden ?: false))
     MaterialTheme(
         colorScheme = darkColorScheme(
             primary = Color.White,

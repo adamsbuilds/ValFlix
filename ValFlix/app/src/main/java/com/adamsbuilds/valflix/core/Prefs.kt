@@ -105,6 +105,9 @@ class Prefs(context: Context) {
      */
     val progressRowsLandscape: Boolean get() = bool("ui.progress_landscape", true)
 
+    /** With poster cards: hide the title under each poster (off: shown, as before). */
+    val posterTitlesHidden: Boolean get() = bool("ui.poster_titles_hidden", false)
+
     /** Leave movies that aren't out yet out of rows and search (off: shown, as before). */
 
     /** Leave episodes that haven't aired yet out of a show's episode list (off: shown, as before). */

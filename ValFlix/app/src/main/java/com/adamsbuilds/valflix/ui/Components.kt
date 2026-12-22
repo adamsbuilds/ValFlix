@@ -516,7 +516,7 @@ fun PosterCard(item: MediaItem, width: Dp, onClick: () -> Unit, onFocus: () -> U
                 EpisodesLeft(item)
             }
         }
-        CardTitle(item.title, focused, item.subtitle)
+        if (LocalLayout.current.posterTitles) CardTitle(item.title, focused, item.subtitle)
     }
 }
 
