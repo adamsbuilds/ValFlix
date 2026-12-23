@@ -225,7 +225,8 @@ class Tmdb(private val prefs: Prefs) {
         private const val PAGE_CACHE_SIZE = 300
         private const val KEYWORD_CACHE_SIZE = 3000
         private const val LIST_TTL = 15 * 60_000L
-        fun img(path: String?, size: String = "w780"): String? = path?.let { "$IMG$size$it" }
+        /** A TMDb picture's address (or [path] itself when it's already a whole address, from TVmaze). */
+        fun img(path: String?, size: String = "w780"): String? = path?.let { if (it.startsWith("http")) it else "$IMG$size$it" }
     }
 
     /** A show's IMDb and TheTVDB ids (for looking it up on TVmaze). */
@@ -510,13 +511,16 @@ class Tmdb(private val prefs: Prefs) {
      * Episodes of a show that are out before TMDb's date, with the earlier date ([EarlyAir] fills this in):
      * used for every season, last aired episode and aired count given out here.
      */
-    var earlyDates: (Int) -> Map<Pair<Int, Int>, String> = { emptyMap() }
+    var earlyDates: (Int) -> Map<Pair<Int, Int>, EarlyOut> = { emptyMap() }
+
+    /** An episode out before TMDb's date: since when, and TVmaze's picture of it (TMDb often has none yet). */
+    data class EarlyOut(val date: String, val picture: String = "")
 
     /** The newest episode out: TMDb's [mark], or a later one that's out early. */
     private fun lastOut(id: Int, mark: AirMark?): AirMark? {
-        val (ep, date) = earlyDates(id).entries.maxWithOrNull(compareBy({ it.key.first }, { it.key.second })) ?: return mark
+        val (ep, out) = earlyDates(id).entries.maxWithOrNull(compareBy({ it.key.first }, { it.key.second })) ?: return mark
         if (mark != null && (mark.season > ep.first || (mark.season == ep.first && mark.episode >= ep.second))) return mark
-        return AirMark(ep.first, ep.second, date)
+        return AirMark(ep.first, ep.second, out.date)
     }
 
     /** A collection (box set: "Dune Collection") and its films, oldest first, unreleased ones last. */
@@ -697,8 +701,9 @@ class Tmdb(private val prefs: Prefs) {
     suspend fun season(tvId: Int, season: Int): List<Episode> {
         val sooner = earlyDates(tvId)
         return seasonAsDated(tvId, season).map { e ->
-            val date = sooner[e.season to e.number]
-            if (date != null && (e.airDate.isBlank() || date < e.airDate)) e.copy(airDate = date, early = true) else e
+            val out = sooner[e.season to e.number]
+            if (out != null && (e.airDate.isBlank() || out.date < e.airDate))
+                e.copy(airDate = out.date, early = true, stillPath = e.stillPath ?: out.picture.ifBlank { null }) else e
         }
     }
 

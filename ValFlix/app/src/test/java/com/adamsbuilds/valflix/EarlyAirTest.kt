@@ -3,14 +3,18 @@ package com.adamsbuilds.valflix
 import com.adamsbuilds.valflix.accounts.EarlyAir
 import com.adamsbuilds.valflix.accounts.EarlyAir.MazeEpisode
 import com.adamsbuilds.valflix.tmdb.Episode
+import com.adamsbuilds.valflix.tmdb.Tmdb
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 import java.time.LocalDate
 import java.time.OffsetDateTime
 
 /** Which episodes count as out before TMDb's date (TVmaze has an earlier one). */
+@RunWith(RobolectricTestRunner::class)
 class EarlyAirTest {
     private val today = LocalDate.of(2026, 12, 22)
     private val now = OffsetDateTime.parse("2026-12-22T18:00:00Z").toInstant().toEpochMilli()
@@ -29,7 +33,7 @@ class EarlyAirTest {
     )
 
     @Test fun aPremiereStreamingNineDaysEarlyIsOut() =
-        assertEquals(mapOf((3 to 1) to "2026-12-21"), out(mayfair, mayfairMaze))
+        assertEquals(mapOf((3 to 1) to Tmdb.EarlyOut("2026-12-21")), out(mayfair, mayfairMaze))
 
     @Test fun notBeforeTheEarlierDateItself() = assertTrue(out(mayfair, mayfairMaze, LocalDate.of(2026, 12, 20)).isEmpty())
 
@@ -72,8 +76,11 @@ class EarlyAirTest {
 
     @Test fun readsTvmaze() {
         val list = EarlyAir.parse(org.json.JSONArray("""[
-            {"season":3,"number":1,"name":"Witch City","type":"regular","airdate":"2026-12-21","airtime":"","airstamp":"2026-12-21T17:00:00+00:00"},
+            {"season":3,"number":1,"name":"Witch City","type":"regular","airdate":"2026-12-21","airtime":"","airstamp":"2026-12-21T17:00:00+00:00","image":{"original":"https://example.com/a.jpg"}},
             {"season":3,"number":null,"name":"Special","type":"insignificant_special","airdate":"2026-12-01","airtime":""}]"""))
-        assertEquals(listOf(MazeEpisode(3, 1, "Witch City", "2026-12-21", null)), list)
+        assertEquals(listOf(MazeEpisode(3, 1, "Witch City", "2026-12-21", null, "https://example.com/a.jpg")), list)
+        // TVmaze's picture is a whole address; TMDb's are only the end of one.
+        assertEquals("https://example.com/a.jpg", Tmdb.img(list[0].picture, "w500"))
+        assertEquals("https://image.tmdb.org/t/p/w500/x.jpg", Tmdb.img("/x.jpg", "w500"))
     }
 }
