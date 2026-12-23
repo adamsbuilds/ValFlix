@@ -40,7 +40,7 @@ data class RowEntry(
  * Builds personal rows from the watch provider (ValFlix's own resume points when that's ValFlix itself),
  * so they work with any provider, or none. [loadFrom] gives one service's own rows (offered separately in Appearance › Rows).
  */
-class PersonalRows(private val prefs: Prefs, private val tmdb: Tmdb, private val drops: Drops, private val provider: () -> WatchTracker) {
+class PersonalRows(private val prefs: Prefs, private val tmdb: Tmdb, private val drops: Drops, private val spots: DeviceSpots, private val provider: () -> WatchTracker) {
 
     suspend fun load(kind: RowKind): List<RowEntry> = coroutineScope {
         val p = provider()
@@ -113,7 +113,22 @@ class PersonalRows(private val prefs: Prefs, private val tmdb: Tmdb, private val
         }
     }
 
-    private suspend fun arrange(kind: RowKind, all0: List<RowEntry>, tracker: WatchTracker): List<RowEntry> {
+    /** With the titles [tracker] wouldn't keep a spot for (kept on this device), unless it has one for them after all. */
+    private fun withDeviceSpots(kind: RowKind, all: List<RowEntry>, tracker: WatchTracker): List<RowEntry> {
+        if (tracker is LocalTracker) return all
+        val mine = when (kind) {
+            RowKind.CONTINUE -> spots.entries(tracker.id)
+            RowKind.MOVIES_IN_PROGRESS -> spots.entries(tracker.id).filter { it.type == MediaType.MOVIE }
+            RowKind.SHOWS_NEXT -> spots.entries(tracker.id).filter { it.type == MediaType.TV }
+            else -> return all
+        }
+        if (mine.isEmpty()) return all
+        val has = all.filter { it.progress != null }.map { listOf(it.type, it.tmdbId, it.season, it.episode) }.toSet()
+        return all + mine.filter { listOf(it.type, it.tmdbId, it.season, it.episode) !in has }
+    }
+
+    private suspend fun arrange(kind: RowKind, fromService: List<RowEntry>, tracker: WatchTracker): List<RowEntry> {
+        val all0 = withDeviceSpots(kind, fromService, tracker)
         // Continue Watching, Next Episode, Movies in Progress: without what you dropped.
         val undropped = if (kind == RowKind.CONTINUE || kind == RowKind.SHOWS_NEXT || kind == RowKind.MOVIES_IN_PROGRESS)
             drops.filter(tracker, all0) else all0

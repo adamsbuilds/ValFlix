@@ -61,6 +61,9 @@ class WatchProviders(
     /** Dropped shows and movies (Continue Watching / Next Episode › Drop). */
     val drops = Drops(prefs)
 
+    /** Where you stopped in titles the provider wouldn't keep. */
+    val spots = DeviceSpots(prefs)
+
     /**
      * Call after [id] was linked. Makes it the provider when it's the only linked service and returns
      * false; returns true when another service is already linked, so the user should be asked.
@@ -102,13 +105,13 @@ class WatchProviders(
 
     /** True when every target took it ([refusedBy] names the ones that didn't). */
     suspend fun markWatched(type: MediaType, id: Int, season: Int? = null, episode: Int? = null): Boolean =
-        writeTargets().map { t ->
+        writeTargets().also { spots.remove(type, id, season, episode) }.map { t ->
             t to runCatching { t.markWatched(type, id, season, episode) }.getOrDefault(false)
                 .also { note(t, "marked ${what(type, id, season, episode)} watched", it) }
         }.let { results -> refusedBy = results.filter { !it.second }.map { it.first.name }; refusedBy.isEmpty() }
 
     suspend fun markUnwatched(type: MediaType, id: Int, season: Int? = null, episode: Int? = null): Boolean =
-        writeTargets().map { t ->
+        writeTargets().also { spots.remove(type, id, season, episode) }.map { t ->
             t to runCatching { t.markUnwatched(type, id, season, episode) }.getOrDefault(false)
                 .also { note(t, "marked ${what(type, id, season, episode)} unwatched", it) }
         }.let { results -> refusedBy = results.filter { !it.second }.map { it.first.name }; refusedBy.isEmpty() }
@@ -118,6 +121,7 @@ class WatchProviders(
         if (ok) done else "$done here, but ${refusedBy.joinToString(" and ")} didn't take it. Check Settings › Accounts"
 
     suspend fun clearPlayback(type: MediaType, id: Int, season: Int? = null, episode: Int? = null) {
+        spots.remove(type, id, season, episode)
         writeTargets().forEach { t ->
             runCatching { t.clearPlayback(type, id, season, episode) }
             if (t !is LocalTracker) AppLog.i("watch", "${t.name}: cleared progress of ${what(type, id, season, episode)}")
@@ -136,6 +140,11 @@ class WatchProviders(
         writeTargets().forEach { t ->
             val ok = runCatching { t.scrobble(event) }.getOrDefault(false)
             note(t, "stopped ${what(event.type, event.tmdbId, event.season, event.episode)} at $pct", ok)
+            // Not taken (a title it doesn't know, or it couldn't be reached): the spot is kept on this device.
+            if (!ok && t !is LocalTracker && event.progressPct <= 92.0) {
+                spots.put(t.id, event.type, event.tmdbId, event.season, event.episode, event.progressPct.toFloat())
+                AppLog.i("watch", "${what(event.type, event.tmdbId, event.season, event.episode)}: $pct kept on this device instead")
+            } else spots.remove(event.type, event.tmdbId, event.season, event.episode)
         }
         // Played again: a dropped show or movie isn't dropped any more.
         runCatching {
