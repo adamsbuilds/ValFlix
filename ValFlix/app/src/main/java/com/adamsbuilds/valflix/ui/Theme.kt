@@ -74,6 +74,9 @@ data class Layout(
 val LocalLayout = staticCompositionLocalOf { computeLayout(960, 540, tv = true, cardSize = 0, posters = false) }
 
 fun computeLayout(widthDp: Int, heightDp: Int, tv: Boolean, cardSize: Int, posters: Boolean): Layout {
+    // Rows that stay landscape among posters (Continue Watching): the size landscape cards have for the same
+    // Small/Large setting. Large posters are size 1 and large landscape is size 2, so they came out a size too small.
+    val wideSize = if (posters) cardSize + 1 else cardSize
     val w = widthDp.toFloat()
     val h = heightDp.toFloat()
     val phone = !tv && w < 600f
@@ -81,11 +84,12 @@ fun computeLayout(widthDp: Int, heightDp: Int, tv: Boolean, cardSize: Int, poste
         val edge = 16f
         val gap = 10f
         val cards = when (cardSize) { 0 -> 2.6f; 1 -> 2.2f; else -> 1.6f }
+        val wideCards = when (wideSize) { 0 -> 2.6f; 1 -> 2.2f; else -> 1.6f }
         val posterCount = cards + 0.9f
         return Layout(
             isTv = false, isPhone = true, screenW = w.dp, screenH = h.dp,
             edge = edge.dp, safeV = 12.dp, gap = gap.dp,
-            cardWidth = ((w - edge - gap * cards.toInt()) / cards).dp,
+            cardWidth = ((w - edge - gap * wideCards.toInt()) / wideCards).dp,
             posterWidth = ((w - edge - gap * posterCount.toInt()) / posterCount).dp,
             episodeWidth = ((w - edge - gap) / 1.6f).dp,
             castSize = 64.dp, posters = posters,
@@ -98,11 +102,12 @@ fun computeLayout(widthDp: Int, heightDp: Int, tv: Boolean, cardSize: Int, poste
     val edge = 48f * s
     val gap = 16f * s
     val cards = when (cardSize) { 0 -> 6.3f; 1 -> 5.3f; else -> 4.3f }
+    val wideCards = when (wideSize) { 0 -> 6.3f; 1 -> 5.3f; else -> 4.3f }
     val posterCount = cards + 1.6f
     return Layout(
         isTv = tv, isPhone = false, screenW = w.dp, screenH = h.dp,
         edge = edge.dp, safeV = (27f * s).dp, gap = gap.dp,
-        cardWidth = ((w - edge - gap * cards.toInt()) / cards).dp,
+        cardWidth = ((w - edge - gap * wideCards.toInt()) / wideCards).dp,
         posterWidth = ((w - edge - gap * posterCount.toInt()) / posterCount).dp,
         episodeWidth = ((w - edge - gap * 4) / 4.4f).dp,
         castSize = (64f * s).dp, posters = posters,
