@@ -105,9 +105,6 @@ class Prefs(context: Context) {
      */
     val progressRowsLandscape: Boolean get() = bool("ui.progress_landscape", true)
 
-    /** With Autoplay: a loading page (title, backdrop, a sliding bar) in place of the source list until the video starts. */
-    val loadingPage: Boolean get() = bool("play.loading_page", true)
-
     /** With poster cards: hide the title under each poster (off: shown, as before). */
     val posterTitlesHidden: Boolean get() = bool("ui.poster_titles_hidden", false)
 

@@ -45,7 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 /**
- * Loading page (Settings › Playback): shown while Autoplay finds a source and the player opens, in place
+ * Loading page: shown whenever Autoplay finds a source and the player opens, in place
  * of the source list and its "trying source…" popup, until the video's first frame. The title's
  * backdrop with the app's usual shading, its name and a line under it, and a thin bar sliding along.
  * OK (or a tap) stops Autoplay and shows the source list ([onChoose]); Back cancels, as everywhere.
@@ -101,9 +101,9 @@ fun LoadingPage(backdropUrl: String?, title: String, line: String, onChoose: (()
                 modifier = Modifier.padding(top = 6.dp).graphicsLayer { alpha = if (still) 1f else breathe })
         }
         if (onChoose != null) Text(
-            if (l.isPhone) "Tap to choose a source yourself" else "Press OK to choose a source yourself",
-            color = VF.TextDim, fontSize = l.small,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = l.safeV + 16.dp),
+            (if (l.isPhone) "Tap to choose a source yourself" else "Press OK to choose a source yourself") + "  ·  Back to cancel",
+            color = VF.TextDim, fontSize = l.small, textAlign = TextAlign.Center,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = l.edge).padding(bottom = l.safeV + 16.dp),
         )
     }
 }

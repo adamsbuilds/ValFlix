@@ -221,7 +221,7 @@ class PlayerActivity : ComponentActivity() {
         meta = intent.getStringExtra("meta") ?: ""
         trailer = intent.getBooleanExtra("trailer", false)
         autoplay = intent.getBooleanExtra("autoplay", false)
-        if (autoplay && !trailer && graph.prefs.loadingPage) {
+        if (autoplay && !trailer) {
             val backdrop = meta.split("|").getOrNull(3)?.takeIf { it.isNotBlank() }
             osd.loading = Triple(title, subtitle, com.adamsbuilds.valflix.tmdb.Tmdb.img(backdrop, "w1280"))
         }
