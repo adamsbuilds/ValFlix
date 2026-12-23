@@ -31,6 +31,17 @@ class MediaInfoTest {
         .setColorInfo(ColorInfo.Builder().setColorSpace(C.COLOR_SPACE_BT2020).setColorTransfer(transfer).setColorRange(C.COLOR_RANGE_LIMITED).build())
         .build()
 
+    @Test fun oldFormatsGoToTheBackupPlayer() {
+        val c = com.adamsbuilds.valflix.player.Codecs
+        assertEquals(true, c.isOldFile("Some.Film.1972.DVDRip.XviD.avi"))
+        assertEquals(true, c.isOldFile("https://x.example/dl/Film.WMV?token=a.mkv"))
+        assertEquals(false, c.isOldFile("Show.S01E01.1080p.WEB-DL.mkv"))
+        assertEquals(false, c.isOldFile("The.Avi.Story.2020.1080p"))
+        assertEquals(true, c.isOldVideo(Format.Builder().setSampleMimeType(MimeTypes.VIDEO_MP4V).build()))
+        assertEquals(false, c.isOldVideo(Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).build()))
+        assertEquals(false, c.isOldVideo(Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H265).build()))
+    }
+
     @Test fun videoCodecs() {
         assertEquals("HEVC Main 10 @ L5.1", MediaInfo.videoCodec(video(MimeTypes.VIDEO_H265, "hvc1.2.4.L153.B0")))
         assertEquals("HEVC Main 10 @ L5.1 High tier", MediaInfo.videoCodec(video(MimeTypes.VIDEO_H265, "hev1.2.4.H153.90")))
