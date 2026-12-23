@@ -237,10 +237,13 @@ class WatchState(private val prefs: Prefs, private val providers: WatchProviders
 
     /** In-progress episodes of a show on the provider: (season, episode) -> percent. */
     fun showProgress(showTmdbId: Int): Map<Pair<Int, Int>, Float> =
-        playback.mapNotNull { (k, v) ->
+        (providers.spots.percents(providers.current.id) + playback).mapNotNull { (k, v) ->
             val p = k.split(":")
             if (p.size == 4 && p[0] == "e" && p[1] == showTmdbId.toString()) (p[2].toInt() to p[3].toInt()) to v else null
         }.toMap()
+
+    /** Where you stopped, in percent: the provider's, or the one kept here because it wouldn't take it. */
+    private fun paused(key: String): Float? = playback[key] ?: providers.spots.percent(providers.current.id, key)
 
     /** ValFlix's own saved position, only while ValFlix is the watch provider. */
     private fun local(key: String): WatchMark? {
@@ -260,7 +263,7 @@ class WatchState(private val prefs: Prefs, private val providers: WatchProviders
     fun movie(tmdbId: Int): WatchMark {
         local(prefs.progressKey(tmdbId, null, null))?.let { if (it.watched || tmdbId !in watchedMovies) return it }
         val watched = tmdbId in watchedMovies
-        playback["m:$tmdbId"]?.let { return WatchMark(watched, it / 100f) }
+        paused("m:$tmdbId")?.let { return WatchMark(watched, it / 100f) }
         if (watched) return WatchMark(true, null)
         return WatchMark.NONE
     }
@@ -269,7 +272,7 @@ class WatchState(private val prefs: Prefs, private val providers: WatchProviders
         val loc = local(prefs.progressKey(showTmdbId, season, episode))
         if (loc?.watched == true) return loc
         val watched = "$season:$episode" in showEpisodes[showTmdbId].orEmpty()
-        playback["e:$showTmdbId:$season:$episode"]?.let { return WatchMark(watched, it / 100f) }
+        paused("e:$showTmdbId:$season:$episode")?.let { return WatchMark(watched, it / 100f) }
         if (watched) return WatchMark(true, null)
         return loc ?: WatchMark.NONE
     }

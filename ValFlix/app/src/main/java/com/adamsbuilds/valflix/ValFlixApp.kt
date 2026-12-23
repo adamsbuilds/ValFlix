@@ -112,7 +112,7 @@ class AppGraph(context: Context) {
     val prefs = Prefs(context)
     val tmdb = Tmdb(prefs)
 
-    val trakt = Trakt(prefs)
+    val trakt = Trakt(prefs).also { t -> t.imdbOf = { type, id -> tmdb.details(type, id)?.imdbId } }
     val simkl = Simkl(prefs, tmdb)
     val mdblist = MdbListAccount(prefs, tmdb)
     val punchplay = PunchPlay(prefs, tmdb)
@@ -123,7 +123,7 @@ class AppGraph(context: Context) {
     val watch = WatchState(prefs, providers, tmdb)
     /** Exact air times for upcoming episodes (TVmaze, else Trakt or Simkl; TMDb only has dates). */
     val airTimes = com.adamsbuilds.valflix.accounts.AirTimes(trakt, simkl, providers, tmdb)
-    val personal = PersonalRows(prefs, tmdb, providers.drops) { providers.current }
+    val personal = PersonalRows(prefs, tmdb, providers.drops, providers.spots) { providers.current }
     /** Favorites (this device only), shown in Library. */
     val favorites = com.adamsbuilds.valflix.core.Favorites(prefs)
     val collectionFavorites = com.adamsbuilds.valflix.core.CollectionFavorites(prefs)

@@ -46,7 +46,26 @@ interface MetaAccount : Linkable {
     suspend fun shelves(): List<Pair<String, List<Ref>>> = emptyList()
 }
 
+/** Titles Trakt found by IMDb number after not knowing the TMDb one (IMDb -> our TMDb id), so its answers match up. */
+internal object ImdbOnly {
+    private const val KEY = "trakt.imdb_only"
+    @Volatile var known: Map<String, Int> = emptyMap()
+        private set
+
+    fun load(prefs: Prefs) {
+        known = prefs.str(KEY).split(',').mapNotNull { e -> e.split('=').takeIf { it.size == 2 }?.let { (k, v) -> v.toIntOrNull()?.let { k to it } } }.toMap()
+    }
+
+    @Synchronized fun add(prefs: Prefs, imdb: String, tmdbId: Int) {
+        if (known[imdb] == tmdbId) return
+        known = known + (imdb to tmdbId)
+        prefs.set(KEY, known.entries.joinToString(",") { "${it.key}=${it.value}" })
+    }
+}
+
 internal fun tmdbIdOf(ids: JSONObject?): Int? {
+    // A title Trakt only knew by its IMDb number: ours for it (Trakt has none, or another one).
+    if (ids != null && ImdbOnly.known.isNotEmpty()) ImdbOnly.known[ids.optString("imdb")]?.let { return it }
     if (ids == null || !ids.has("tmdb") || ids.isNull("tmdb")) return null
     return ids.optString("tmdb").toIntOrNull()
 }
@@ -65,6 +84,11 @@ internal fun parseSxE(s: String?): Pair<Int, Int>? {
 // ---------------------------------------------------------------- Trakt
 
 class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracker, ListService, Rater {
+    /** Looks up a title's IMDb number (TMDb), for the ones Trakt doesn't know by TMDb's. */
+    var imdbOf: (suspend (MediaType, Int) -> String?)? = null
+
+    init { ImdbOnly.load(prefs) }
+
     override val id = "trakt"
     override val name = "Trakt"
     private val api = "https://api.trakt.tv/"
@@ -1151,7 +1175,15 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
             body.put("episode", JSONObject().put("season", event.season).put("number", event.episode))
         }
         val r = tPost("${api}scrobble/stop", body.toString(), headers())
-        if (!r.ok) com.adamsbuilds.valflix.core.AppLog.w("trakt", "POST scrobble/stop -> HTTP ${r.code} ${r.body.take(160)}")
-        return r.ok
+        if (r.ok) return true
+        AppLog.w("trakt", "POST scrobble/stop -> HTTP ${r.code} ${r.body.take(160)}")
+        // Trakt has no title with that TMDb number: asked again by its IMDb number.
+        if (r.code != 404) return false
+        val imdb = runCatching { imdbOf?.invoke(event.type, event.tmdbId) }.getOrNull()?.takeIf { it.startsWith("tt") } ?: return false
+        body.getJSONObject(if (event.type == MediaType.MOVIE) "movie" else "show").put("ids", JSONObject().put("imdb", imdb))
+        val again = tPost("${api}scrobble/stop", body.toString(), headers())
+        AppLog.i("trakt", "asked by IMDb number ($imdb) instead -> " + if (again.ok) "found" else "HTTP ${again.code} ${again.body.take(100)}")
+        if (again.ok) ImdbOnly.add(prefs, imdb, event.tmdbId)
+        return again.ok
     }
 }

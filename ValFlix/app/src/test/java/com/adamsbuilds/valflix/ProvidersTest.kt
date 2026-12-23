@@ -30,7 +30,9 @@ class ProvidersTest {
         override suspend fun markWatched(type: MediaType, tmdbId: Int, season: Int?, episode: Int?): Boolean { marked += "w$tmdbId"; return true }
         override suspend fun markUnwatched(type: MediaType, tmdbId: Int, season: Int?, episode: Int?): Boolean { marked += "u$tmdbId"; return true }
         override suspend fun clearPlayback(type: MediaType, tmdbId: Int, season: Int?, episode: Int?) { marked += "c$tmdbId" }
-        override suspend fun scrobble(event: WatchEvent): Boolean { marked += "s${event.tmdbId}"; return true }
+        /** Titles this service doesn't know. */
+        var unknown: Set<Int> = emptySet()
+        override suspend fun scrobble(event: WatchEvent): Boolean { marked += "s${event.tmdbId}"; return event.tmdbId !in unknown }
         var movies: Set<Int> = emptySet()
         var paused: Map<String, Float> = emptyMap()
         var episodes: Set<String> = emptySet()
@@ -134,10 +136,44 @@ class ProvidersTest {
         assertEquals(com.adamsbuilds.valflix.accounts.WatchMark(true, null), w.episode(82591, 1, 3))
     }
 
-    @Test fun underOnePercentIsNotSent() = runBlocking {
+    /** A title the provider doesn't know: its spot is kept on the device, for that provider only, until it's taken or cleared. */
+    @Test fun aSpotTheProviderRefusesIsKeptHere() = runBlocking {
+        prefs.remove("resume.device")
+        p = WatchProviders(prefs, listOf(trakt, simkl, mdblist, punchplay), LocalTracker(prefs, Tmdb(prefs)))
+        trakt.on = true; p.afterLink("trakt")
+        trakt.unknown = setOf(24992)
+        val w = com.adamsbuilds.valflix.accounts.WatchState(prefs, p, com.adamsbuilds.valflix.tmdb.Tmdb(prefs))
+        p.scrobble(WatchEvent(MediaType.MOVIE, 24992, null, null, 35.0))
+        p.scrobble(WatchEvent(MediaType.MOVIE, 9453, null, null, 37.0))
+        assertEquals(0.35f, w.movie(24992).progress!!, 0.001f)
+        assertEquals("the one Trakt took isn't kept here", null, w.movie(9453).progress)
+        assertEquals(listOf(24992), p.spots.entries("trakt").map { it.tmdbId })
+        assertTrue(p.spots.entries("simkl").isEmpty())
+        // Saved: a restart still has it.
+        assertEquals(35f, com.adamsbuilds.valflix.accounts.DeviceSpots(prefs).percent("trakt", "m:24992")!!, 0.001f)
+        // Taken now: the service's own spot is used from here on.
+        trakt.unknown = emptySet()
+        p.scrobble(WatchEvent(MediaType.MOVIE, 24992, null, null, 50.0))
+        assertTrue(p.spots.entries("trakt").isEmpty())
+    }
+
+    @Test fun clearingAShowForgetsItsKeptSpots() {
+        val spots = p.spots
+        spots.put("trakt", MediaType.TV, 5, 1, 2, 40f)
+        spots.put("trakt", MediaType.TV, 5, 2, 1, 50f)
+        spots.put("trakt", MediaType.TV, 55, 1, 1, 60f)
+        spots.remove(MediaType.TV, 5, 1)
+        assertEquals(null, spots.percent("trakt", "e:5:1:2"))
+        assertEquals(50f, spots.percent("trakt", "e:5:2:1")!!, 0.001f)
+        spots.remove(MediaType.TV, 5)
+        assertEquals(60f, spots.percent("trakt", "e:55:1:1")!!, 0.001f)
+        spots.remove(MediaType.TV, 55)
+    }
+
+    @Test fun underTwoPercentIsNotSent() = runBlocking {
         trakt.on = true; p.afterLink("trakt")
         p.scrobble(WatchEvent(MediaType.MOVIE, 9, null, null, 0.6))
-        p.scrobble(WatchEvent(MediaType.MOVIE, 10, null, null, 1.0))
+        p.scrobble(WatchEvent(MediaType.MOVIE, 10, null, null, 2.0))
         assertEquals(listOf("s10"), trakt.marked)
     }
 
