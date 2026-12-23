@@ -126,6 +126,7 @@ class AppGraph(context: Context) {
     /** Episodes already streaming though TMDb dates them later (TVmaze's earlier date). */
     val early = com.adamsbuilds.valflix.accounts.EarlyAir(prefs, tmdb).also { e ->
         tmdb.earlyDates = e::dates
+        trakt.earlyOf = { id -> e.dates(id).keys }
         watch.onShows = e::check
         e.onChange = { shows -> watch.recountAired(shows); com.adamsbuilds.valflix.ui.Rows.invalidatePersonal() }
     }

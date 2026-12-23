@@ -80,6 +80,12 @@ internal fun startedShow(progress: JSONObject): Boolean {
     return !none || (progress.has("reset_at") && !progress.isNull("reset_at"))
 }
 
+/** The episodes ("season:episode") in a list of Trakt history entries. */
+internal fun historyEpisodes(history: JSONArray): Set<String> = history.objects().mapNotNull { o ->
+    val ep = o.optJSONObject("episode") ?: return@mapNotNull null
+    "${ep.optInt("season")}:${ep.optInt("number")}"
+}.toSet()
+
 /** ISO time ("2026-11-19T20:00:00.000Z") of the first key that has one, in ms; 0 if none. */
 internal fun timeOf(o: JSONObject, vararg keys: String): Long = keys.firstNotNullOfOrNull { k ->
     o.str(k)?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() }
@@ -96,6 +102,8 @@ internal fun parseSxE(s: String?): Pair<Int, Int>? {
 class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracker, ListService, Rater {
     /** Looks up a title's IMDb number (TMDb), for the ones Trakt doesn't know by TMDb's. */
     var imdbOf: (suspend (MediaType, Int) -> String?)? = null
+    /** A show's episodes (season to episode) that are out before their official date ([EarlyAir]). */
+    var earlyOf: (Int) -> Set<Pair<Int, Int>> = { emptySet() }
 
     init { ImdbOnly.load(prefs) }
 
@@ -996,7 +1004,7 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         if (!linked) return null
         ensureFresh()
         val arr = allPages("sync/watched/shows?extended=progress", perPage = 100, uniqueBy = { o -> o.optJSONObject("show")?.optJSONObject("ids")?.opt("trakt") }) ?: return null
-        return withContext(Dispatchers.Default) { parseWatchedShows(arr) }
+        return withContext(Dispatchers.Default) { parseWatchedShows(arr) }.also { lastShows = it }
     }
 
     private fun parseWatchedShows(arr: JSONArray): Map<Int, Set<String>> {
@@ -1087,8 +1095,26 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
                 if (ep.optBoolean("completed")) out += "$sn:${ep.optInt("number")}"
             }
         }
-        return out
+        // That list only counts episodes Trakt says have aired: one out early is left out of it, watched or not.
+        val missing = earlyOf(tmdbId).map { (s, e) -> "$s:$e" }.filter { it !in out }.toSet()
+        return if (missing.isEmpty()) out else out + watchedEarly(tmdbId, missing)
     }
+
+    /** Which of [episodes] ("season:episode", out early) of a show are in your Trakt history; the last full list's word if it can't be read. */
+    private suspend fun watchedEarly(tmdbId: Int, episodes: Set<String>): Set<String> {
+        val traktId = showIds[tmdbId] ?: tGet("${api}search/tmdb/$tmdbId?type=show", headers()).arr()?.objects()
+            ?.firstNotNullOfOrNull { it.optJSONObject("show")?.optJSONObject("ids")?.optInt("trakt")?.takeIf { id -> id > 0 } }
+            ?.also { showIds[tmdbId] = it }
+        val history = traktId?.let { tGet("${api}sync/history/shows/$it?page=1&limit=100", headers()).arr() }
+        val seen = if (history != null) historyEpisodes(history) else lastShows[tmdbId].orEmpty()
+        val found = episodes.filter { it in seen }.toSet()
+        com.adamsbuilds.valflix.core.AppLog.i("trakt", "show $tmdbId: out early ${episodes.joinToString()} · watched: ${found.joinToString().ifEmpty { "none" }}" +
+            if (history == null) " (history couldn't be read, from the last full list)" else "")
+        return found
+    }
+    private val showIds = java.util.concurrent.ConcurrentHashMap<Int, Int>()
+    /** Every show's watched episodes as last read ([watchedShows]). */
+    @Volatile private var lastShows: Map<Int, Set<String>> = emptyMap()
 
     private fun historyBody(type: MediaType, tmdbId: Int, season: Int?, episode: Int?): String {
         val ids = JSONObject().put("tmdb", tmdbId)

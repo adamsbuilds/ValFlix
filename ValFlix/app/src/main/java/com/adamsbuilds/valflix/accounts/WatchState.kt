@@ -60,7 +60,10 @@ class WatchState(private val prefs: Prefs, private val providers: WatchProviders
     /** An episode turned out to be out already: these shows' aired counts are looked up again. */
     fun recountAired(shows: Set<Int>) {
         shows.forEach { airedAsked.remove(it); aired.remove(it) }
+        // Their watched episodes too, the next time each page opens: Trakt's answer depends on it.
+        reload += shows
     }
+    private val reload: MutableSet<Int> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     /**
      * Pulls the provider's watched movies, paused playback and (where it can list them) every show
@@ -187,7 +190,8 @@ class WatchState(private val prefs: Prefs, private val providers: WatchProviders
     suspend fun loadShow(tmdbId: Int, imdbId: String?, force: Boolean = false) {
         val p = provider()
         if (p is LocalTracker) return
-        if (!force && showEpisodes.containsKey(tmdbId)) return
+        val again = reload.remove(tmdbId)
+        if (!force && !again && showEpisodes.containsKey(tmdbId)) return
         p.showWatchedEpisodes(tmdbId, imdbId)?.let {
             if (from == p.id) {
                 showEpisodes[tmdbId] = it
