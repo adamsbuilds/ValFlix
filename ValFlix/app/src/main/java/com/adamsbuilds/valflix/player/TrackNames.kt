@@ -15,8 +15,14 @@ data class TrackKind(
     /** Plain-English notes for the second line ("Spain", "Full", "Signs & Songs"…), without "Forced". */
     val notes: List<String> = emptyList(),
 ) {
-    /** Not something to pick for "full subtitles in my language" or "the main audio". */
+    /** Not something to pick for "full subtitles in my language". */
     val special: Boolean get() = forced || commentary || description
+
+    /**
+     * Not the main audio. "Forced" doesn't count here: it's a subtitle idea, and anime releases often set that
+     * flag on their English dub so players start with it.
+     */
+    val sideAudio: Boolean get() = commentary || description
 }
 
 object TrackNames {

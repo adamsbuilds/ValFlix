@@ -8,6 +8,14 @@ import org.junit.Test
 
 /** Track names in other languages, read into plain English. */
 class TrackNamesTest {
+    @Test fun forcedFlagOnADubIsStillTheMainAudio() {
+        // An anime release's English dub, flagged forced and default so players start with it.
+        assertFalse(TrackNames.describe("English E-AC-3 2.0", forcedFlag = true).sideAudio)
+        assertTrue(TrackNames.describe("English Commentary").sideAudio)
+        assertTrue(TrackNames.describe("English Commentary", forcedFlag = true).sideAudio)
+        assertTrue(TrackNames.describe("Audio Description").sideAudio)
+    }
+
     @Test fun spanishRelease() {
         val forced = TrackNames.describe("Inglés Forzados")
         assertTrue(forced.forced)
