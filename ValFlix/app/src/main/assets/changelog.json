@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.1.135",
+    "date": "2026-12-22",
+    "notes": [
+      "Trakt: Continue Watching and Next Episode now use Trakt's own Up Next list, so they load faster and match Trakt more closely",
+      "Trakt: movies you've finished no longer linger in Continue Watching because of an old paused spot",
+      "Opening something and backing out right away (under 2%) no longer leaves it in progress on your watch provider, and marking something watched always clears its paused spot",
+      "Dropped titles now leave the row even when you've scrolled far into it, and Hide from Home removes the card right away",
+      "The loading page is now always used with Autoplay (its setting is gone), and shows that Back cancels"
+    ]
+  },
+  {
     "version": "0.1.134",
     "date": "2026-12-22",
     "notes": [
