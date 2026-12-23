@@ -243,11 +243,10 @@ class SourceEngine(
 
     /**
      * How far down a release goes for its language or your avoid list: 0 fine, 1 audio only in other
-     * languages ("Rus.RuDub" on an English show), 2 has a word you said to avoid. Files in your debrid cloud
-     * count too: they stay at the top of the list, but Autoplay passes over one it would pass over anywhere else.
+     * languages ("Rus.RuDub" on an English show), 2 has a word you said to avoid.
      */
     fun unwantedRank(s: Source, wanted: Set<String>, avoid: List<String>): Int = when {
-        s.directUrl != null -> 0
+        s.cloud != null || s.directUrl != null -> 0
         AvoidWords.matches(s.name, avoid) -> 2
         wanted.isNotEmpty() && ReleaseLanguage.foreignOnly(s.name, wanted) -> 1
         else -> 0
