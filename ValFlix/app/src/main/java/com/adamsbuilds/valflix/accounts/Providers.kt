@@ -126,10 +126,11 @@ class WatchProviders(
 
     suspend fun scrobble(event: WatchEvent) {
         val pct = "%.0f%%".format(java.util.Locale.US, event.progressPct)
-        // Backed out straight away: nothing worth recording (services refuse it anyway).
-        if (event.progressPct < 1.0) {
+        // Backed out straight away: nothing worth recording. Under 2% isn't shown as progress in ValFlix either,
+        // but Trakt kept it, and its site then listed the title in Continue Watching (even one already watched).
+        if (event.progressPct < 2.0) {
             writeTargets().forEach { t -> runCatching { t.dropLive(event) } }
-            com.adamsbuilds.valflix.core.AppLog.i("watch", "${current.name}: stopped ${what(event.type, event.tmdbId, event.season, event.episode)} at $pct -> not sent (under 1%)")
+            com.adamsbuilds.valflix.core.AppLog.i("watch", "${current.name}: stopped ${what(event.type, event.tmdbId, event.season, event.episode)} at $pct -> not sent (under 2%)")
             return
         }
         writeTargets().forEach { t ->

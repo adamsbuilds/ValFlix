@@ -519,8 +519,9 @@ private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit, onRate: () ->
                     graph.prefs.saveProgress(key, 1, 1, meta())
                     scope.launch {
                         val ok = sync.markWatched(item.type, item.id, epNumbers?.first, epNumbers?.second)
-                        // Marked watched part-way through: the paused spot goes too, or the card keeps its progress bar.
-                        if (mark.progress != null) sync.clearPlayback(item.type, item.id, epNumbers?.first, epNumbers?.second)
+                        // Any paused spot goes too, or the card keeps its progress bar and the service's site keeps
+                        // it in Continue Watching. Always: one too small to show here can still be there.
+                        sync.clearPlayback(item.type, item.id, epNumbers?.first, epNumbers?.second)
                         done(sync.outcome(ok, "Marked as watched"))
                     }
                 }) else PillButton("Mark $what as unwatched", onClick = {

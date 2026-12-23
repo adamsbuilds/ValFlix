@@ -1136,6 +1136,35 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                         Toast.makeText(context, "Rows will reload", Toast.LENGTH_SHORT).show()
                     }
                 }
+                // Temporary, test builds only: clears slivers of progress Trakt kept on watched movies.
+                if (BuildConfig.CHANNEL == "test" && graph.trakt.linked) item(key = "a:traktclean") {
+                    var busy by remember { mutableStateOf(false) }
+                    SettingRow("Clean up Trakt resume points", if (busy) "Checking…" else "", detail = "Test builds only. Finds spots under 2% on movies you've watched, and shows them before removing any") {
+                        if (!busy) scope.launch {
+                            busy = true
+                            val found = runCatching { graph.trakt.tinyResumeOnWatched() }.getOrNull()
+                            busy = false
+                            when {
+                                found == null -> Toast.makeText(context, "Couldn't read them from Trakt. Try again in a minute", Toast.LENGTH_LONG).show()
+                                found.isEmpty() -> Toast.makeText(context, "Nothing to clean up", Toast.LENGTH_LONG).show()
+                                else -> open(SettingsDialog.Confirm(
+                                    "Remove ${found.size} resume point${if (found.size == 1) "" else "s"} from Trakt?",
+                                    found.take(12).joinToString(", ") { it.title } + (if (found.size > 12) " and ${found.size - 12} more" else "") +
+                                        ".\n\nThey stay marked as watched. Only the leftover progress goes.",
+                                    "Remove",
+                                ) {
+                                    // Outside the page, so leaving Settings doesn't cut it off.
+                                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main).launch {
+                                        val gone = runCatching { graph.trakt.removeResume(found) }.getOrDefault(0)
+                                        runCatching { graph.watch.refresh(force = true) }
+                                        Rows.invalidatePersonal()
+                                        Toast.makeText(context, "$gone of ${found.size} removed from Trakt", Toast.LENGTH_LONG).show()
+                                    }
+                                })
+                            }
+                        }
+                    }
+                }
                 item(key = "a:progress") {
                     // Resume points and the watched marks kept on this device live in the same store (a watched
                     // title is one played to the end), so this clears both. Watch providers' own are never touched.
