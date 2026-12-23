@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.1.137",
+    "date": "2026-12-23",
+    "notes": [
+      "Episodes that start streaming before their TV date now show up in Next Episode and Continue Watching once they're out, when TVmaze has the earlier date",
+      "Those episodes no longer say Upcoming, and get a picture when TMDb doesn't have one yet"
+    ]
+  },
+  {
     "version": "0.1.136",
     "date": "2026-12-22",
     "notes": [
