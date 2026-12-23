@@ -2053,8 +2053,8 @@ class PlayerActivity : ComponentActivity() {
         // instead. When there's none in that language (a Spanish film whose only English track is the director's
         // commentary), the main track in your second language, then the film's original language (TMDb's),
         // then the file's default main track, then its first.
-        if (trackKind(playingGroup, pi).special) {
-            val mains = all.filter { (g, i) -> !trackKind(g, i).special }
+        if (trackKind(playingGroup, pi).sideAudio) {
+            val mains = all.filter { (g, i) -> !trackKind(g, i).sideAudio }
             fun isDefault(p: Pair<Tracks.Group, Int>) = (p.first.getTrackFormat(p.second).selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0
             fun inLang(lang: String?): Pair<Tracks.Group, Int>? {
                 if (lang.isNullOrBlank()) return null
@@ -2075,7 +2075,7 @@ class PlayerActivity : ComponentActivity() {
         }
         val candidates = all.filter { (g, i) ->
             val f = g.getTrackFormat(i)
-            f.channelCount == playing.channelCount && sameLang(f.language, playing.language) && !trackKind(g, i).special
+            f.channelCount == playing.channelCount && sameLang(f.language, playing.language) && !trackKind(g, i).sideAudio
         }
         if (candidates.size < 2) return null
         val (g, i) = candidates.firstOrNull { (g, i) -> (g.getTrackFormat(i).selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0 }
