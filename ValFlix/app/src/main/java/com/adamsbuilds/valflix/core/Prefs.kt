@@ -300,6 +300,10 @@ class Prefs(context: Context) {
     val audioLanguage: String get() = str("play.audio_lang", "en")
     /** "off", "forced", or an ISO 639-1 language code. */
     val subtitleMode: String get() = str("play.sub_mode", "forced")
+    /** Subtitle text size: "small", "normal" (default), "large", "xl" or "huge" (SubtitleSize). */
+    var subtitleSize: String
+        get() = str("play.sub_size", "normal")
+        set(v) = set("play.sub_size", v)
     /** Next audio language to try when the file doesn't have [audioLanguage]; blank = the file's default. */
     val audioLanguage2: String get() = str("play.audio_lang2", "")
     /** The age rating and IMDb's Parents Guide in the top left as playback starts (on unless turned off). */

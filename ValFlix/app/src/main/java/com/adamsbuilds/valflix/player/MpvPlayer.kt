@@ -251,6 +251,11 @@ class MpvPlayer(context: Context, private val userAgent: String, private val hea
         )
     }.getOrDefault(emptyList())
 
+    /** Subtitle text size, times the normal one. */
+    fun setSubtitleScale(scale: Float) {
+        bg { mpv.setPropertyString("sub-scale", scale.toString()) }
+    }
+
     /** Adds a downloaded subtitle file and shows it (the track list updates by itself). */
     fun addSubtitle(path: String, title: String, lang: String) {
         bg { mpv.command(arrayOf("sub-add", path, "select", title, lang)) }

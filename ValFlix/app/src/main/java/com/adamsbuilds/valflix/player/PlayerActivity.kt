@@ -195,6 +195,8 @@ class PlayerActivity : ComponentActivity() {
     companion object {
         /** The player on screen: only one at a time. */
         private var current: java.lang.ref.WeakReference<PlayerActivity>? = null
+        /** The Subtitles panel's "Text size" row ([TrackOption.groupIndex]). */
+        private const val SUB_SIZE = -50
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -1200,6 +1202,7 @@ class PlayerActivity : ComponentActivity() {
         val subs = mutableListOf<TrackOption>()
         val textDisabled = p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
         var anyText = false
+        var pictureSubs = false
         p.currentTracks.groups.forEachIndexed { gi, g ->
             for (ti in 0 until g.length) {
                 if (!g.isTrackSupported(ti)) continue
@@ -1230,7 +1233,12 @@ class PlayerActivity : ComponentActivity() {
                         // Forced by the file's flag or by its name in any of the common languages ("Inglés Forzados").
                         val kind = TrackNames.describe(f.label, f.selectionFlags and C.SELECTION_FLAG_FORCED != 0, f.roleFlags)
                         val sel = !textDisabled && g.isTrackSelected(ti)
-                        if (sel) anyText = true
+                        if (sel) {
+                            anyText = true
+                            // Drawn as pictures (Blu-ray, DVD, broadcast): there's no text to resize. The type is in
+                            // [Format.codecs] when the subtitles are read ahead of time (media3's cues format).
+                            pictureSubs = listOf(f.sampleMimeType, f.codecs).any { it == MimeTypes.APPLICATION_PGS || it == MimeTypes.APPLICATION_VOBSUB || it == MimeTypes.APPLICATION_DVBSUBS }
+                        }
                         subs += TrackOption(
                             lang.ifBlank { f.label ?: "Subtitles ${subs.size + 1}" } + if (kind.forced) " (Forced)" else "",
                             (if (lang.isNotBlank()) kind.notes else emptyList()).joinToString("  ·  "),
@@ -1243,7 +1251,13 @@ class PlayerActivity : ComponentActivity() {
         osd.audio = audio.mapIndexed { i, o -> if (i == 0) o.copy(section = "Track") else o }
         // Last row: look the subtitles up online (not for trailers).
         val search = if (!trailer && tmdbId > 0) listOf(TrackOption("Search subtitles…", "OpenSubtitles", -2, -1, false)) else emptyList()
-        osd.subs = listOf(TrackOption("Off", "", -1, -1, !anyText)) + subs + search
+        // First row: the text size, a press at a time (the panel opens on the track showing, so it's just above).
+        val size = TrackOption(
+            "Text size: ${SubtitleSize.of(graph.prefs.subtitleSize).label}",
+            if (pictureSubs) "These subtitles are pictures and keep their own size" else "Press for the next size",
+            SUB_SIZE, -1, false,
+        )
+        osd.subs = listOf(size, TrackOption("Off", "", -1, -1, !anyText, section = "Track")) + subs + search
         loadPlayback()
     }
 
@@ -1285,6 +1299,7 @@ class PlayerActivity : ComponentActivity() {
         if (col == 0 && osd.trackRow >= osd.audio.size) { osd.audioExtra.getOrNull(osd.trackRow - osd.audio.size)?.let { applyPlayback(it) }; return }
         val opt = (if (col == 0) osd.audio else osd.subs).getOrNull(osd.trackRow) ?: return
         if (col == 1 && opt.groupIndex == -2) { openSubSearch(); return }
+        if (col == 1 && opt.groupIndex == SUB_SIZE) { nextSubtitleSize(); return }
         val b = p.trackSelectionParameters.buildUpon()
         if (col == 1 && opt.groupIndex < 0) {
             b.clearOverridesOfType(C.TRACK_TYPE_TEXT).setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
@@ -1646,6 +1661,7 @@ class PlayerActivity : ComponentActivity() {
         mpv.trackSelectionParameters = old.trackSelectionParameters
         view.player = mpv
         mpv.setStretch(graph.prefs.aspectMode == "stretch")
+        mpv.setSubtitleScale(SubtitleSize.of(graph.prefs.subtitleSize).scale)
         // mpv draws straight onto the surface: no black cover over it while it starts.
         view.setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
         videoFailed = false
@@ -1800,9 +1816,25 @@ class PlayerActivity : ComponentActivity() {
                     android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL),
                 )
             )
-            setFractionalTextSize(androidx.media3.ui.SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * 1.08f)
             setBottomPaddingFraction(0.09f)
         }
+        applySubtitleSize()
+    }
+
+    /** Settings › Subtitle text size, in both players (straight away, also while a line is showing). */
+    private fun applySubtitleSize() {
+        val scale = SubtitleSize.of(graph.prefs.subtitleSize).scale
+        view.subtitleView?.setFractionalTextSize(androidx.media3.ui.SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * 1.08f * scale)
+        (player as? MpvPlayer)?.setSubtitleScale(scale)
+    }
+
+    /** Subtitles panel › Text size: each press is the next size, round to the smallest. */
+    private fun nextSubtitleSize() {
+        val size = SubtitleSize.of(graph.prefs.subtitleSize).next
+        graph.prefs.subtitleSize = size.key
+        AppLog.i("player", "subtitle size: ${size.label}")
+        applySubtitleSize()
+        loadTracks()
     }
 
     /** Touch controls or remote controls, after Settings › Visual Style (Auto decides from the device). */
