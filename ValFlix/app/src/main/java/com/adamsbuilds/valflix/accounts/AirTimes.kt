@@ -1,7 +1,6 @@
 package com.adamsbuilds.valflix.accounts
 
 import com.adamsbuilds.valflix.core.AppLog
-import com.adamsbuilds.valflix.core.Http
 import com.adamsbuilds.valflix.tmdb.Tmdb
 import java.util.concurrent.ConcurrentHashMap
 
@@ -33,14 +32,7 @@ class AirTimes(
 
     /** TVmaze, found by the show's IMDb or TheTVDB id. Episodes without a set time are left out. */
     private suspend fun tvmaze(tmdbId: Int): Map<Pair<Int, Int>, Long>? {
-        val (imdb, tvdb) = tmdb.showIds(tmdbId)
-        val lookup = imdb?.let { "imdb=$it" } ?: tvdb?.let { "thetvdb=$it" } ?: return null
-        val show = Http.get("$TVMAZE_API/lookup/shows?$lookup", timeoutSec = 10)
-        if (!show.ok) return if (show.code == 404) emptyMap() else null
-        val id = runCatching { org.json.JSONObject(show.body).optInt("id") }.getOrNull()?.takeIf { it > 0 } ?: return null
-        val res = Http.get("$TVMAZE_API/shows/$id/episodes", timeoutSec = 10)
-        if (!res.ok) return null
-        val episodes = runCatching { org.json.JSONArray(res.body) }.getOrNull() ?: return null
+        val episodes = TvMaze.episodes(tmdb, tmdbId) ?: return null
         return parseTvmaze(episodes)
     }
 
@@ -69,7 +61,6 @@ class AirTimes(
         private const val TTL = 24 * 60 * 60_000L
         private const val RETRY = 10 * 60_000L
         private const val TVMAZE = "tvmaze"
-        private const val TVMAZE_API = "https://api.tvmaze.com"
 
         /** TVmaze episodes: "airstamp" is the exact time; with no "airtime" it's only a placeholder (noon UTC). */
         fun parseTvmaze(episodes: org.json.JSONArray): Map<Pair<Int, Int>, Long> {

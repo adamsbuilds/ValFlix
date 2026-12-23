@@ -1,0 +1,303 @@
+package com.adamsbuilds.valflix.accounts
+
+import com.adamsbuilds.valflix.core.AppLog
+import com.adamsbuilds.valflix.core.Http
+import com.adamsbuilds.valflix.core.Prefs
+import com.adamsbuilds.valflix.tmdb.Episode
+import com.adamsbuilds.valflix.tmdb.Tmdb
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
+import java.util.concurrent.ConcurrentHashMap
+
+/** A show's episodes on TVmaze (no sign-in). One request at a time with a pause between: it asks apps to go easy. */
+object TvMaze {
+    private const val API = "https://api.tvmaze.com"
+    private const val KEEP = 30 * 60_000L
+    private const val PAUSE = 600L
+    private val cache = ConcurrentHashMap<Int, Pair<Long, JSONArray>>()
+    private val gate = Mutex()
+
+    private suspend fun ask(path: String): com.adamsbuilds.valflix.core.HttpResult {
+        val r = Http.get("$API/$path", timeoutSec = 10)
+        delay(PAUSE)
+        return r
+    }
+
+    /** Null when it couldn't be asked; empty when TVmaze doesn't have the show. */
+    suspend fun episodes(tmdb: Tmdb, tmdbId: Int): JSONArray? = gate.withLock {
+        cache[tmdbId]?.let { (at, eps) -> if (System.currentTimeMillis() - at < KEEP) return@withLock eps }
+        val (imdb, tvdb) = tmdb.showIds(tmdbId)
+        val lookup = imdb?.let { "imdb=$it" } ?: tvdb?.let { "thetvdb=$it" } ?: return@withLock null
+        val show = ask("lookup/shows?$lookup")
+        if (show.code == 404) return@withLock JSONArray().also { cache[tmdbId] = System.currentTimeMillis() to it }
+        if (!show.ok) return@withLock null
+        val id = runCatching { JSONObject(show.body).optInt("id") }.getOrNull()?.takeIf { it > 0 } ?: return@withLock null
+        val res = ask("shows/$id/episodes")
+        if (!res.ok) return@withLock null
+        runCatching { JSONArray(res.body) }.getOrNull()?.also { cache[tmdbId] = System.currentTimeMillis() to it }
+    }
+}
+
+/**
+ * Episodes you can already stream though TMDb still dates them later. TMDb usually has the TV channel's date,
+ * and some services put an episode out days before (AMC+, Paramount+). TVmaze often has the earlier one.
+ *
+ * Only ever makes an episode available sooner, never later, and only once the earlier date has come. TMDb's own
+ * season answers get the earlier date (see [Tmdb.earlyDates]), so everything that asks "is it out?" agrees.
+ * A watch provider won't name such an episode as your next one yet, so for shows you're caught up on it's
+ * worked out here ([ready]) and added to Next Episode and Continue Watching.
+ */
+class EarlyAir(private val prefs: Prefs, private val tmdb: Tmdb) {
+    /** What's known of a show: when TMDb and TVmaze were last asked, and TMDb's next episode date. */
+    private data class Known(val tmdbAt: Long, val next: String, val season: Int, val ended: Boolean, val mazeAt: Long)
+    data class Ready(val season: Int, val episode: Int)
+
+    private val known = ConcurrentHashMap<Int, Known>()
+    /** Show -> episodes out early, with the earlier date. */
+    private val early = ConcurrentHashMap<Int, Map<Pair<Int, Int>, String>>()
+    /** Your next episode in shows where it's out early, and the watch provider that was worked out for. */
+    @Volatile private var ready: Pair<String, Map<Int, Ready>> = "" to emptyMap()
+    @Volatile private var checking = false
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val file get() = java.io.File(prefs.filesDir, "early_air.json")
+
+    /** Something new to show in the rows (shows whose dates changed). */
+    @Volatile var onChange: ((Set<Int>) -> Unit)? = null
+
+    init { load() }
+
+    fun dates(tmdbId: Int): Map<Pair<Int, Int>, String> = early[tmdbId].orEmpty()
+
+    /** Next episodes to add for [provider], leaving out any in [watched] by now. */
+    fun ready(provider: String, watched: Map<Int, Set<String>>): Map<Int, Ready> =
+        ready.takeIf { it.first == provider }?.second.orEmpty()
+            .filter { (id, r) -> "${r.season}:${r.episode}" !in watched[id].orEmpty() }
+
+    /**
+     * Looks through the shows you watch, in the background: which have an episode due soon (TMDb), and is it
+     * out already (TVmaze)? Each show is asked about at most every so often, so most runs ask nothing.
+     */
+    fun check(provider: String, watched: Map<Int, Set<String>>) {
+        if (checking || watched.isEmpty()) return
+        checking = true
+        scope.launch {
+            try {
+                run(provider, watched)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.w("early", "check failed: ${e.javaClass.simpleName} ${e.message.orEmpty().take(120)}")
+            } finally {
+                checking = false
+            }
+        }
+    }
+
+    private suspend fun run(provider: String, watched: Map<Int, Set<String>>) {
+        val started = System.currentTimeMillis()
+        val gate = Semaphore(4)
+        val due = watched.keys.filter { tmdbDue(it) }
+        coroutineScope { due.map { id -> async { gate.withPermit { askTmdb(id) } } }.awaitAll() }
+        val soon = watched.keys.filter { soon(it) }
+        val changed = HashSet<Int>()
+        var asked = 0
+        for (id in soon) {
+            if (!mazeDue(id)) continue
+            asked++
+            if (askMaze(id)) changed += id
+        }
+        val next = HashMap<Int, Ready>()
+        for ((id, dates) in early) {
+            val seen = watched[id] ?: continue
+            if (dates.isNotEmpty()) nextEarly(id, seen, dates)?.let { next[id] = it }
+        }
+        val before = ready
+        ready = provider to next
+        if (due.isNotEmpty() || asked > 0 || before != ready) save()
+        if (due.isNotEmpty() || asked > 0) AppLog.i("early", "${watched.size} shows · ${due.size} asked on TMDb · ${soon.size} with an episode due soon · " +
+            "$asked asked on TVmaze · your next episode is out early in ${next.size} (${System.currentTimeMillis() - started} ms)")
+        if (changed.isNotEmpty() || (before.second != next && (before.first == provider || next.isNotEmpty()))) tell(changed)
+    }
+
+    /** For a show page: checks this one show now if it's due. True when its dates changed. */
+    suspend fun ensure(tmdbId: Int): Boolean = withContext(Dispatchers.IO) {
+        try {
+            if (tmdbDue(tmdbId)) askTmdb(tmdbId)
+            if (!soon(tmdbId) || !mazeDue(tmdbId)) return@withContext false
+            val changed = askMaze(tmdbId)
+            save()
+            if (changed) tell(setOf(tmdbId))
+            changed
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private suspend fun tell(shows: Set<Int>) = withContext(Dispatchers.Main) { runCatching { onChange?.invoke(shows) }; Unit }
+
+    private fun tmdbDue(id: Int): Boolean {
+        val k = known[id] ?: return true
+        return System.currentTimeMillis() - k.tmdbAt > if (k.ended) ENDED_EVERY else TMDB_EVERY
+    }
+
+    private suspend fun askTmdb(id: Int) {
+        val a = runCatching { tmdb.airing(id) }.getOrNull() ?: return
+        known[id] = Known(System.currentTimeMillis(), a.next?.airDate.orEmpty(), a.next?.season ?: 0, a.ended, known[id]?.mazeAt ?: 0L)
+    }
+
+    /** TMDb has its next episode in the coming weeks (or had, and an early date was found: until that's past). */
+    private fun soon(id: Int): Boolean {
+        val k = known[id] ?: return false
+        if (k.season <= 0) return false
+        val date = runCatching { LocalDate.parse(k.next) }.getOrNull() ?: return false
+        val today = LocalDate.now()
+        return date.isAfter(today) && !date.isAfter(today.plusDays(SOON_DAYS))
+    }
+
+    private fun mazeDue(id: Int) = System.currentTimeMillis() - (known[id]?.mazeAt ?: 0L) > MAZE_EVERY
+
+    /** Asks TVmaze about the show's coming season. True when what's out early changed. */
+    private suspend fun askMaze(id: Int): Boolean {
+        val k = known[id] ?: return false
+        val maze = TvMaze.episodes(tmdb, id)
+        // Couldn't be asked: tried again in a while.
+        known[id] = k.copy(mazeAt = System.currentTimeMillis() - if (maze == null) MAZE_EVERY - RETRY else 0L)
+        if (maze == null) return false
+        val ours = (listOf(k.season - 1, k.season).filter { it > 0 }).flatMap { tmdb.seasonAsDated(id, it) }
+        val now = outEarly(ours, parse(maze))
+        val was = dates(id)
+        if (now.isEmpty()) early.remove(id) else early[id] = now
+        (now - was.keys).forEach { (ep, date) ->
+            AppLog.i("early", "show $id S${ep.first}E${ep.second}: out since $date on TVmaze, TMDb says ${ours.firstOrNull { it.season == ep.first && it.number == ep.second }?.airDate}")
+        }
+        return now != was
+    }
+
+    /** Your next episode of the show, if it's one that's out early. */
+    private suspend fun nextEarly(id: Int, watched: Set<String>, dates: Map<Pair<Int, Int>, String>): Ready? {
+        val last = watched.mapNotNull { w -> w.split(":").mapNotNull { it.toIntOrNull() }.takeIf { it.size == 2 && it[0] > 0 }?.let { it[0] to it[1] } }
+            .maxWithOrNull(compareBy({ it.first }, { it.second })) ?: return null
+        val next = NextUp.following(listOf(last.first, last.first + 1), { n -> tmdb.season(id, n) }, last.first, last.second) ?: return null
+        return Ready(next.season, next.number).takeIf { (next.season to next.number) in dates }
+    }
+
+    private fun load() {
+        runCatching {
+            val o = JSONObject(file.takeIf { it.exists() }?.readText() ?: return)
+            o.optJSONObject("known")?.let { k ->
+                k.keys().forEach { id ->
+                    val a = k.getJSONArray(id)
+                    known[id.toInt()] = Known(a.getLong(0), a.getString(1), a.getInt(2), a.getBoolean(3), a.getLong(4))
+                }
+            }
+            o.optJSONObject("early")?.let { m ->
+                m.keys().forEach { id ->
+                    val eps = m.getJSONObject(id)
+                    early[id.toInt()] = eps.keys().asSequence().associate { e -> e.split(":").let { it[0].toInt() to it[1].toInt() } to eps.getString(e) }
+                }
+            }
+            o.optJSONObject("ready")?.let { m ->
+                ready = o.optString("provider") to m.keys().asSequence().associate { id -> id.toInt() to m.getJSONArray(id).let { Ready(it.getInt(0), it.getInt(1)) } }
+            }
+        }
+    }
+
+    @Synchronized private fun save() {
+        runCatching {
+            val k = JSONObject()
+            known.forEach { (id, v) -> k.put("$id", JSONArray().put(v.tmdbAt).put(v.next).put(v.season).put(v.ended).put(v.mazeAt)) }
+            val m = JSONObject()
+            early.forEach { (id, eps) -> m.put("$id", JSONObject().also { o -> eps.forEach { (e, d) -> o.put("${e.first}:${e.second}", d) } }) }
+            val r = JSONObject()
+            ready.second.forEach { (id, e) -> r.put("$id", JSONArray().put(e.season).put(e.episode)) }
+            file.writeText(JSONObject().put("known", k).put("early", m).put("provider", ready.first).put("ready", r).toString())
+        }
+    }
+
+    /** One of TVmaze's episodes. [at]: the exact time, when it has one. */
+    data class MazeEpisode(val season: Int, val number: Int, val name: String, val date: String, val at: Long?)
+
+    companion object {
+        private const val HOUR = 3_600_000L
+        private const val TMDB_EVERY = 12 * HOUR
+        private const val ENDED_EVERY = 14 * 24 * HOUR
+        private const val MAZE_EVERY = 8 * HOUR
+        private const val RETRY = HOUR / 2
+        /** How far ahead (TMDb's date) an episode is looked into, and the most the two dates may differ. */
+        private const val SOON_DAYS = 30L
+
+        fun parse(episodes: JSONArray): List<MazeEpisode> = (0 until episodes.length()).mapNotNull { i ->
+            val e = episodes.optJSONObject(i) ?: return@mapNotNull null
+            if (e.optString("type").endsWith("_special")) return@mapNotNull null
+            val season = e.optInt("season", -1).takeIf { it > 0 } ?: return@mapNotNull null
+            val number = if (e.isNull("number")) return@mapNotNull null else e.optInt("number", -1).takeIf { it > 0 } ?: return@mapNotNull null
+            val timed = !e.isNull("airtime") && e.optString("airtime").isNotBlank()
+            val at = if (timed) runCatching { java.time.OffsetDateTime.parse(e.optString("airstamp")).toInstant().toEpochMilli() }.getOrNull() else null
+            MazeEpisode(season, number, if (e.isNull("name")) "" else e.optString("name"), if (e.isNull("airdate")) "" else e.optString("airdate"), at)
+        }
+
+        private fun plain(name: String) = name.lowercase().replace("&", "and").filter { it.isLetterOrDigit() }
+        /** "TBA", "Episode 4": a placeholder, or a name that proves nothing. */
+        private fun placeholder(name: String) = plain(name).let { it.isBlank() || it == "tba" || it == "tbd" }
+        private fun generic(name: String) = placeholder(name) || Regex("(episode|chapter|part)\\d+").matches(plain(name))
+
+        /** The same episode by name ("Salem Coven: Witch City" is "Witch City"). */
+        fun sameName(a: String, b: String): Boolean {
+            if (generic(a) || generic(b)) return false
+            val x = plain(a); val y = plain(b)
+            if (x == y) return true
+            val short = if (x.length < y.length) x else y
+            return short.length >= 5 && (x.endsWith(y) || y.endsWith(x) || x.startsWith(y) || y.startsWith(x))
+        }
+
+        /**
+         * Which of [ours] (TMDb's, with its own dates) are out by TVmaze's earlier date. The two sometimes number
+         * episodes differently, and TVmaze fills coming weeks in with guessed dates, so an episode counts only when
+         * TVmaze has a real name for it, and it's the same one by name, or the one before it lines up on both.
+         */
+        fun outEarly(ours: List<Episode>, maze: List<MazeEpisode>, now: Long = System.currentTimeMillis(), today: LocalDate = LocalDate.now()): Map<Pair<Int, Int>, String> {
+            val theirs = maze.associateBy { it.season to it.number }
+            fun day(s: String) = runCatching { LocalDate.parse(s.take(10)) }.getOrNull()
+            val inOrder = ours.filter { it.season > 0 }.sortedWith(compareBy({ it.season }, { it.number }))
+            fun linesUp(before: Episode?): Boolean {
+                val m = theirs[(before ?: return false).season to before.number] ?: return false
+                // The last of a season has to be the last on both.
+                if (inOrder.none { it.season == before.season && it.number > before.number } && maze.any { it.season == before.season && it.number > before.number }) return false
+                if (sameName(before.name, m.name)) return true
+                val a = day(before.airDate) ?: return false
+                val b = day(m.date) ?: return false
+                return kotlin.math.abs(ChronoUnit.DAYS.between(a, b)) <= 1
+            }
+            val out = LinkedHashMap<Pair<Int, Int>, String>()
+            inOrder.forEachIndexed { i, ep ->
+                val date = day(ep.airDate) ?: return@forEachIndexed
+                if (!date.isAfter(today)) return@forEachIndexed
+                val m = theirs[ep.season to ep.number] ?: return@forEachIndexed
+                val sooner = day(m.date) ?: return@forEachIndexed
+                if (!sooner.isBefore(date) || ChronoUnit.DAYS.between(sooner, date) > SOON_DAYS) return@forEachIndexed
+                if (if (m.at != null) m.at > now else sooner.isAfter(today)) return@forEachIndexed
+                if (placeholder(m.name)) return@forEachIndexed
+                if (sameName(ep.name, m.name) || linesUp(inOrder.getOrNull(i - 1))) out[ep.season to ep.number] = m.date.take(10)
+            }
+            return out
+        }
+    }
+}

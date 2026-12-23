@@ -214,7 +214,10 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
         if (item.type == MediaType.TV) runCatching { graph.watch.loadShow(item.id, d.imdbId) }
         showLoaded = true
     }
-    LaunchedEffect(seasonNo) {
+    // An episode may be streaming before its official date: checked when the page opens, then the page reads again.
+    var earlyFound by remember(item.id) { mutableStateOf(0) }
+    LaunchedEffect(item.id) { if (item.type == MediaType.TV && graph.early.ensure(item.id)) earlyFound++ }
+    LaunchedEffect(seasonNo, earlyFound) {
         if (item.type == MediaType.TV) graph.tmdb.season(item.id, seasonNo).takeIf { it.isNotEmpty() }?.let { episodes = it }
     }
     // Exact air times for this season's upcoming episodes (only asked for when there are some).
@@ -231,7 +234,7 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
     var plan by remember { mutableStateOf<NextUp.Plan?>(null) }
     // True once the plan was worked out with the account's watched episodes in (so the page opens on the right season).
     var planComplete by remember { mutableStateOf(false) }
-    LaunchedEffect(prefsVersion, d, traktEpisodes, showLoaded) {
+    LaunchedEffect(prefsVersion, d, traktEpisodes, showLoaded, earlyFound) {
         // Worked out straight away from what's known, and again once the account's watched episodes are in.
         if (item.type != MediaType.TV) return@LaunchedEffect
         val loaded = showLoaded
@@ -900,6 +903,7 @@ data class Upcoming(val at: Long?, val date: String) {
 
 /** Could this episode still be to come (worth asking for its exact time)? */
 private fun mightBeUpcoming(ep: Episode, lastAired: com.adamsbuilds.valflix.tmdb.AirMark?): Boolean {
+    if (ep.early) return false
     if (ep.airDate.isBlank()) return lastAired == null || ep.season > lastAired.season || (ep.season == lastAired.season && ep.number > lastAired.episode)
     val date = runCatching { java.time.LocalDate.parse(ep.airDate) }.getOrNull() ?: return false
     // A day either side: TMDb's date is the network's, which can be a day off from here.
@@ -911,6 +915,7 @@ private fun mightBeUpcoming(ep: Episode, lastAired: com.adamsbuilds.valflix.tmdb
  * or no date at all for an episode past the show's latest aired one. (Picking it still looks for sources.)
  */
 private fun upcomingFor(ep: Episode, times: Map<Pair<Int, Int>, Long>, lastAired: com.adamsbuilds.valflix.tmdb.AirMark?): Upcoming? {
+    if (ep.early) return null
     times[ep.season to ep.number]?.takeIf { ep.airDate.isBlank() || com.adamsbuilds.valflix.accounts.AirTimes.sameDay(it, ep.airDate) }
         ?.let { at -> return if (at > System.currentTimeMillis()) Upcoming(at, ep.airDate) else null }
     if (ep.airDate.isBlank()) {

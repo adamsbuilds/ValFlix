@@ -80,6 +80,8 @@ data class Episode(
     /** TMDb's score for this episode (0–10), and how many votes it's from (0 = not rated yet). */
     val rating: Double = 0.0,
     val votes: Int = 0,
+    /** Out before TMDb's date (some service has it early): [airDate] is then the earlier one. */
+    val early: Boolean = false,
 )
 
 data class Details(
@@ -492,8 +494,29 @@ class Tmdb(private val prefs: Prefs) {
         val seasons = json.optJSONArray("seasons")?.objects()?.mapNotNull { s ->
             s.intOrNull("season_number")?.let { it to s.optInt("episode_count", 0) }
         }.orEmpty()
-        val last = airMark(json.optJSONObject("last_episode_to_air"))
+        val last = lastOut(id, airMark(json.optJSONObject("last_episode_to_air")))
         return com.adamsbuilds.valflix.accounts.airedCount(seasons, last?.season, last?.episode)
+    }
+
+    /** A show's next episode by TMDb, if it has one dated, and whether the show is over. */
+    data class Airing(val next: AirMark?, val ended: Boolean)
+
+    suspend fun airing(id: Int): Airing? {
+        val json = call("${MediaType.TV.path}/$id", ttlMs = 12 * 60 * 60_000L) ?: return null
+        return Airing(airMark(json.optJSONObject("next_episode_to_air")), json.optString("status") in setOf("Ended", "Canceled"))
+    }
+
+    /**
+     * Episodes of a show that are out before TMDb's date, with the earlier date ([EarlyAir] fills this in):
+     * used for every season, last aired episode and aired count given out here.
+     */
+    var earlyDates: (Int) -> Map<Pair<Int, Int>, String> = { emptyMap() }
+
+    /** The newest episode out: TMDb's [mark], or a later one that's out early. */
+    private fun lastOut(id: Int, mark: AirMark?): AirMark? {
+        val (ep, date) = earlyDates(id).entries.maxWithOrNull(compareBy({ it.key.first }, { it.key.second })) ?: return mark
+        if (mark != null && (mark.season > ep.first || (mark.season == ep.first && mark.episode >= ep.second))) return mark
+        return AirMark(ep.first, ep.second, date)
     }
 
     /** A collection (box set: "Dune Collection") and its films, oldest first, unreleased ones last. */
@@ -579,8 +602,8 @@ class Tmdb(private val prefs: Prefs) {
                     .map { it.trim() }.filter { t -> t.isNotBlank() && t.all { c -> c.code < 0x250 || c == '’' } && !t.equals(item.title, true) }
                     .distinctBy { it.lowercase() }.take(4)
             },
-            lastAired = airMark(json.optJSONObject("last_episode_to_air")),
-            nextAiring = airMark(json.optJSONObject("next_episode_to_air")),
+            lastAired = if (type == MediaType.TV) lastOut(id, airMark(json.optJSONObject("last_episode_to_air"))) else null,
+            nextAiring = airMark(json.optJSONObject("next_episode_to_air"))?.takeIf { (it.season to it.episode) !in earlyDates(id) },
             info = runCatching { titleInfo(json, type, id) }.getOrElse { TitleInfo(tmdbId = id) },
         )
     }
@@ -670,7 +693,17 @@ class Tmdb(private val prefs: Prefs) {
         return AirMark(season, episode, o.optString("air_date", ""))
     }
 
+    /** A season's episodes. One that's out before TMDb's date has the earlier date (see [earlyDates]). */
     suspend fun season(tvId: Int, season: Int): List<Episode> {
+        val sooner = earlyDates(tvId)
+        return seasonAsDated(tvId, season).map { e ->
+            val date = sooner[e.season to e.number]
+            if (date != null && (e.airDate.isBlank() || date < e.airDate)) e.copy(airDate = date, early = true) else e
+        }
+    }
+
+    /** A season with TMDb's own dates. */
+    suspend fun seasonAsDated(tvId: Int, season: Int): List<Episode> {
         val json = call("tv/$tvId/season/$season", ttlMs = 60 * 60_000L) ?: return emptyList()
         return json.optJSONArray("episodes")?.objects()?.mapNotNull {
             Episode(
