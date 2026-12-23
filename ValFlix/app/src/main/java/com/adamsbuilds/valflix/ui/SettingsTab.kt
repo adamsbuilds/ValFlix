@@ -606,12 +606,6 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                 item(key = "p:auto") {
                     SettingRow("Autoplay", if (prefs.autoplay) "On" else "Off", detail = "Plays the best source; if one fails it quietly moves on to the next") { prefs.autoplay = !prefs.autoplay }
                 }
-                if (prefs.autoplay) item(key = "play:loading") {
-                    val on = prefs.loadingPage
-                    SettingRow("Loading page", if (on) "On" else "Off", detail = "While Autoplay finds and starts a file, show a loading page instead of the source list (OK on it shows the list)") {
-                        prefs.set("play.loading_page", !on)
-                    }
-                }
                 // Autoplay's own limits: it plays within these, while the list (and Choose source) can still show more.
                 if (prefs.autoplay) {
                     item(key = "p:auto_q") {
@@ -1134,35 +1128,6 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                     SettingRow("Refresh home rows", "", detail = "Reloads TMDb and account rows") {
                         UiCache.clear()
                         Toast.makeText(context, "Rows will reload", Toast.LENGTH_SHORT).show()
-                    }
-                }
-                // Temporary, test builds only: clears slivers of progress Trakt kept on watched movies.
-                if (BuildConfig.CHANNEL == "test" && graph.trakt.linked) item(key = "a:traktclean") {
-                    var busy by remember { mutableStateOf(false) }
-                    SettingRow("Clean up Trakt resume points", if (busy) "Checking…" else "", detail = "Test builds only. Finds spots under 2% on movies you've watched, and shows them before removing any") {
-                        if (!busy) scope.launch {
-                            busy = true
-                            val found = runCatching { graph.trakt.tinyResumeOnWatched() }.getOrNull()
-                            busy = false
-                            when {
-                                found == null -> Toast.makeText(context, "Couldn't read them from Trakt. Try again in a minute", Toast.LENGTH_LONG).show()
-                                found.isEmpty() -> Toast.makeText(context, "Nothing to clean up", Toast.LENGTH_LONG).show()
-                                else -> open(SettingsDialog.Confirm(
-                                    "Remove ${found.size} resume point${if (found.size == 1) "" else "s"} from Trakt?",
-                                    found.take(12).joinToString(", ") { it.title } + (if (found.size > 12) " and ${found.size - 12} more" else "") +
-                                        ".\n\nThey stay marked as watched. Only the leftover progress goes.",
-                                    "Remove",
-                                ) {
-                                    // Outside the page, so leaving Settings doesn't cut it off.
-                                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main).launch {
-                                        val gone = runCatching { graph.trakt.removeResume(found) }.getOrDefault(0)
-                                        runCatching { graph.watch.refresh(force = true) }
-                                        Rows.invalidatePersonal()
-                                        Toast.makeText(context, "$gone of ${found.size} removed from Trakt", Toast.LENGTH_LONG).show()
-                                    }
-                                })
-                            }
-                        }
                     }
                 }
                 item(key = "a:progress") {

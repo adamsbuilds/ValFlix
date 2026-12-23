@@ -134,7 +134,7 @@ fun SourcesScreen(
     // Loading page: covers this screen while Autoplay works, and goes the moment you'd need the list
     // (nothing fits, nothing plays, autoplay gives up, OK pressed on it, or you're back from a film).
     var tvStatic by remember {
-        mutableStateOf(graph.prefs.loadingPage && ((graph.prefs.autoplay && !choose) || autoStart) && playCloud == null)
+        mutableStateOf(((graph.prefs.autoplay && !choose) || autoStart) && playCloud == null)
     }
 
     // Remember source: which source was played last for this movie / episode.

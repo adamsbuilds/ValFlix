@@ -1108,36 +1108,6 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         }
     }
 
-    /** A resume point Trakt is holding, for the cleanup in Settings. */
-    data class TinyResume(val id: Long, val title: String, val pct: Double)
-
-    /** Resume points under 2% on movies already watched: slivers left by opening one and backing out. Null: Trakt didn't answer. */
-    suspend fun tinyResumeOnWatched(): List<TinyResume>? {
-        if (!linked) return null
-        ensureFresh()
-        fun traktId(o: JSONObject) = o.optJSONObject("movie")?.optJSONObject("ids")?.optInt("trakt") ?: 0
-        val watched = (allPages("sync/watched/movies") ?: return null).objects().map { traktId(it) }.toSet()
-        val paused = (allPages("sync/playback/movies", perPage = 200) ?: return null).objects()
-        val found = paused.filter { it.optLong("id") > 0 && traktId(it) != 0 && traktId(it) in watched && it.has("progress") && it.optDouble("progress", 100.0) < 2.0 }
-            .map { TinyResume(it.optLong("id"), it.optJSONObject("movie")?.optString("title").orEmpty(), it.optDouble("progress")) }
-        AppLog.i("trakt", "cleanup: ${paused.size} movie resume points, ${paused.count { traktId(it) in watched }} on watched movies, ${found.size} under 2%")
-        return found
-    }
-
-    /** Removes these resume points (only them; watched history isn't touched). Returns how many went. */
-    suspend fun removeResume(points: List<TinyResume>): Int {
-        ensureFresh()
-        var gone = 0
-        points.forEach { p ->
-            val r = tDelete("${api}sync/playback/${p.id}", headers())
-            if (r.ok) gone++ else AppLog.w("trakt", "cleanup: resume point ${p.id} -> HTTP ${r.code}")
-            // Trakt takes about one change a second.
-            kotlinx.coroutines.delay(1_100)
-        }
-        AppLog.i("trakt", "cleanup: $gone of ${points.size} resume points removed")
-        return gone
-    }
-
     private fun watchlistBody(type: MediaType, tmdbId: Int): String {
         val key = if (type == MediaType.MOVIE) "movies" else "shows"
         return JSONObject().put(key, JSONArray().put(JSONObject().put("ids", JSONObject().put("tmdb", tmdbId)))).toString()
