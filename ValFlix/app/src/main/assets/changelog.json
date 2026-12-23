@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.1.136",
+    "date": "2026-12-22",
+    "notes": [
+      "Trakt: shows on your watchlist that you haven't started no longer show up in Next Episode and Continue Watching as S1 E1",
+      "Anime with an English dub plays in English again",
+      "AVI, WMV and other older video files now play properly, including ones that froze or had sound but no picture",
+      "If Trakt doesn't recognize a title and won't save your spot, ValFlix keeps it on this device so you can still resume"
+    ]
+  },
+  {
     "version": "0.1.135",
     "date": "2026-12-22",
     "notes": [

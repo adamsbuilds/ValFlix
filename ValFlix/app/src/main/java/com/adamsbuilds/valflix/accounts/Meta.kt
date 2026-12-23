@@ -463,7 +463,6 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         /** The ones Trakt refused to this app: not asked again this run. */
         private val upNextRefused: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
         private val sampledUpNext: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
-        @Volatile private var comparedUpNext = false
         /** Set by the rows: called when the weekly check found next episodes, so rows on screen reload. */
         @Volatile var onNextFound: (() -> Unit)? = null
         private val sweepScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
@@ -548,18 +547,7 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
      */
     private suspend fun upNext(hidden: Set<Int>): List<RowEntry>? {
         val continuing = readUpNext(CONTINUE_LIST, "Continue list", hidden)?.takeIf { it.isNotEmpty() }
-        if (continuing == null) return readUpNext(UP_NEXT_LIST, "Up Next", hidden)
-        if (!comparedUpNext) {
-            comparedUpNext = true
-            // Test builds, once per run: is any show you've started missing from the continue list?
-            if (com.adamsbuilds.valflix.BuildConfig.VERSION_NAME.contains("test")) readUpNext(UP_NEXT_LIST, "Up Next", hidden)?.let { all ->
-                val have = continuing.map { it.tmdbId }.toSet()
-                val general = all.map { it.tmdbId }.toSet()
-                AppLog.i("trakt", "continue list check: ${have.size} there, ${general.size} started in Up Next · only in Up Next: " +
-                    "${(general - have).take(20)} · only in continue: ${(have - general).take(20)}")
-            }
-        }
-        return continuing
+        return continuing ?: readUpNext(UP_NEXT_LIST, "Up Next", hidden)
     }
 
     /** One of Trakt's Up Next lists ([path]), every page: see [upNext]. */
