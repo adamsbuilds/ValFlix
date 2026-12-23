@@ -294,7 +294,7 @@ const val TMDB_NOTICE =
         "This product uses the TMDB API but is not endorsed or certified by TMDB."
 
 /** TVmaze's API licence (CC BY-SA) asks for credit with a link back. */
-const val TVMAZE_NOTICE = "Episode air times come from TVmaze (tvmaze.com), licensed CC BY-SA."
+const val TVMAZE_NOTICE = "Episode air times and some episode pictures come from TVmaze (tvmaze.com), licensed CC BY-SA."
 
 const val CREDITS =
     "Parts of ValFlix's release-name parsing and debrid handling are adapted from Red Light by The Red Wizard (GPL-3), which builds " +
