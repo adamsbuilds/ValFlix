@@ -75,7 +75,7 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
     override fun unlink() {
         prefs.remove("trakt.token", "trakt.refresh", "trakt.expires", "trakt.user", "trakt.client", "trakt.mylists", "trakt.rejected", "trakt.dead")
         // The saved next episodes belong to that account.
-        nextShows.clear(); nextCache = null
+        nextShows.clear(); nextCache = null; movieTimes = null
         runCatching { nextShowsFile(prefs).delete(); sweepFile(prefs).delete() }
     }
 
@@ -345,8 +345,19 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
                 ?: tmdbIdOf(o.optJSONObject("ids"))?.let { RowEntry(if (path.contains("shows")) MediaType.TV else MediaType.MOVIE, it) }
         }
 
-    /** Part-watched movies/episodes Trakt is holding a resume point for. */
-    private suspend fun pausedEntries(path: String): List<RowEntry> =
+    /**
+     * Part-watched movies/episodes Trakt is holding a resume point for. A movie finished since it was paused is
+     * left out (Trakt can keep the old spot); a rewatch, paused after it was last watched, stays.
+     */
+    private suspend fun pausedEntries(path: String): List<RowEntry> {
+        val all = pausedAll(path)
+        if (all.none { it.type == MediaType.MOVIE }) return all
+        if (movieTimes == null) runCatching { watchedMovieIds() }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+        val times = movieTimes ?: return all
+        return all.filterNot { e -> e.type == MediaType.MOVIE && (times[e.tmdbId] ?: 0L).let { it > 0 && it >= e.at } }
+    }
+
+    private suspend fun pausedAll(path: String): List<RowEntry> =
         tGet("$api$path", headers()).arr()?.objects().orEmpty().mapNotNull { o ->
             val pct = o.optDouble("progress", 0.0).toFloat()
             if (pct < 2f || pct > 92f) return@mapNotNull null
@@ -363,6 +374,9 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         }
 
     companion object {
+        /** Watched movies (TMDb id) and when each was last watched, from the last read of the watched list. */
+        @Volatile private var movieTimes: Map<Int, Long>? = null
+
         /**
          * Next episodes (one Trakt call per show, ~5 s for 30 shows at Trakt's request pace), with the
          * activity stamp they were worked out at. Kept while Trakt reports nothing new watched or hidden,
@@ -886,7 +900,10 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         if (!linked) return null
         ensureFresh()
         val arr = allPages("sync/watched/movies") ?: return null
-        return arr.objects().mapNotNull { tmdbIdOf(it.optJSONObject("movie")?.optJSONObject("ids")) }.toSet()
+        val times = HashMap<Int, Long>()
+        arr.objects().forEach { o -> tmdbIdOf(o.optJSONObject("movie")?.optJSONObject("ids"))?.let { times[it] = isoToMs(o.optString("last_watched_at")) } }
+        movieTimes = times
+        return times.keys.toSet()
     }
 
     /** Paused playback on Trakt: "m:<tmdb>" or "e:<showTmdb>:<s>:<e>" -> percent watched. */
@@ -1089,6 +1106,36 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
             }
             if (match) o.optLong("id").takeIf { it > 0 }?.let { tDelete("${api}sync/playback/$it", headers()) }
         }
+    }
+
+    /** A resume point Trakt is holding, for the cleanup in Settings. */
+    data class TinyResume(val id: Long, val title: String, val pct: Double)
+
+    /** Resume points under 2% on movies already watched: slivers left by opening one and backing out. Null: Trakt didn't answer. */
+    suspend fun tinyResumeOnWatched(): List<TinyResume>? {
+        if (!linked) return null
+        ensureFresh()
+        fun traktId(o: JSONObject) = o.optJSONObject("movie")?.optJSONObject("ids")?.optInt("trakt") ?: 0
+        val watched = (allPages("sync/watched/movies") ?: return null).objects().map { traktId(it) }.toSet()
+        val paused = (allPages("sync/playback/movies", perPage = 200) ?: return null).objects()
+        val found = paused.filter { it.optLong("id") > 0 && traktId(it) != 0 && traktId(it) in watched && it.has("progress") && it.optDouble("progress", 100.0) < 2.0 }
+            .map { TinyResume(it.optLong("id"), it.optJSONObject("movie")?.optString("title").orEmpty(), it.optDouble("progress")) }
+        AppLog.i("trakt", "cleanup: ${paused.size} movie resume points, ${paused.count { traktId(it) in watched }} on watched movies, ${found.size} under 2%")
+        return found
+    }
+
+    /** Removes these resume points (only them; watched history isn't touched). Returns how many went. */
+    suspend fun removeResume(points: List<TinyResume>): Int {
+        ensureFresh()
+        var gone = 0
+        points.forEach { p ->
+            val r = tDelete("${api}sync/playback/${p.id}", headers())
+            if (r.ok) gone++ else AppLog.w("trakt", "cleanup: resume point ${p.id} -> HTTP ${r.code}")
+            // Trakt takes about one change a second.
+            kotlinx.coroutines.delay(1_100)
+        }
+        AppLog.i("trakt", "cleanup: $gone of ${points.size} resume points removed")
+        return gone
     }
 
     private fun watchlistBody(type: MediaType, tmdbId: Int): String {
