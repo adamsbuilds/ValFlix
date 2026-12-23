@@ -74,6 +74,13 @@ class EarlyAirTest {
         assertFalse(EarlyAir.sameName("The End", "The Beginning"))
     }
 
+    /** Trakt's progress leaves out an episode it says hasn't aired: its history has it. */
+    @Test fun watchedEarlyEpisodesComeFromTraktsHistory() {
+        val list = org.json.JSONArray("""[{"id":1,"type":"episode","episode":{"season":3,"number":1,"title":"Witch City"}},
+            {"id":2,"type":"episode","episode":{"season":2,"number":8}},{"id":3,"type":"movie","movie":{"title":"x"}}]""")
+        assertEquals(setOf("3:1", "2:8"), com.adamsbuilds.valflix.accounts.historyEpisodes(list))
+    }
+
     @Test fun readsTvmaze() {
         val list = EarlyAir.parse(org.json.JSONArray("""[
             {"season":3,"number":1,"name":"Witch City","type":"regular","airdate":"2026-12-21","airtime":"","airstamp":"2026-12-21T17:00:00+00:00","image":{"original":"https://example.com/a.jpg"}},

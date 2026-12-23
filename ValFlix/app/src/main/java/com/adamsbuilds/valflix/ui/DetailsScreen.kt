@@ -216,7 +216,12 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
     }
     // An episode may be streaming before its official date: checked when the page opens, then the page reads again.
     var earlyFound by remember(item.id) { mutableStateOf(0) }
-    LaunchedEffect(item.id) { if (item.type == MediaType.TV && graph.early.ensure(item.id)) earlyFound++ }
+    LaunchedEffect(item.id) {
+        if (item.type == MediaType.TV && graph.early.ensure(item.id)) {
+            earlyFound++
+            runCatching { graph.watch.loadShow(item.id, d.imdbId, force = true) }
+        }
+    }
     LaunchedEffect(seasonNo, earlyFound) {
         if (item.type == MediaType.TV) graph.tmdb.season(item.id, seasonNo).takeIf { it.isNotEmpty() }?.let { episodes = it }
     }
