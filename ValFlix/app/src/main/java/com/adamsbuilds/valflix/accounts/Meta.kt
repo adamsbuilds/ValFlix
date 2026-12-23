@@ -457,9 +457,13 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
          */
         private fun sweepFile(prefs: Prefs) = java.io.File(prefs.filesDir, "trakt_sweep")
         @Volatile private var sweeping = false
-        /** Trakt refused its Up Next to this app: not asked again this run. */
-        @Volatile private var upNextRefused = false
-        @Volatile private var sampledUpNext = false
+        /** Trakt's list of the shows you're continuing, and its general one (also has watchlist shows): see [upNext]. */
+        private const val CONTINUE_LIST = "sync/progress/up_next_nitro?intent=continue"
+        private const val UP_NEXT_LIST = "sync/progress/up_next"
+        /** The ones Trakt refused to this app: not asked again this run. */
+        private val upNextRefused: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+        private val sampledUpNext: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+        @Volatile private var comparedUpNext = false
         /** Set by the rows: called when the weekly check found next episodes, so rows on screen reload. */
         @Volatile var onNextFound: (() -> Unit)? = null
         private val sweepScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
@@ -535,53 +539,72 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
             o.optJSONObject("seasons")?.str("hidden_at")).joinToString("|") { it ?: "-" }
     }
 
-    /** The next episode of each show you've been watching lately (skipping shows you hid on Trakt). */
     /**
-     * Trakt's Up Next (GET sync/progress/up_next): each show with its next episode (placed newest watched first here). Null when
-     * Trakt won't give it to this app or it failed (then it's worked out show by show as before); after a refusal
-     * (401/403/404/405/501) it isn't asked again until the app restarts.
+     * The next episode of the shows you're continuing, newest watched first: Trakt's own list of just those
+     * (GET sync/progress/up_next_nitro?intent=continue). If Trakt won't give that one, its general Up Next
+     * (sync/progress/up_next), which also holds watchlist shows you haven't started: those are left out here.
+     * Null when neither can be read (then it's worked out show by show). A list Trakt refuses
+     * (400/403/404/405/422/501) isn't asked for again until the app restarts.
      */
     private suspend fun upNext(hidden: Set<Int>): List<RowEntry>? {
-        if (upNextRefused) return null
+        val continuing = readUpNext(CONTINUE_LIST, "Continue list", hidden)?.takeIf { it.isNotEmpty() }
+        if (continuing == null) return readUpNext(UP_NEXT_LIST, "Up Next", hidden)
+        if (!comparedUpNext) {
+            comparedUpNext = true
+            // Test builds, once per run: is any show you've started missing from the continue list?
+            if (com.adamsbuilds.valflix.BuildConfig.VERSION_NAME.contains("test")) readUpNext(UP_NEXT_LIST, "Up Next", hidden)?.let { all ->
+                val have = continuing.map { it.tmdbId }.toSet()
+                val general = all.map { it.tmdbId }.toSet()
+                AppLog.i("trakt", "continue list check: ${have.size} there, ${general.size} started in Up Next · only in Up Next: " +
+                    "${(general - have).take(20)} · only in continue: ${(have - general).take(20)}")
+            }
+        }
+        return continuing
+    }
+
+    /** One of Trakt's Up Next lists ([path]), every page: see [upNext]. */
+    private suspend fun readUpNext(path: String, label: String, hidden: Set<Int>): List<RowEntry>? {
+        if (path in upNextRefused) return null
         val started = System.currentTimeMillis()
         val out = mutableListOf<RowEntry>()
         var unstarted = 0
         var page = 1
         while (page <= 10) {
-            val r = tGet("${api}sync/progress/up_next?page=$page&limit=100", headers(), timeoutSec = 30)
-            if (r.code in listOf(401, 403, 404, 405, 501)) {
-                if (r.code != 401) upNextRefused = true
-                AppLog.i("trakt", "up next: Trakt didn't give it (${r.code}), worked out show by show instead")
+            val r = tGet("$api$path${if ('?' in path) "&" else "?"}page=$page&limit=100", headers(), timeoutSec = 30)
+            if (r.code in listOf(400, 401, 403, 404, 405, 422, 501)) {
+                if (r.code != 401) upNextRefused += path
+                AppLog.i("trakt", "$label: Trakt didn't give it (${r.code})")
                 return null
             }
             val items = r.arr()?.objects()
             if (items == null) {
-                AppLog.w("trakt", "up next: couldn't read page $page (${r.code}), worked out show by show instead")
+                AppLog.w("trakt", "$label: couldn't read page $page (${r.code})")
                 return null
             }
-            if (page == 1 && !sampledUpNext && items.isNotEmpty()) {
-                sampledUpNext = true
-                AppLog.i("trakt", "up next sample: " + items.first().toString().take(400))
+            if (page == 1 && items.isNotEmpty() && sampledUpNext.add(path)) {
+                AppLog.i("trakt", "$label sample: " + items.first().optJSONObject("progress").toString().take(400))
             }
             items.forEach { o ->
                 val tmdb = tmdbIdOf(o.optJSONObject("show")?.optJSONObject("ids")) ?: return@forEach
                 if (tmdb in hidden) return@forEach
                 val p = o.optJSONObject("progress") ?: return@forEach
                 val next = p.optJSONObject("next_episode") ?: return@forEach
-                // Trakt's list can hold shows you haven't started (its "Start watching", S1 E1): not a next episode.
+                // Not started (S1 E1, from the watchlist): not a next episode.
                 if (!startedShow(p)) {
-                    if (unstarted++ == 0) AppLog.i("trakt", "up next: not started, left out: show $tmdb " + p.toString().take(300))
+                    if (unstarted++ == 0) AppLog.i("trakt", "$label: not started, left out: show $tmdb " + p.toString().take(300))
                     return@forEach
                 }
                 out += RowEntry(MediaType.TV, tmdb, next.optInt("season"), next.optInt("number"), null, isoToMs(p.optString("last_watched_at")))
             }
-            if (items.size < 100) break
+            // Trakt says how many pages there are (it may give fewer than 100 a page).
+            val pages = r.header("x-pagination-page-count")?.toIntOrNull()
+            if (items.isEmpty() || (if (pages != null) page >= pages else items.size < 100)) break
             page++
         }
-        // Nothing left of a list that wasn't empty: not read right, so worked out show by show instead.
+        // Nothing left of a list that wasn't empty: not read right, so not used.
         if (out.isEmpty() && unstarted > 0) return null
         val list = out.distinctBy { it.tmdbId }.sortedByDescending { it.at }
-        AppLog.i("trakt", "next episodes: ${list.size} from Trakt's Up Next (" + (if (unstarted > 0) "$unstarted not started left out, " else "") + "$page page${if (page == 1) "" else "s"}, ${System.currentTimeMillis() - started} ms)")
+        AppLog.i("trakt", "next episodes: ${list.size} from Trakt's $label (" + (if (unstarted > 0) "$unstarted not started left out, " else "") + "$page page${if (page == 1) "" else "s"}, ${System.currentTimeMillis() - started} ms)")
         return list
     }
 
