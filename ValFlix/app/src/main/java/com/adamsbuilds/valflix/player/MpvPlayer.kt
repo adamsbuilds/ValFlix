@@ -105,7 +105,9 @@ class MpvPlayer(context: Context, private val userAgent: String, private val hea
         // The TV's decoders where they can (handed to the GPU directly, or copied back), software
         // where they can't.
         opt("hwdec", "mediacodec,mediacodec-copy")
-        opt("hwdec-codecs", "h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1")
+        // MPEG-4 (Xvid/DivX, mostly old AVIs) is left to software: the TV's decoder showed one picture and froze
+        // while the sound played on (NVIDIA Shield), and these are small enough for any device to decode.
+        opt("hwdec-codecs", "h264,hevc,mpeg2video,vp8,vp9,av1")
         opt("ao", "audiotrack,opensles")
         opt("audio-channels", "auto-safe")
         opt("cache", "yes")
