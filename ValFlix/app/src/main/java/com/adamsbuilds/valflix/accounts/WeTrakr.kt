@@ -51,7 +51,7 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         store = null; storeLoaded = true; sectionsHeld = null; sectionsAt = 0L
         playingHeld = null; playingFor = -1
         runCatching { storeFile.delete() }
-        lists = null; listItemsHeld.clear()
+        lists = null; listItemsHeld.clear(); nextHeld.clear()
     }
 
     override val needsRelink: Boolean get() = linked && signIn.rejected
@@ -770,12 +770,17 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         return out
     }
 
-    private suspend fun pausedEntries(): List<RowEntry> = playingRows().mapNotNull { o ->
-        val id = tmdbOf(o) ?: return@mapNotNull null
-        val pct = pctOf(o) ?: return@mapNotNull null
-        if (pct < 2f || pct > 92f) return@mapNotNull null
-        if (isEpisodeRow(o)) sxe(o)?.let { (s, e) -> RowEntry(MediaType.TV, id, s, e, pct, playedAt(o)) }
-        else RowEntry(MediaType.MOVIE, id, progress = pct, at = playedAt(o))
+    /** Paused movies and episodes. A movie finished since it was paused is left out; a rewatch paused after that stays. */
+    private suspend fun pausedEntries(): List<RowEntry> {
+        val rows = playingRows()
+        val finished = synced()?.movies?.toMap().orEmpty()
+        return rows.mapNotNull { o ->
+            val id = tmdbOf(o) ?: return@mapNotNull null
+            val pct = pctOf(o) ?: return@mapNotNull null
+            if (pct < 2f || pct > 92f) return@mapNotNull null
+            if (isEpisodeRow(o)) sxe(o)?.let { (s, e) -> RowEntry(MediaType.TV, id, s, e, pct, playedAt(o)) }
+            else RowEntry(MediaType.MOVIE, id, progress = pct, at = playedAt(o)).takeIf { (finished[id] ?: 0L).let { w -> w <= 0 || w < it.at } }
+        }
     }
 
     // ---- Rows ----
@@ -786,37 +791,56 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
     )
 
     /**
-     * The next episode of each show you're watching: the next aired one after the furthest you've seen
-     * (WeTrakr's "watching" list says which shows; the episode is worked out like everywhere else in ValFlix).
+     * The next episode of each show you're watching: the next aired one after the furthest you've seen.
+     * WeTrakr has no Up Next in its public API, but its "watching" list is the shows with aired episodes left
+     * (it moves them there and to "waiting" itself), so that list says which shows; only the episode is
+     * worked out here, from TMDb, and kept 6 hours per show until you watch more of it.
      */
     private suspend fun nextEpisodes(): List<RowEntry> = coroutineScope {
+        val started = System.currentTimeMillis()
         val st = synced() ?: return@coroutineScope emptyList()
         val eps = st.episodes.mapValues { HashMap(it.value) }
         val watchingNow = st.watching.toList()
-        val shows = watchingNow.ifEmpty { eps.entries.sortedByDescending { it.value.values.maxOrNull() ?: 0L }.map { it.key } }
-            .sortedByDescending { eps[it]?.values?.maxOrNull() ?: 0L }
-        // Your 40 most recently watched shows, and any older one whose newest episode (TMDb) came out after
-        // you last watched it: a new season of a show you'd caught up on long ago.
-        val gate = kotlinx.coroutines.sync.Semaphore(6)
-        val older = shows.drop(40).map { show ->
+        val shows = watchingNow.ifEmpty { eps.keys.toList() }.sortedByDescending { eps[it]?.values?.maxOrNull() ?: 0L }
+        // WeTrakr's own list: all of it (up to 150). No list (nothing marked watching there): your 40 most recently
+        // watched, and any older one whose newest episode came out after you last watched it.
+        val most = if (watchingNow.isNotEmpty()) 150 else 40
+        val gate = kotlinx.coroutines.sync.Semaphore(8)
+        val older = shows.drop(most).map { show ->
             async {
                 val last = eps[show]?.values?.maxOrNull() ?: return@async null
                 val aired = lastAiredOf(show) { gate.withPermit { runCatching { tmdb.details(MediaType.TV, show) }.getOrNull() } } ?: return@async null
                 show.takeIf { aired > last }
             }
         }.mapNotNull { it.await() }
-        (shows.take(40) + older).map { show ->
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        val out = (shows.take(most) + older).map { show ->
             async {
                 val seen = eps[show].orEmpty()
+                val lastAt = seen.values.maxOrNull() ?: 0L
+                val sig = "${seen.size}|$lastAt"
+                nextHeld[show]?.let { (was, at, e) -> if (was == sig && System.currentTimeMillis() - at < 6 * 3_600_000L) return@async e }
                 val furthest = seen.keys.mapNotNull { k -> k.split(":").let { p -> p.getOrNull(0)?.toIntOrNull()?.let { s -> p.getOrNull(1)?.toIntOrNull()?.let { e -> s to e } } } }
                     .filter { it.first > 0 }.maxWithOrNull(compareBy<Pair<Int, Int>>({ it.first }, { it.second })) ?: return@async null
-                val d = runCatching { tmdb.details(MediaType.TV, show) }.getOrNull() ?: return@async null
-                val next = runCatching { NextUp.nextAired(d, { n -> tmdb.season(show, n) }, furthest.first, furthest.second) }.getOrNull() ?: return@async null
-                if ("${next.season}:${next.number}" in seen) return@async null
-                RowEntry(MediaType.TV, show, next.season, next.number, null, seen.values.maxOrNull() ?: 0L)
+                gate.withPermit {
+                    asked.incrementAndGet()
+                    val d = runCatching { tmdb.details(MediaType.TV, show) }.getOrNull() ?: return@withPermit null
+                    val found = runCatching { NextUp.nextAired(d, { n -> tmdb.season(show, n) }, furthest.first, furthest.second) }
+                    if (found.isFailure) return@withPermit null
+                    val entry = found.getOrNull()?.takeIf { "${it.season}:${it.number}" !in seen }
+                        ?.let { RowEntry(MediaType.TV, show, it.season, it.number, null, lastAt) }
+                    nextHeld[show] = Triple(sig, System.currentTimeMillis(), entry)
+                    entry
+                }
             }
         }.mapNotNull { it.await() }
+        AppLog.i("wetrakr", "next episodes: ${out.size} from " + (if (watchingNow.isNotEmpty()) "WeTrakr's ${watchingNow.size} watching shows" else "${shows.size} watched shows (none marked watching)") +
+            ", ${asked.get()} worked out (${System.currentTimeMillis() - started} ms)")
+        out
     }
+
+    /** Each show's next episode as last worked out: what you'd watched then ("episodes|newest"), when, and the episode (null: none). */
+    private val nextHeld = java.util.concurrent.ConcurrentHashMap<Int, Triple<String, Long, RowEntry?>>()
 
     /** Each older show's newest aired episode (as ms, start of its air day), worked out at most every 12 hours. */
     private val lastAired = java.util.concurrent.ConcurrentHashMap<Int, Pair<Long, Long?>>()
