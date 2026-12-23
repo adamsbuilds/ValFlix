@@ -454,6 +454,12 @@ class PlayerActivity : ComponentActivity() {
             }
 
             override fun onTracksChanged(tracks: Tracks) {
+                // Old formats (AVI, Xvid/DivX, MPG) go to the backup player before anything plays.
+                if (player is ExoPlayer) {
+                    val old = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }.map { it.getTrackFormat(0) }.firstOrNull(Codecs::isOldVideo)
+                    val byName = !tracks.isEmpty && oldFileName()
+                    if ((old != null || byName) && switchToMpv("old format (${old?.let { Codecs.label(it.sampleMimeType, it.codecs) } ?: "file name"})", announce = false)) return
+                }
                 selectAddedSubtitle(tracks)
                 if (osd.tracksOpen) loadTracks()
                 logAudioTracks(tracks)
@@ -502,6 +508,11 @@ class PlayerActivity : ComponentActivity() {
                 if (isFinishing) return
                 // The audio decoder or output failed: carry on from the same point with another one.
                 if (recoverAudio(error)) return
+                // A WMV or the like, which the normal player can't open at all: the backup player can.
+                if (error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED &&
+                    (oldFileName() || Codecs.isOldFile(com.adamsbuilds.valflix.debrid.FilePick.lastPicked)) &&
+                    switchToMpv("a file the normal player can't open", announce = false)
+                ) return
                 // The TV's video decoder failed: carry on in the backup player (mpv).
                 if (videoDecoderFailed(error) && switchToMpv("video decoder: ${error.errorCodeName}")) return
                 // A debrid's link refused before anything played: the same source through another debrid.
@@ -848,6 +859,7 @@ class PlayerActivity : ComponentActivity() {
         if (osd.visible && p.isPlaying && osd.scrubTo == null && now > hideAt && !osd.tracksOpen && !osd.episodesOpen && !osd.sourcesOpen && !osd.subsOpen && !osd.infoOpen) hideOsd()
         if (osd.infoOpen && now - infoAt >= 1000) { infoAt = now; osd.info = buildInfo() }
         stillStalled(p, now)
+        if (p is ExoPlayer && stuckWithData(p, now)) return
         // A picked source that hasn't even got as far as its length in 45 s isn't going to start.
         if (switchBack != null && p is ExoPlayer && now - switchAt > SWITCH_WAIT_MS && p.duration == C.TIME_UNSET && p.playerError == null) {
             if (revertSwitch("nothing came in for ${SWITCH_WAIT_MS / 1000} s")) return
@@ -2191,6 +2203,34 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private var lastSeekAt = 0L
+
+    /** The link or the source's name ends in an old format (AVI, WMV, MPG...). */
+    private fun oldFileName(): Boolean =
+        Codecs.isOldFile(playUrl) || Codecs.isOldFile(PlaybackSession.sources.firstOrNull { it.key == PlaybackSession.playingHash }?.name)
+
+    /** Frames shown when last looked at, and since when that hasn't changed. */
+    private var framesSeen = -1
+    private var framesSince = 0L
+
+    /**
+     * Safety net for files the normal player reads badly: stuck for 6 seconds with plenty loaded, or the picture
+     * frozen for 8 while the sound plays on. The backup player carries on from the same spot. Up to 1080p only, and
+     * not HDR or Dolby Vision: the backup player isn't the one for those.
+     */
+    private fun stuckWithData(p: ExoPlayer, now: Long): Boolean {
+        if (trailer || usedMpv || !p.playWhenReady || osd.casting != null) return false
+        val v = p.videoFormat ?: return false
+        if (v.height > 1088 || v.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION || androidx.media3.common.ColorInfo.isTransferHdr(v.colorInfo)) return false
+        if (stallSince > 0L && now - stallSince >= 6_000 && p.totalBufferedDuration >= 5_000) {
+            return switchToMpv("stuck for ${(now - stallSince) / 1000} s with ${p.totalBufferedDuration / 1000} s loaded", announce = false)
+        }
+        val shown = p.videoDecoderCounters?.let { it.ensureUpdated(); it.renderedOutputBufferCount } ?: return false
+        if (shown != framesSeen || !p.isPlaying || !hasWindowFocus()) { framesSeen = shown; framesSince = now; return false }
+        if (shown > 0 && now - framesSince >= 8_000) {
+            return switchToMpv("the picture froze for ${(now - framesSince) / 1000} s while the sound played", announce = false)
+        }
+        return false
+    }
 
     private fun infoKey(code: Int): Boolean {
         val rows = osd.info.sumOf { it.rows.size + 1 }

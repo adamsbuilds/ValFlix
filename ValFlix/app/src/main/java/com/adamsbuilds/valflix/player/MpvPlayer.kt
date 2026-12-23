@@ -28,7 +28,7 @@ import dev.jdtech.mpv.MPVLib
 
 /**
  * ValFlix's backup player: mpv (with its own FFmpeg), for video the TV's decoders can't play
- * (10-bit H.264 anime, VC-1, ...). It decodes in software where it has to. It's wrapped as a Media3
+ * (10-bit H.264 anime, VC-1, ...) and for old formats (Xvid/DivX, AVI, WMV, MPG). It decodes in software where it has to. It's wrapped as a Media3
  * [Player], so the player screen, controls, tracks panel, resume points and scrobbling work the same
  * as with the normal player. mpv draws its own subtitles (styled anime subtitles included).
  *
@@ -105,9 +105,9 @@ class MpvPlayer(context: Context, private val userAgent: String, private val hea
         // The TV's decoders where they can (handed to the GPU directly, or copied back), software
         // where they can't.
         opt("hwdec", "mediacodec,mediacodec-copy")
-        // MPEG-4 (Xvid/DivX, mostly old AVIs) is left to software: the TV's decoder showed one picture and froze
-        // while the sound played on (NVIDIA Shield), and these are small enough for any device to decode.
-        opt("hwdec-codecs", "h264,hevc,mpeg2video,vp8,vp9,av1")
+        // MPEG-4 (Xvid/DivX, mostly old AVIs) and MPEG-2 (DVDs) are left to software: the TV's decoder showed one
+        // picture of an Xvid and froze while the sound played on (NVIDIA Shield), and these are light to decode.
+        opt("hwdec-codecs", "h264,hevc,vp8,vp9,av1")
         opt("ao", "audiotrack,opensles")
         opt("audio-channels", "auto-safe")
         opt("cache", "yes")

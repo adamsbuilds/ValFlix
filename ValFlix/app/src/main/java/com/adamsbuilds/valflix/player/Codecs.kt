@@ -109,6 +109,20 @@ object Codecs {
         else -> null
     }
 
+    private val oldName = Regex("""(?i)\.(avi|divx|wmv|asf|flv|rm|rmvb|ogm|mpg|mpeg|vob)$""")
+
+    /** A file name (or link) ending in an old format the backup player reads better: AVI, WMV, MPG... */
+    fun isOldFile(name: String?): Boolean = name != null && oldName.containsMatchIn(name.substringBefore('?').trim())
+
+    /**
+     * Old video (Xvid/DivX and its relatives), or a DVD-style MPG. The normal player gets an AVI's sound times
+     * wrong (every piece at 0:00), so a skip stalled for many seconds.
+     */
+    fun isOldVideo(f: androidx.media3.common.Format): Boolean =
+        f.sampleMimeType in OLD_VIDEO || f.containerMimeType == MimeTypes.VIDEO_PS || f.containerMimeType == MimeTypes.VIDEO_FLV
+
+    private val OLD_VIDEO = setOf(MimeTypes.VIDEO_MP4V, MimeTypes.VIDEO_MP42, MimeTypes.VIDEO_MP43, MimeTypes.VIDEO_H263, MimeTypes.VIDEO_DIVX)
+
     /** 10-bit H.264 by its codec string (profile 110, "High 10"). */
     fun isHigh10(f: androidx.media3.common.Format): Boolean =
         f.sampleMimeType == MimeTypes.VIDEO_H264 && (f.codecs ?: "").lowercase().startsWith("avc1.6e")

@@ -74,9 +74,14 @@ object FilePick {
         return extraFile.containsMatchIn(base)
     }
 
+    /** The file last picked out of a torrent: its name tells the player an old format (WMV) it can't open itself. */
+    @Volatile var lastPicked: String? = null
+        private set
+
     /** Largest video for movies; the file matching SxxEyy for episodes (Red Light's resolve_magnet rules). */
     fun <T> pick(files: List<T>, name: (T) -> String, size: (T) -> Long, q: ScrapeQuery): T? =
         choose(files, name, size, q).also { f ->
+            lastPicked = f?.let(name)
             // Which file of the torrent plays (and its size): a 0-byte or wrong file shows here.
             com.adamsbuilds.valflix.core.AppLog.i(
                 "resolve",
