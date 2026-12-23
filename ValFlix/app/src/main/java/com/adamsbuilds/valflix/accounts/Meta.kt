@@ -70,6 +70,16 @@ internal fun tmdbIdOf(ids: JSONObject?): Int? {
     return ids.optString("tmdb").toIntOrNull()
 }
 
+/**
+ * Whether you've started the show in Trakt's [progress]: something was watched, and at least one episode of it
+ * counts as seen (or the show was reset for a rewatch).
+ */
+internal fun startedShow(progress: JSONObject): Boolean {
+    if (progress.optString("last_watched_at").let { it.isBlank() || it == "null" }) return false
+    val none = progress.has("completed") && progress.optInt("completed", 0) == 0
+    return !none || (progress.has("reset_at") && !progress.isNull("reset_at"))
+}
+
 /** ISO time ("2026-11-19T20:00:00.000Z") of the first key that has one, in ms; 0 if none. */
 internal fun timeOf(o: JSONObject, vararg keys: String): Long = keys.firstNotNullOfOrNull { k ->
     o.str(k)?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() }
@@ -535,6 +545,7 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         if (upNextRefused) return null
         val started = System.currentTimeMillis()
         val out = mutableListOf<RowEntry>()
+        var unstarted = 0
         var page = 1
         while (page <= 10) {
             val r = tGet("${api}sync/progress/up_next?page=$page&limit=100", headers(), timeoutSec = 30)
@@ -557,13 +568,20 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
                 if (tmdb in hidden) return@forEach
                 val p = o.optJSONObject("progress") ?: return@forEach
                 val next = p.optJSONObject("next_episode") ?: return@forEach
+                // Trakt's list can hold shows you haven't started (its "Start watching", S1 E1): not a next episode.
+                if (!startedShow(p)) {
+                    if (unstarted++ == 0) AppLog.i("trakt", "up next: not started, left out: show $tmdb " + p.toString().take(300))
+                    return@forEach
+                }
                 out += RowEntry(MediaType.TV, tmdb, next.optInt("season"), next.optInt("number"), null, isoToMs(p.optString("last_watched_at")))
             }
             if (items.size < 100) break
             page++
         }
+        // Nothing left of a list that wasn't empty: not read right, so worked out show by show instead.
+        if (out.isEmpty() && unstarted > 0) return null
         val list = out.distinctBy { it.tmdbId }.sortedByDescending { it.at }
-        AppLog.i("trakt", "next episodes: ${list.size} from Trakt's Up Next ($page page${if (page == 1) "" else "s"}, ${System.currentTimeMillis() - started} ms)")
+        AppLog.i("trakt", "next episodes: ${list.size} from Trakt's Up Next (" + (if (unstarted > 0) "$unstarted not started left out, " else "") + "$page page${if (page == 1) "" else "s"}, ${System.currentTimeMillis() - started} ms)")
         return list
     }
 

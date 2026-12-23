@@ -157,6 +157,16 @@ class ProvidersTest {
         assertTrue(p.spots.entries("trakt").isEmpty())
     }
 
+    /** Trakt's Up Next can list shows you haven't started: those aren't next episodes. */
+    @Test fun unstartedShowsAreNotNextEpisodes() {
+        fun started(json: String) = com.adamsbuilds.valflix.accounts.startedShow(org.json.JSONObject(json))
+        assertFalse(started("""{"aired":8,"completed":0,"last_watched_at":null,"reset_at":null}"""))
+        assertFalse(started("""{"aired":8,"completed":0,"last_watched_at":"2026-12-20T01:00:00.000Z","reset_at":null}"""))
+        assertTrue(started("""{"aired":8,"completed":3,"last_watched_at":"2026-12-20T01:00:00.000Z","reset_at":null}"""))
+        assertTrue("a rewatch", started("""{"aired":8,"completed":0,"last_watched_at":"2026-12-20T01:00:00.000Z","reset_at":"2026-12-21T01:00:00.000Z"}"""))
+        assertTrue(started("""{"last_watched_at":"2026-12-20T01:00:00.000Z"}"""))
+    }
+
     @Test fun clearingAShowForgetsItsKeptSpots() {
         val spots = p.spots
         spots.put("trakt", MediaType.TV, 5, 1, 2, 40f)
