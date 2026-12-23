@@ -714,7 +714,7 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                 item(key = "p:sub_size") {
                     val sizes = com.adamsbuilds.valflix.player.SubtitleSize.entries
                     val cur = com.adamsbuilds.valflix.player.SubtitleSize.of(prefs.subtitleSize)
-                    SettingRow("Subtitle text size", cur.label, detail = "You can also change it while watching, in the player's Subtitles panel. Picture subtitles (most Blu-ray ones) keep their own size") {
+                    SettingRow("Subtitle text size", cur.label, detail = "You can also change it while watching, in the player's Subtitles panel") {
                         open(SettingsDialog.Choice("Subtitle text size", sizes.map { it.key to it.label }, cur.key) { prefs.subtitleSize = it })
                     }
                 }

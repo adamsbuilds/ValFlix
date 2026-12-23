@@ -337,6 +337,10 @@ class PlayerActivity : ComponentActivity() {
             useController = false
             setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
         }
+        // Added after the view's own listener, so picture subtitles are redrawn at the chosen size over what it showed.
+        exo.addListener(object : Player.Listener {
+            override fun onCues(cueGroup: androidx.media3.common.text.CueGroup) { cues = cueGroup.cues; showPictureSubs() }
+        })
         styleSubtitles(view)
         applyAspect()
         osd.title = title
@@ -1254,7 +1258,7 @@ class PlayerActivity : ComponentActivity() {
         // First row: the text size, a press at a time (the panel opens on the track showing, so it's just above).
         val size = TrackOption(
             "Text size: ${SubtitleSize.of(graph.prefs.subtitleSize).label}",
-            if (pictureSubs) "These subtitles are pictures and keep their own size" else "Press for the next size",
+            if (pictureSubs && p is MpvPlayer) "These subtitles are pictures and may keep their own size here" else "Press for the next size",
             SUB_SIZE, -1, false,
         )
         osd.subs = listOf(size, TrackOption("Off", "", -1, -1, !anyText, section = "Track")) + subs + search
@@ -1652,6 +1656,7 @@ class PlayerActivity : ComponentActivity() {
             .onFailure { AppLog.e("player", "backup player didn't start: ${it.message}") }
             .getOrNull() ?: return false
         usedMpv = true
+        cues = emptyList()
         AppLog.i("player", "switching to the backup player (mpv) at ${formatMs(pos)}: $why")
         old.removeListener(playerListener)
         old.release()
@@ -1826,6 +1831,19 @@ class PlayerActivity : ComponentActivity() {
         val scale = SubtitleSize.of(graph.prefs.subtitleSize).scale
         view.subtitleView?.setFractionalTextSize(androidx.media3.ui.SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * 1.08f * scale)
         (player as? MpvPlayer)?.setSubtitleScale(scale)
+        showPictureSubs(changed = true)
+    }
+
+    /** The subtitles on screen now, as the file has them (normal player). */
+    private var cues: List<androidx.media3.common.text.Cue> = emptyList()
+
+    /** Picture subtitles at the chosen size ([changed]: it was just picked, so also when that's normal again). */
+    private fun showPictureSubs(changed: Boolean = false) {
+        if (cues.none { it.bitmap != null }) return
+        val scale = SubtitleSize.of(graph.prefs.subtitleSize).scale
+        if (scale == 1f && !changed) return
+        val sv = view.subtitleView ?: return
+        sv.setCues(PictureSubs.scaled(cues, scale, if (sv.height > 0) sv.width.toFloat() / sv.height else 16f / 9f))
     }
 
     /** Subtitles panel › Text size: each press is the next size, round to the smallest. */
