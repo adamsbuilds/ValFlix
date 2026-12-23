@@ -52,6 +52,9 @@ interface WatchTracker {
     /** Drops ([dropped] true) or un-drops a show or movie on the service. True when taken; null when it has no drop for that kind. */
     suspend fun setDropped(type: MediaType, tmdbId: Int, dropped: Boolean): Boolean? = null
 
+    /** Shows hidden on the service, as of its last read (never offered as something to continue). */
+    fun hiddenShows(): Set<Int> = emptySet()
+
     /** What's dropped on the service, as "m:<tmdb>" / "t:<tmdb>" (null: no drops read from it). */
     suspend fun droppedKeys(): Set<String>? = null
 

@@ -40,7 +40,8 @@ data class RowEntry(
  * Builds personal rows from the watch provider (ValFlix's own resume points when that's ValFlix itself),
  * so they work with any provider, or none. [loadFrom] gives one service's own rows (offered separately in Appearance › Rows).
  */
-class PersonalRows(private val prefs: Prefs, private val tmdb: Tmdb, private val drops: Drops, private val spots: DeviceSpots, private val provider: () -> WatchTracker) {
+class PersonalRows(private val prefs: Prefs, private val tmdb: Tmdb, private val drops: Drops, private val spots: DeviceSpots,
+    private val early: EarlyAir, private val watched: () -> Map<Int, Set<String>>, private val provider: () -> WatchTracker) {
 
     suspend fun load(kind: RowKind): List<RowEntry> = coroutineScope {
         val p = provider()
@@ -127,8 +128,20 @@ class PersonalRows(private val prefs: Prefs, private val tmdb: Tmdb, private val
         return all + mine.filter { listOf(it.type, it.tmdbId, it.season, it.episode) !in has }
     }
 
+    /**
+     * With your next episode in shows where it's out before its official date ([EarlyAir]): the service still
+     * says you're caught up. Only for the watch provider's own rows, and not for shows it already lists or you hid.
+     */
+    private fun withEarly(kind: RowKind, all: List<RowEntry>, tracker: WatchTracker): List<RowEntry> {
+        if ((kind != RowKind.CONTINUE && kind != RowKind.SHOWS_NEXT) || tracker is LocalTracker || tracker.id != provider().id) return all
+        val add = early.ready(tracker.id, watched())
+        if (add.isEmpty()) return all
+        val has = all.filter { it.type == MediaType.TV }.map { it.tmdbId }.toSet() + tracker.hiddenShows()
+        return all + add.filterKeys { it !in has }.map { (id, e) -> RowEntry(MediaType.TV, id, e.season, e.episode) }
+    }
+
     private suspend fun arrange(kind: RowKind, fromService: List<RowEntry>, tracker: WatchTracker): List<RowEntry> {
-        val all0 = withDeviceSpots(kind, fromService, tracker)
+        val all0 = withEarly(kind, withDeviceSpots(kind, fromService, tracker), tracker)
         // Continue Watching, Next Episode, Movies in Progress: without what you dropped.
         val undropped = if (kind == RowKind.CONTINUE || kind == RowKind.SHOWS_NEXT || kind == RowKind.MOVIES_IN_PROGRESS)
             drops.filter(tracker, all0) else all0
@@ -164,6 +177,9 @@ class PersonalRows(private val prefs: Prefs, private val tmdb: Tmdb, private val
 
     private suspend fun local(kind: RowKind): List<RowEntry> {
         val all = localEntries()
+        // Episodes out early: ValFlix's own next episodes use them once they're found.
+        if (kind == RowKind.CONTINUE || kind == RowKind.SHOWS_NEXT) early.check(LocalTracker.ID,
+            all.filter { it.type == MediaType.TV && it.fraction > 0.92 }.groupBy { it.id }.mapValues { (_, l) -> l.map { "${it.season}:${it.episode}" }.toSet() })
         fun started(l: Local) = l.fraction in 0.02..0.92
         fun done(l: Local) = l.fraction > 0.92
         fun entry(l: Local, progress: Boolean) =

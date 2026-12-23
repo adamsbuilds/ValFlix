@@ -51,6 +51,17 @@ class WatchState(private val prefs: Prefs, private val providers: WatchProviders
 
     private val refreshLock = Mutex()
 
+    /** Told the provider and its watched shows after each look at them. */
+    @Volatile var onShows: ((String, Map<Int, Set<String>>) -> Unit)? = null
+
+    /** The current provider's shows with watched episodes (show id -> "season:episode"). */
+    fun allWatchedShows(): Map<Int, Set<String>> = watchedShows
+
+    /** An episode turned out to be out already: these shows' aired counts are looked up again. */
+    fun recountAired(shows: Set<Int>) {
+        shows.forEach { airedAsked.remove(it); aired.remove(it) }
+    }
+
     /**
      * Pulls the provider's watched movies, paused playback and (where it can list them) every show
      * with watched episodes, at most every few minutes unless forced. It runs to the end even if the
@@ -68,6 +79,7 @@ class WatchState(private val prefs: Prefs, private val providers: WatchProviders
                 // Nothing watched or paused since the last full load: keep what's here (one small request).
                 val stamp = attempt { p.activityStamp() }
                 if (!force && stamp != null && stamp == lastStamp && lastRefresh > 0L && from == p.id) {
+                    onShows?.invoke(p.id, watchedShows)
                     lastRefresh = System.currentTimeMillis()
                     AppLog.i("watch", "${p.name}: nothing new since the last check, watched lists kept (${System.currentTimeMillis() - started} ms)")
                     return@withLock
@@ -92,6 +104,7 @@ class WatchState(private val prefs: Prefs, private val providers: WatchProviders
                 if (readMovies) movies?.let { watchedMovies = it }
                 if (readProgress) progress?.let { playback = it }
                 if (readShows) shows?.let { watchedShows = it }
+                if (shows != null) onShows?.invoke(p.id, watchedShows)
                 val complete = movies != null && progress != null && (shows != null || !p.listsWatchedShows)
                 if (complete) { lastRefresh = System.currentTimeMillis(); lastStamp = stamp }
                 // A part that couldn't be read keeps its old stamp, so it's read again next time.

@@ -619,6 +619,10 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         return out
     }
 
+    /** Shows hidden from progress or dropped on Trakt, as of the last look (see [nextEpisodes]). */
+    @Volatile private var hiddenNow: Set<Int> = emptySet()
+    override fun hiddenShows(): Set<Int> = hiddenNow
+
     private suspend fun nextEpisodes(): List<RowEntry> {
         val stamp = nextStamp.current()
         nextCache?.let { (at, was, list) ->
@@ -629,6 +633,7 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         val hidden = allPages("users/hidden/progress_watched?type=show", perPage = 250)?.objects().orEmpty()
             .mapNotNull { tmdbIdOf(it.optJSONObject("show")?.optJSONObject("ids")) }.toSet() +
             droppedKeys().orEmpty().mapNotNull { it.removePrefix("t:").toIntOrNull() }
+        hiddenNow = hidden
         // Trakt's own Up Next (its newer API): one list, as Trakt's site has it. Worked out here only when
         // Trakt doesn't give it (not open to this app, or it failed).
         upNext(hidden)?.let { list ->

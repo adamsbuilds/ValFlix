@@ -1,0 +1,79 @@
+package com.adamsbuilds.valflix
+
+import com.adamsbuilds.valflix.accounts.EarlyAir
+import com.adamsbuilds.valflix.accounts.EarlyAir.MazeEpisode
+import com.adamsbuilds.valflix.tmdb.Episode
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDate
+import java.time.OffsetDateTime
+
+/** Which episodes count as out before TMDb's date (TVmaze has an earlier one). */
+class EarlyAirTest {
+    private val today = LocalDate.of(2026, 12, 22)
+    private val now = OffsetDateTime.parse("2026-12-22T18:00:00Z").toInstant().toEpochMilli()
+    private fun tmdb(s: Int, e: Int, name: String, date: String) = Episode(s, e, name, "", null, date, 45)
+    private fun maze(s: Int, e: Int, name: String, date: String, at: String? = null) =
+        MazeEpisode(s, e, name, date, at?.let { OffsetDateTime.parse(it).toInstant().toEpochMilli() })
+    private fun out(ours: List<Episode>, theirs: List<MazeEpisode>, day: LocalDate = today) = EarlyAir.outEarly(ours, theirs, now, day)
+
+    private val mayfair = listOf(
+        tmdb(2, 7, "A Tangled Web", "2025-02-23"), tmdb(2, 8, "The Innocents", "2025-03-02"),
+        tmdb(3, 1, "Salem Coven: Witch City", "2026-12-30"), tmdb(3, 2, "Episode 2", "2027-01-06"),
+    )
+    private val mayfairMaze = listOf(
+        maze(2, 7, "A Tangled Web", "2025-02-23"), maze(2, 8, "The Innocents", "2025-03-02"),
+        maze(3, 1, "Witch City", "2026-12-21"), maze(3, 2, "TBA", "2026-12-28"), maze(3, 3, "TBA", "2027-01-04"),
+    )
+
+    @Test fun aPremiereStreamingNineDaysEarlyIsOut() =
+        assertEquals(mapOf((3 to 1) to "2026-12-21"), out(mayfair, mayfairMaze))
+
+    @Test fun notBeforeTheEarlierDateItself() = assertTrue(out(mayfair, mayfairMaze, LocalDate.of(2026, 12, 20)).isEmpty())
+
+    /** TVmaze fills in coming weeks with "TBA" and a guessed date: not believed when that day comes. */
+    @Test fun aGuessedDateIsNotBelieved() =
+        assertEquals(setOf(3 to 1), out(mayfair, mayfairMaze, LocalDate.of(2026, 12, 29)).keys)
+
+    @Test fun withoutATitleOnTmdbTheEpisodeBeforeMustLineUp() {
+        val ours = mayfair.map { if (it.season == 3) it.copy(name = "Episode ${it.number}") else it }
+        assertEquals(setOf(3 to 1), out(ours, mayfairMaze).keys)
+        // TVmaze has one more episode in season 2: numbered differently, so it proves nothing.
+        assertTrue(out(ours, mayfairMaze + maze(2, 9, "Bonus", "2025-03-09")).isEmpty())
+    }
+
+    @Test fun aDifferentEpisodeUnderTheSameNumberIsNot() {
+        val ours = listOf(tmdb(1, 12, "The Long Road", "2025-06-01"), tmdb(1, 13, "Homecoming", "2026-12-30"))
+        val theirs = listOf(maze(1, 12, "A New Dawn", "2025-09-01"), maze(1, 13, "The Storm", "2026-12-20"))
+        assertTrue(out(ours, theirs).isEmpty())
+    }
+
+    @Test fun anExactTimeLaterTodayIsNotOutYet() {
+        val ours = listOf(tmdb(1, 1, "Pilot Light", "2026-12-23"))
+        assertTrue(out(ours, listOf(maze(1, 1, "Pilot Light", "2026-12-22", "2026-12-23T02:00:00+00:00"))).isEmpty())
+        assertEquals(1, out(ours, listOf(maze(1, 1, "Pilot Light", "2026-12-22", "2026-12-22T08:00:00+00:00"))).size)
+    }
+
+    /** Never holds anything back: a later date on TVmaze changes nothing, nor one that's long before TMDb's. */
+    @Test fun laterOrFarOffDatesAreIgnored() {
+        assertTrue(out(listOf(tmdb(1, 1, "Pilot Light", "2026-12-20")), listOf(maze(1, 1, "Pilot Light", "2026-12-28"))).isEmpty())
+        assertTrue(out(listOf(tmdb(1, 1, "Pilot Light", "2026-12-30")), listOf(maze(1, 1, "Pilot Light", "2026-06-01"))).isEmpty())
+    }
+
+    @Test fun names() {
+        assertTrue(EarlyAir.sameName("Salem Coven: Witch City", "Witch City"))
+        assertTrue(EarlyAir.sameName("Blood & Bone", "Blood and Bone"))
+        assertFalse(EarlyAir.sameName("Episode 2", "Episode 2"))
+        assertFalse(EarlyAir.sameName("TBA", "TBA"))
+        assertFalse(EarlyAir.sameName("The End", "The Beginning"))
+    }
+
+    @Test fun readsTvmaze() {
+        val list = EarlyAir.parse(org.json.JSONArray("""[
+            {"season":3,"number":1,"name":"Witch City","type":"regular","airdate":"2026-12-21","airtime":"","airstamp":"2026-12-21T17:00:00+00:00"},
+            {"season":3,"number":null,"name":"Special","type":"insignificant_special","airdate":"2026-12-01","airtime":""}]"""))
+        assertEquals(listOf(MazeEpisode(3, 1, "Witch City", "2026-12-21", null)), list)
+    }
+}
