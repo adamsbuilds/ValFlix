@@ -106,6 +106,9 @@ class SyncedRenderersFactory(context: Context, private val audioMode: String = "
     init {
         setExtensionRendererMode(EXTENSION_RENDERER_MODE_ON)
         setEnableDecoderFallback(true)
+        // After a skip, wait for the picture: by default the clock may start up to 5 seconds before it's
+        // there, and subtitles run on over a frozen picture (a 4K disc on a slower TV).
+        setAllowedVideoJoiningTimeMs(0)
         setMediaCodecSelector(AudioDecoders.selector)
     }
 

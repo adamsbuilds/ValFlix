@@ -164,4 +164,102 @@ class BluRayTest {
         assertNull(TrackNames.sharedTag(btm + "Netflix"))
         assertEquals(listOf("English 1", "French", "English 2"), TrackNames.numbered(listOf("English", "French", "English"), { it }) { o, i -> "$o $i" })
     }
+
+    // ---- Sound only discs have
+
+    private fun tracksOf(file: String): List<Track> {
+        val b = javaClass.classLoader!!.getResourceAsStream(file)!!.readBytes()
+        val s = source(b); s.open(DataSpec(Uri.parse("https://example.com/1.m2ts")))
+        val out = Out(); val ts = BluRay.tsExtractor(SafeSubtitleParserFactory())
+        ts.init(out)
+        val input = DefaultExtractorInput(s, 0, C.LENGTH_UNSET.toLong())
+        while (ts.read(input, PositionHolder()) == Extractor.RESULT_CONTINUE) Unit
+        return out.tracks.values.toList()
+    }
+
+    private fun steady(t: Track, stepUs: Long) = t.times.zipWithNext().forEach { (a, b) -> assertEquals("gap", stepUs.toDouble(), (b - a).toDouble(), 60.0) }
+
+    @Test fun trueHdAndUncompressedSound() {
+        val tracks = tracksOf("disc2.m2ts")
+        val thd = tracks.first { it.format?.sampleMimeType == "audio/true-hd" }
+        assertEquals(6, thd.format!!.channelCount); assertEquals(48_000, thd.format!!.sampleRate)
+        assertTrue("${thd.samples} samples", thd.samples > 130)
+        steady(thd, 16 * 40 * 1_000_000L / 48_000)
+        // Every sample starts whole: the first one with a sync.
+        assertEquals(0xF8.toByte(), thd.data.toByteArray()[4])
+        val pcm = tracks.first { it.format?.sampleMimeType == "audio/raw" }
+        assertEquals(6, pcm.format!!.channelCount); assertEquals(48_000, pcm.format!!.sampleRate)
+        assertEquals(C.ENCODING_PCM_16BIT, pcm.format!!.pcmEncoding)
+        assertEquals(2.0, pcm.bytes / 12.0 / 48_000, 0.1)
+        // The test tone is only in the bass channel, which discs store last and Android wants fourth.
+        val d = pcm.data.toByteArray()
+        fun loud(c: Int) = (0 until d.size / 12).maxOf { f -> kotlin.math.abs((d[f * 12 + c * 2 + 1].toInt() shl 8) or (d[f * 12 + c * 2].toInt() and 0xFF)) }
+        assertTrue(loud(3) > 1000); for (c in listOf(0, 1, 2, 4, 5)) assertTrue("speaker $c", loud(c) < 50)
+    }
+
+    @Test fun plainDtsComesWhole() {
+        val dts = tracksOf("disc.m2ts").first { it.format?.sampleMimeType == "audio/vnd.dts" }
+        steady(dts, 512 * 1_000_000L / 48_000)
+    }
+
+    @Test fun dtsHdStaysTogether() {
+        val core = tracksOf("disc.m2ts").first { it.format?.sampleMimeType == "audio/vnd.dts" }.data.toByteArray()
+        val size = androidx.media3.extractor.DtsUtil.getDtsFrameSize(core)
+        // The DTS-HD part: its sync, a byte, then 2 bits number, 1 bit short sizes, 8 bits header size and 16 bits whole size, less one each.
+        val more = ByteArray(700) { 0x11 }
+        val bits = (31L shl 29) or (699L shl 13)
+        listOf(0x64, 0x58, 0x20, 0x25, 0).forEachIndexed { i, v -> more[i] = v.toByte() }
+        for (i in 0 until 5) more[5 + i] = (bits shr (32 - 8 * i)).toByte()
+        assertEquals(700, com.adamsbuilds.valflix.player.DiscSound.Dts.restSize(more, 0))
+        for (hd in listOf(true, false)) {
+            val out = Out(); val r = com.adamsbuilds.valflix.player.DiscSound.Dts("eng", hd)
+            r.createTracks(out, TsPayloadReader.TrackIdGenerator(1, 0x1100, 0x2000))
+            for (n in 0 until 5) {
+                r.packetStarted(1_000_000L + n * 10_666L, 0); r.consume(ParsableByteArray(core.copyOfRange(n * size, (n + 1) * size))); r.packetFinished(false)
+                r.packetStarted(1_000_000L + n * 10_666L, 0); r.consume(ParsableByteArray(more.copyOf())); r.packetFinished(false)
+            }
+            val t = out.tracks.values.single()
+            assertEquals(if (hd) "audio/vnd.dts.hd" else "audio/vnd.dts", t.format!!.sampleMimeType)
+            assertEquals(4, t.samples)
+            assertEquals(4 * (if (hd) size + 700 else size), t.bytes)
+            assertEquals(listOf(1_000_000L, 1_010_666L, 1_021_332L, 1_031_998L), t.times)
+        }
+    }
+
+    @Test fun trueHdLayouts() {
+        val c = com.adamsbuilds.valflix.player.DiscSound.TrueHd
+        assertEquals(2, c.channels(1 shl 15)); assertEquals(6, c.channels(0xF shl 15)); assertEquals(8, c.channels((0xF shl 15) or 0x4F))
+        assertEquals(8, com.adamsbuilds.valflix.player.SoundSystem.channels(listOf(listOf(2), listOf(2, 6, 8)), 0))
+        assertEquals(2, com.adamsbuilds.valflix.player.SoundSystem.channels(listOf(emptyList()), 0))
+    }
+
+    // ---- Movies split over several files
+
+    private fun playlist(vararg items: Pair<String, Int>): ByteArray {
+        fun b4(v: Int) = List(4) { (v shr (24 - 8 * it)) and 0xFF }
+        val body = items.flatMap { (clip, sec) -> val i = clip.map { it.code } + "M2TS".map { it.code } + listOf(0, 1, 0) + b4(27_000_000) + b4(27_000_000 + sec * 45_000) + List(12) { 0 }; listOf(0, i.size) + i }
+        return ("MPLS0300".map { it.code } + b4(40) + List(28) { 0 } + b4(body.size + 6) + listOf(0, 0, 0, items.size, 0, 0) + body).map { it.toByte() }.toByteArray()
+    }
+
+    @Test fun aSplitMovieIsPutInOrder() {
+        val parts = com.adamsbuilds.valflix.player.DiscParts
+        val movie = parts.parse(playlist("00055" to 3000, "00012" to 2400, "00031" to 1800))
+        assertEquals(listOf("00055" to 3_000_000L, "00012" to 2_400_000L, "00031" to 1_800_000L), movie.map { it.clip to it.ms })
+        val loop = parts.parse(playlist(*Array(9) { "00055" to 3000 }))
+        val short = parts.parse(playlist("00055" to 3000))
+        val extras = parts.parse(playlist("00099" to 90_000))
+        assertEquals(movie, parts.movie(listOf(loop, short, extras, movie), "00055"))
+        assertNull(parts.movie(listOf(extras), "00055"))
+        assertTrue(parts.parse(ByteArray(30)).isEmpty())
+    }
+
+    @Test fun allThePiecesGetTheirLinks() = kotlinx.coroutines.runBlocking {
+        val parts = com.adamsbuilds.valflix.player.DiscParts
+        assertEquals("edl://%9%http://a/;%9%http://b/", parts.joined(listOf(com.adamsbuilds.valflix.player.DiscParts.Part("http://a/", 1), com.adamsbuilds.valflix.player.DiscParts.Part("http://b/", 2))))
+        // One big file and small extras: nothing is asked for.
+        val asked = mutableListOf<String>()
+        parts.reset()
+        parts.find(listOf("D/BDMV/STREAM/00001.m2ts" to 60L, "D/BDMV/STREAM/00002.m2ts" to 1L, "D/BDMV/PLAYLIST/00800.mpls" to 1L), { it.first }, { it.second }, "D/BDMV/STREAM/00001.m2ts" to 60L) { asked += it.first; null }
+        assertTrue(asked.isEmpty()); assertTrue(parts.parts.isEmpty())
+    }
 }

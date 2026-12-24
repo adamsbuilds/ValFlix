@@ -20,12 +20,16 @@ object DiscLanguages {
     /** A track: its number in the movie file, the type of stream, and the language ("eng"). */
     data class Stream(val pid: Int, val type: Int, val language: String)
 
-    fun reset() { link = null }
+    fun reset() { link = null; DiscParts.reset() }
 
-    /** Notes the language file that goes with [picked], out of the torrent's [files]. Never holds playback up for long. */
-    suspend fun <T> find(files: List<T>, name: (T) -> String, picked: T, linkOf: suspend (T) -> String?) {
+    /**
+     * Notes the language file that goes with [picked], out of the torrent's [files] (never holds playback up for
+     * long), and the movie's other pieces when the disc has it split over several files ([DiscParts], given [size]).
+     */
+    suspend fun <T> find(files: List<T>, name: (T) -> String, picked: T, size: ((T) -> Long)? = null, linkOf: suspend (T) -> String?) {
         val video = name(picked)
         if (!BluRay.isDiscFile(video)) return
+        if (size != null) DiscParts.find(files, name, size, picked, linkOf)
         val number = video.substringAfterLast('/').substringBeforeLast('.')
         val file = files.filter { name(it).substringAfterLast('/').equals("$number.clpi", true) }.let { l ->
             l.firstOrNull { !name(it).contains("/backup/", true) } ?: l.firstOrNull()
