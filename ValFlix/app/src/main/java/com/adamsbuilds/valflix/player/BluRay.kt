@@ -29,8 +29,7 @@ import com.adamsbuilds.valflix.core.AppLog
  * The movie file of a full Blu-ray disc copy (BDMV/STREAM/00042.m2ts) in the normal player. It's an ordinary
  * transport stream with 4 extra bytes before every 188-byte packet, which the player can't read: [Source]
  * takes them out as the file streams in. [Extractors] then reads what discs put in there that the player
- * leaves out on its own: DTS-HD (its DTS part), TrueHD (the Dolby Digital that always comes with it) and
- * picture subtitles.
+ * leaves out or takes apart on its own: TrueHD, DTS-HD and uncompressed sound ([DiscSound]) and picture subtitles.
  */
 @OptIn(UnstableApi::class)
 object BluRay {
@@ -41,7 +40,7 @@ object BluRay {
     private val name = Regex("""(?i)\.(m2ts|mts)$""")
     fun isDiscFile(file: String?): Boolean = file != null && name.containsMatchIn(file.substringBefore('?').trim())
 
-    /** Something in the file playing that the normal player has no reader for (uncompressed sound, VC-1 video). */
+    /** Something in the file playing that the normal player has no reader for (VC-1 video). */
     @Volatile var unreadable: String? = null
 
     /** Whether a file starting with [b] has the 4 extra bytes. */
@@ -136,37 +135,27 @@ object BluRay {
         return TsExtractor(TsExtractor.MODE_SINGLE_PMT, flags, subtitles, TimestampAdjuster(0), Streams(), TsExtractor.DEFAULT_TIMESTAMP_SEARCH_BYTES)
     }
 
-    /** [f] with its language from the disc ([DiscLanguages]); its id is the program and track number ("1/4352"). */
+    /** [f] with its language from the disc ([DiscLanguages]); its id is the program and track number ("1/4352"; a second track made from the same stream has 0x2000 added). */
     fun named(f: Format): Format {
         if (!f.language.isNullOrBlank() && f.language != "und") return f
-        val lang = DiscLanguages.of(f.id?.substringAfterLast('/')?.toIntOrNull()) ?: return f
+        val lang = DiscLanguages.of(f.id?.substringAfterLast('/')?.toIntOrNull()?.and(0x1FFF)) ?: return f
         return f.buildUpon().setLanguage(lang).build()
     }
 
     /** Readers for a disc's streams, by the type numbers Blu-ray uses. */
     private class Streams : TsPayloadReader.Factory {
-        private val usual = DefaultTsPayloadReaderFactory(DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS)
+        private val usual = DefaultTsPayloadReaderFactory()
         override fun createInitialPayloadReaders(): SparseArray<TsPayloadReader> = usual.createInitialPayloadReaders()
         override fun createPayloadReader(streamType: Int, esInfo: TsPayloadReader.EsInfo): TsPayloadReader? = when (streamType) {
-            0x80 -> { unreadable = "uncompressed (LPCM) sound"; null }
+            0x80 -> PesReader(DiscSound.Lpcm(esInfo.language))
             0xEA -> { unreadable = "VC-1 video"; null }
-            0x83 -> usual.createPayloadReader(TsExtractor.TS_STREAM_TYPE_AC3, esInfo)?.let { DolbyDigitalOnly(it) }
+            0x82, 0x85, 0x86 -> PesReader(DiscSound.Dts(esInfo.language, hd = SoundSystem.dtsHd))
+            0x83 -> usual.createPayloadReader(TsExtractor.TS_STREAM_TYPE_AC3, esInfo)?.let {
+                DiscSound.TrueHdAndDolbyDigital(if (SoundSystem.trueHd) DiscSound.TrueHd(esInfo.language) else null, it)
+            }
             0x84 -> usual.createPayloadReader(TsExtractor.TS_STREAM_TYPE_E_AC3, esInfo)
-            0x85, 0x86 -> usual.createPayloadReader(TsExtractor.TS_STREAM_TYPE_HDMV_DTS, esInfo)
             0x90 -> PesReader(PictureSubtitles(esInfo.language))
             else -> usual.createPayloadReader(streamType, esInfo)
-        }
-    }
-
-    /** A TrueHD stream carries the same sound as Dolby Digital in packets of its own: lets only those through. */
-    private class DolbyDigitalOnly(private val reader: TsPayloadReader) : TsPayloadReader {
-        private var pass = false
-        override fun init(timestampAdjuster: TimestampAdjuster, extractorOutput: ExtractorOutput, idGenerator: TsPayloadReader.TrackIdGenerator) =
-            reader.init(timestampAdjuster, extractorOutput, idGenerator)
-        override fun seek() { pass = false; reader.seek() }
-        override fun consume(data: ParsableByteArray, flags: Int) {
-            if (flags and TsPayloadReader.FLAG_PAYLOAD_UNIT_START_INDICATOR != 0) pass = startsDolbyDigital(data.data, data.position, data.limit())
-            if (pass) reader.consume(data, flags)
         }
     }
 

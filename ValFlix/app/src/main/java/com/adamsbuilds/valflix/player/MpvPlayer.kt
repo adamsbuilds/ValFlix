@@ -123,7 +123,6 @@ class MpvPlayer(context: Context, private val userAgent: String, private val hea
         opt("subs-with-matching-audio", "no")
         mpv.requestLogMessages("info")
         mpv.init()
-        applySound()
         mpv.addLogObserver(object : MPVLib.LogObserver {
             override fun logMessage(prefix: String, level: Int, text: String) {
                 // Errors, plus which decoder it picked (hardware or software).
@@ -200,33 +199,6 @@ class MpvPlayer(context: Context, private val userAgent: String, private val hea
     fun syncAudio() {
         val delay = AudioSync.offsetMs / 1000.0
         bg { mpv.setPropertyDouble("audio-delay", delay) }
-    }
-
-    /**
-     * Player › Sound for mpv: Dialogue boost and Night mode fold surround down to stereo with the
-     * centre raised, then even out the loudness (mpv's own filters); Original clears them.
-     */
-    fun applySound() {
-        val mode = Sound.mode
-        bg {
-            when (mode) {
-                SoundMode.ORIGINAL -> {
-                    mpv.setPropertyString("af", "")
-                    mpv.setPropertyString("audio-swresample-o", "")
-                    mpv.setPropertyString("audio-channels", "auto-safe")
-                }
-                else -> {
-                    val night = mode == SoundMode.NIGHT
-                    mpv.setPropertyString("audio-channels", "stereo")
-                    mpv.setPropertyString("audio-swresample-o", if (night) "clev=1.0,slev=0.6,lfe_mix_level=0.1" else "clev=1.0,slev=0.5,lfe_mix_level=0.15")
-                    mpv.setPropertyString(
-                        "af",
-                        if (night) "lavfi=[acompressor=threshold=0.025:ratio=5:attack=5:release=400:makeup=4],lavfi=[alimiter=limit=0.89]"
-                        else "lavfi=[acompressor=threshold=0.05:ratio=2.5:attack=15:release=300:makeup=2.2],lavfi=[alimiter=limit=0.89]",
-                    )
-                }
-            }
-        }
     }
 
     /** Picture › Stretch: let the video fill the frame out of shape (the frame itself is sized by the player view). */

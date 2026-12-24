@@ -46,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.composed
@@ -78,7 +79,7 @@ enum class Zone { SKIP, SEEK, BUTTONS }
 data class SourceOption(val title: String, val detail: String, val current: Boolean)
 
 /** One audio or subtitle choice in the Audio & Subtitles panel. */
-data class TrackOption(val label: String, val detail: String, val groupIndex: Int, val trackIndex: Int, val selected: Boolean, val section: String? = null)
+data class TrackOption(val label: String, val detail: String, val groupIndex: Int, val trackIndex: Int, val selected: Boolean, val section: String? = null, val enabled: Boolean = true)
 
 /** Everything the on-screen controls draw; the activity changes it in response to keys/taps. */
 class OsdState {
@@ -761,7 +762,8 @@ private fun TracksPanel(st: OsdState, act: OsdActions) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(Modifier.width(22.dp)) { if (o.selected) GlyphIcon(Glyph.CHECK, if (focused) Color.Black else Color.White, 16.dp) }
-                        Column {
+                        // Greyed out: can't be used right now (its line says why).
+                        Column(if (o.enabled) Modifier else Modifier.alpha(0.45f)) {
                             Text(o.label, color = if (focused) Color.Black else Color.White, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             if (o.detail.isNotBlank()) Text(o.detail, color = if (focused) Color.Black.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.55f), fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
