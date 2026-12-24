@@ -62,8 +62,6 @@ private val SECTIONS = listOf("Accounts", "Debrid", "Add-ons", "Sources", "Playb
 /** One open dialog at a time, described as data so the list can stay simple. */
 private sealed interface SettingsDialog {
     data class Link(val target: Linkable) : SettingsDialog
-    /** Link with an API key even though code sign-in is offered (the manual fallback). */
-    data class LinkKey(val target: KeyLinkable) : SettingsDialog
     data object SendSettings : SettingsDialog
     data object ReceiveSettings : SettingsDialog
     data class Unlink(val target: Linkable) : SettingsDialog
@@ -222,19 +220,6 @@ fun SettingsTab(start: Int = 0) {
                 )
             }
         }
-        is SettingsDialog.LinkKey -> {
-            val t = d.target
-            InputDialog(
-                title = "Link ${t.name} with an API key",
-                help = "Paste your ${t.name} API key. You'll find it at ${t.keyUrl.removePrefix("https://")}",
-                onDismiss = { dialog = DialogChain.next; DialogChain.next = null },
-                onSubmit = { key ->
-                    if (key.isBlank()) "Enter a key first." else t.linkWithKey(key).also {
-                        if (it == null) { UiCache.clear(); afterLinked(graph, t)?.let { ask -> DialogChain.next = ask } }
-                    }
-                },
-            )
-        }
         is SettingsDialog.Unlink -> ConfirmDialog(
             "Unlink ${d.target.name}?", "ValFlix will forget this account on this device.", "Unlink",
             onConfirm = {
@@ -357,12 +342,6 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                 below = t.linked,
                 detail = if (t.needsRelink) "${t.name} no longer accepts this device's sign-in. Select to unlink, then link it again" else if (t.linked) "Select to unlink" else if (t is DeviceLinkable && t.codeLinking) "Select to link: scan the QR code or enter the code shown" else "Select to enter your API key",
             ) { open(if (t.linked) SettingsDialog.Unlink(t) else SettingsDialog.Link(t)) }
-        }
-        // Code sign-in first; typing an API key stays available as the fallback.
-        if (!t.linked && t is DeviceLinkable && t.codeLinking && t is KeyLinkable) scope.item(key = "acct:${t.id}:key") {
-            SettingRow("${t.name} API key", "Not linked", detail = "Or link with your own API key instead (from ${t.keyUrl.removePrefix("https://")})") {
-                open(SettingsDialog.LinkKey(t))
-            }
         }
     }
 
@@ -829,7 +808,7 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                     }
                 }
                 item(key = "p:remember") {
-                    SettingRow("Remember source", if (prefs.rememberSource) "On" else "Off", detail = "Plays the same source you picked last time for that movie or episode, when it's found again") { prefs.rememberSource = !prefs.rememberSource }
+                    SettingRow("Resume with the same source", if (prefs.rememberSource) "On" else "Off", detail = "When you come back to something you started, plays the same file as last time, without waiting for the search") { prefs.rememberSource = !prefs.rememberSource }
                 }
                 header("While watching")
                 item(key = "p:skip") {
@@ -890,10 +869,6 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                     SettingRow("Sound", cur.label, detail = "${cur.detail}. You can also change it while watching, in the player's Audio panel") {
                         open(SettingsDialog.Choice("Sound", SoundMode.entries.map { it.key to it.label }, cur.key) { prefs.soundMode = it })
                     }
-                }
-                item(key = "p:sync") {
-                    val off = prefs.audioOffsetMs
-                    SettingRow("Audio sync", if (off == 0) "In sync" else "${if (off > 0) "+" else ""}$off ms", detail = "Change it while playing under Audio & Subtitles › Speed & Sync. Press to reset") { prefs.audioOffsetMs = 0 }
                 }
                 header("Audio language")
                 item(key = "p:audio") {

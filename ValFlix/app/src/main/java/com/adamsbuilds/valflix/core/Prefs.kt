@@ -229,20 +229,10 @@ class Prefs(context: Context) {
         get() = bool("play.match_fps", false)
         set(v) = set("play.match_fps", v)
 
-    /** Audio sync offset in ms, kept for every video (positive = sound later). */
-    var audioOffsetMs: Int
-        get() = int("play.audio_offset", 0)
-        set(v) = set("play.audio_offset", v)
-
     /** Dolby Vision: "auto" (default; files the TV can't do play their HDR10 picture) or "hdr10" (always). */
     var dolbyVision: String
         get() = str("play.dolby_vision", "auto")
         set(v) = set("play.dolby_vision", v)
-
-    /** Player › Picture: "fit" (default), "fill", "stretch" or "zoom". Kept on this device. */
-    var aspectMode: String
-        get() = str("play.aspect", "fit")
-        set(v) = set("play.aspect", v)
 
     /** Player › Sound: "original" (default), "dialogue" or "night". Kept on this device. */
     var soundMode: String

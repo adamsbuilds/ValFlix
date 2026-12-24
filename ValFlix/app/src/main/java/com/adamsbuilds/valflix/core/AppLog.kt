@@ -139,7 +139,7 @@ object AppLog {
                 sb.appendLine("  ${i + 1}. ${graph.scrapers.knownAddonName(base) ?: "Add-on"}$off · ${com.adamsbuilds.valflix.scrape.AddonLinks.forLog(base)}")
             }
             val p = graph.prefs
-            sb.appendLine("Player mode ${p.playerMode} · autoplay ${p.autoplay} · remember source ${p.rememberSource} · match frame rate ${p.matchFrameRate} · audio sync ${p.audioOffsetMs} ms")
+            sb.appendLine("Player mode ${p.playerMode} · autoplay ${p.autoplay} · remember source ${p.rememberSource} · match frame rate ${p.matchFrameRate}")
             sb.appendLine(
                 "Sources: max size movies ${p.sizeLimitGb(true).takeIf { it > 0 } ?: "none"} / episodes ${p.sizeLimitGb(false).takeIf { it > 0 } ?: "none"} GB · " +
                     "autoplay max ${p.autoplayMaxQuality.ifBlank { "any" }}, movies ${p.autoplaySizeGb(true).takeIf { it > 0 } ?: "any"} / episodes ${p.autoplaySizeGb(false).takeIf { it > 0 } ?: "any"} GB · " +
@@ -149,7 +149,7 @@ object AppLog {
                     "hide uncached ${p.hideUncached} · cloud ${if (p.cloudScrape) "on" else "off"}${if (p.cloudAddPacks) " + packs" else ""} · " +
                     "anime audio ${p.animeAudio.ifBlank { "no preference" }}",
             )
-            sb.appendLine("Subtitles ${p.subtitleMode} · size ${p.subtitleSize} · foreign ${p.foreignSubs.ifBlank { "off" }} · auto-fetch ${p.subsAuto} · sound ${p.soundMode} · listening on ${p.listeningOn} · HDR ${if (p.noHdr) "not on this TV" else "auto"} · picture ${p.aspectMode} · DV ${p.dolbyVision} · OpenSubtitles ${if (graph.subtitles.signedIn) "signed in" else "anonymous"}")
+            sb.appendLine("Subtitles ${p.subtitleMode} · size ${p.subtitleSize} · foreign ${p.foreignSubs.ifBlank { "off" }} · auto-fetch ${p.subsAuto} · sound ${p.soundMode} · listening on ${p.listeningOn} · HDR ${if (p.noHdr) "not on this TV" else "auto"} · DV ${p.dolbyVision} · OpenSubtitles ${if (graph.subtitles.signedIn) "signed in" else "anonymous"}")
         }
         // Every link, renewal and refusal of a sign-in, across restarts (the newest last).
         runCatching {

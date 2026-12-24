@@ -129,21 +129,32 @@ fun SourcesScreen(
     var autoFailures by remember { mutableIntStateOf(0) }
     var autoLaunchedUrl by remember { mutableStateOf<String?>(null) }
     var autoLaunchedHash by remember { mutableStateOf<String?>(null) }
-    // The playing source was started for you (Autoplay / Remember source), not picked from the list.
+    // The playing source was started for you (Autoplay / Resume with the same source), not picked from the list.
     var startedAutomatically by remember { mutableStateOf(false) }
+    // Resume with the same source: which source was played last for this movie / episode.
+    val rememberKey = "lastsrc.${item.type.path}.${item.id}" + (episode?.let { ".${it.season}.${it.number}" } ?: "")
+    // Partway through it, that source is asked for straight away, while the search runs behind it.
+    val resumeFrom = remember(details, episode) {
+        val saved = com.adamsbuilds.valflix.scrape.SavedSource.read(graph.prefs.str(rememberKey))
+        val here = graph.prefs.allProgress().firstOrNull { it.key == graph.prefs.progressKey(item.id, episode?.season, episode?.number) }
+        val partway = resumePercent != null || here != null && com.adamsbuilds.valflix.scrape.SavedSource.partway(here.positionMs, here.durationMs)
+        saved?.takeIf { graph.prefs.rememberSource && !choose && !everything && playCloud == null && !startOver && partway && engine.canResume(it) }
+    }
+    var resumeTried by remember { mutableStateOf(false) }
+    /** The player has the link made before the search was done. */
+    var resumeLaunched by remember { mutableStateOf(false) }
     // Loading page: covers this screen while Autoplay works, and goes the moment you'd need the list
     // (nothing fits, nothing plays, autoplay gives up, OK pressed on it, or you're back from a film).
     var tvStatic by remember {
-        mutableStateOf(((graph.prefs.autoplay && !choose) || autoStart) && playCloud == null)
+        mutableStateOf(((graph.prefs.autoplay && !choose) || autoStart || resumeFrom != null) && playCloud == null)
     }
 
-    // Remember source: which source was played last for this movie / episode.
-    val rememberKey = "lastsrc.${item.type.path}.${item.id}" + (episode?.let { ".${it.season}.${it.number}" } ?: "")
-    fun rememberPlayed(src: Source) = graph.prefs.set(rememberKey, src.key + "\n" + src.name)
-    fun remembered(list: List<Source>): Source? {
-        val saved = graph.prefs.str(rememberKey).split("\n")
-        if (saved.size < 2) return null
-        val (hash, name) = saved
+    fun rememberPlayed(src: Source) = graph.prefs.set(rememberKey, com.adamsbuilds.valflix.scrape.SavedSource.write(src))
+    fun remembered(all: List<Source>): Source? {
+        val saved = com.adamsbuilds.valflix.scrape.SavedSource.read(graph.prefs.str(rememberKey)) ?: return null
+        val hash = saved.key; val name = saved.name
+        // One that just failed isn't tried again.
+        val list = all.filter { it.key !in failed }
         // Saved as the row's key (hash, or hash@debrid when it was pinned): the same row if it's
         // there, else the same torrent, else the same name.
         return list.firstOrNull { hash.isNotBlank() && it.key.equals(hash, true) }
@@ -240,48 +251,6 @@ fun SourcesScreen(
         }
     }
 
-    // Back from the player: if it couldn't start the autoplayed link, try the next source.
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event != Lifecycle.Event.ON_RESUME) return@LifecycleEventObserver
-            // The player asked for another episode (Next episode / Episodes): play that one.
-            PlaybackSession.pending?.let { ep ->
-                PlaybackSession.pending = null
-                autoLaunchedUrl = null
-                if (item.type == MediaType.TV) {
-                    nav.replace(Screen.Sources(details, ep, autoStart = true))
-                    return@LifecycleEventObserver
-                }
-            }
-            // Autoplay (or Remember source) picked the source and you pressed Back in the player: you
-            // never chose from this list, so Back goes on past it, to the page you came from.
-            // Failures still come back here; so does Back after you picked a source yourself.
-            if (PlaybackSession.closedByBack) {
-                PlaybackSession.closedByBack = false
-                if (startedAutomatically) {
-                    resolveJob?.cancel()
-                    autoLaunchedUrl = null
-                    nav.back()
-                    return@LifecycleEventObserver
-                }
-            }
-            val launched = autoLaunchedUrl ?: return@LifecycleEventObserver
-            autoLaunchedUrl = null
-            if (PlaybackEvents.lastFailedUrl == launched && PlaybackEvents.lastStartedUrl != launched) {
-                autoLaunchedHash?.let { failed += it }
-                autoFailures++
-                if (!autoplayGivesUp()) runAutoplay(0)
-            } else {
-                autoIndex = -1
-                autoFailures = 0
-                tvStatic = false
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
     /**
      * Plays the row you picked. If its debrid can't serve it after all, the row is dropped and the
      * next one of the same list is tried (a debrid filter's list stays on that debrid).
@@ -289,7 +258,7 @@ fun SourcesScreen(
     fun play(source: Source, automatic: Boolean = false, list: List<Source>? = null) {
         val q = query ?: return
         startedAutomatically = automatic
-        // Anything you pick counts as the start: once the search finishes, Remember source and Autoplay
+        // Anything you pick counts as the start: once the search finishes, Resume with the same source and Autoplay
         // don't start a second player on top. (Picking a cloud file while the search ran did exactly that:
         // the remembered copy of the same file opened over it, and leaving the second player uncovered the
         // first one, still paused, whose stop saved an old progress point over the finished movie.)
@@ -327,10 +296,106 @@ fun SourcesScreen(
         }
     }
 
+    /** The search is in: carry on with Autoplay, or play last time's source, or show the list. */
+    fun afterSearch(r: ScrapeResult) {
+        if (autoplayWaiting) {
+            autoplayWaiting = false
+            runAutoplay(0)
+            return
+        }
+        // Resume with the same source: the one played last time goes straight to the player when it's found again.
+        if (graph.prefs.rememberSource && !choose && !autoplayed) {
+            val again = remembered(r.sources) ?: remembered(r.hidden)
+            if (again != null) {
+                autoplayed = true
+                play(again, automatic = true)
+                return
+            }
+        }
+        // "Choose source" always shows the list, even with Autoplay on.
+        if (((graph.prefs.autoplay && !choose) || autoStart) && !autoplayed && r.sources.any { it.isDirect || it.cachedOn.isNotEmpty() }) {
+            autoplayed = true
+            runAutoplay(0)
+        }
+        // The search is done and nothing was started (nothing playable found): the list is needed.
+        if (!autoplayed) tvStatic = false
+    }
+
+    // Back from the player: if it couldn't start the autoplayed link, try the next source.
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event != Lifecycle.Event.ON_RESUME) return@LifecycleEventObserver
+            // The player asked for another episode (Next episode / Episodes): play that one.
+            PlaybackSession.pending?.let { ep ->
+                PlaybackSession.pending = null
+                autoLaunchedUrl = null
+                if (item.type == MediaType.TV) {
+                    nav.replace(Screen.Sources(details, ep, autoStart = true))
+                    return@LifecycleEventObserver
+                }
+            }
+            // Autoplay (or Resume with the same source) picked the source and you pressed Back in the player: you
+            // never chose from this list, so Back goes on past it, to the page you came from.
+            // Failures still come back here; so does Back after you picked a source yourself.
+            if (PlaybackSession.closedByBack) {
+                PlaybackSession.closedByBack = false
+                if (startedAutomatically) {
+                    resolveJob?.cancel()
+                    autoLaunchedUrl = null
+                    nav.back()
+                    return@LifecycleEventObserver
+                }
+            }
+            val launched = autoLaunchedUrl ?: return@LifecycleEventObserver
+            autoLaunchedUrl = null
+            val resumed = resumeLaunched
+            resumeLaunched = false
+            if (PlaybackEvents.lastFailedUrl == launched && PlaybackEvents.lastStartedUrl != launched) {
+                autoLaunchedHash?.let { failed += it }
+                if (resumed) {
+                    // Last time's source wouldn't start: on as if it hadn't been tried (now, or once the search is in).
+                    autoplayed = false
+                    result?.takeIf { !it.partial }?.let { afterSearch(it) }
+                    return@LifecycleEventObserver
+                }
+                autoFailures++
+                if (!autoplayGivesUp()) runAutoplay(0)
+            } else {
+                autoIndex = -1
+                autoFailures = 0
+                tvStatic = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(query, reload) {
         val query = query ?: return@LaunchedEffect
         result = null
         val wantsAutoplay = (graph.prefs.autoplay && !choose) || autoStart
+        // Last time's source, at the same time as the search: it plays as soon as its link is there, and if it
+        // doesn't work out the search has a head start.
+        if (resumeFrom != null && !resumeTried && !autoplayed) {
+            resumeTried = true
+            autoplayed = true
+            resolveJob = scope.launch {
+                val (link, bad) = engine.resume(resumeFrom, query)
+                if (link != null) {
+                    autoLaunchedUrl = link
+                    autoLaunchedHash = resumeFrom.key
+                    PlaybackEvents.lastFailedUrl = null
+                    startedAutomatically = true
+                    resumeLaunched = true
+                    startPlayer(link, auto = graph.prefs.playerMode != 2, src = resumeFrom.source)
+                    return@launch
+                }
+                if (bad) failed += resumeFrom.key
+                autoplayed = false
+                result?.takeIf { !it.partial }?.let { afterSearch(it) }
+            }
+        }
         // Scrape debrid cloud: your own files first, at the top and playable while the scrapers search.
         val cloud = if (everything) emptyList() else engine.findCloud(query)
         if (cloud.isNotEmpty()) {
@@ -354,31 +419,16 @@ fun SourcesScreen(
         val found = pre?.let { runCatching { it.await() }.getOrNull() } ?: engine.find(query, everything)
         val r = if (cloud.isEmpty()) found else found.copy(sources = cloud + found.sources.filter { it.cloud == null }, totalFound = found.totalFound + cloud.size)
         result = r
+        // Last time's source is already playing: the player's Sources button gets the list now it's in.
+        if (resumeLaunched && PlaybackSession.rememberKey == rememberKey) {
+            PlaybackSession.sources = r.sources.filter { (it.isDirect || it.cachedOn.isNotEmpty()) && it.key !in failed }
+            PlaybackSession.debridNames = r.debridNames
+        }
         // A cloud file already playing: the player's Sources button gets the whole list now it's in.
         if (cloud.isNotEmpty() && PlaybackSession.rememberKey == rememberKey && PlaybackSession.playingHash?.startsWith("cloud:") == true) {
             PlaybackSession.sources = r.sources.filter { (it.isDirect || it.cachedOn.isNotEmpty()) && it.key !in failed }
         }
-        if (autoplayWaiting) {
-            autoplayWaiting = false
-            runAutoplay(0)
-            return@LaunchedEffect
-        }
-        // Remember source: the one played last time goes straight to the player when it's found again.
-        if (graph.prefs.rememberSource && !choose && !autoplayed) {
-            val again = remembered(r.sources) ?: remembered(r.hidden)
-            if (again != null) {
-                autoplayed = true
-                play(again, automatic = true)
-                return@LaunchedEffect
-            }
-        }
-        // "Choose source" always shows the list, even with Autoplay on.
-        if (wantsAutoplay && !autoplayed && r.sources.any { it.isDirect || it.cachedOn.isNotEmpty() }) {
-            autoplayed = true
-            runAutoplay(0)
-        }
-        // The search is done and nothing was started (nothing playable found): the list is needed.
-        if (!autoplayed) tvStatic = false
+        afterSearch(r)
     }
 
     Box(Modifier.fillMaxSize()) {

@@ -247,7 +247,7 @@ class PlayerActivity : ComponentActivity() {
             else if (discFile(url)) BluRay.Factory(dataSource) else dataSource
         // The TV's own decoders (and passthrough to a receiver) come first; ValFlix's FFmpeg decoder
         // takes audio the TV can't play, and its AV1 decoder video the TV can't (Settings › Audio decoders).
-        AudioSync.offsetMs = graph.prefs.audioOffsetMs
+        AudioSync.offsetMs = 0
         AudioDecoders.reset(graph.prefs.audioDecoders)
         Sound.mode = SoundMode.of(graph.prefs.soundMode)
         Listening.on = Listening.of(graph.prefs.listeningOn)
@@ -258,6 +258,7 @@ class PlayerActivity : ComponentActivity() {
             val d = window.decorView.display ?: windowManager.defaultDisplay
             AppLog.i("player", "display: now ${d.mode.physicalWidth}x${d.mode.physicalHeight}@${d.mode.refreshRate} · modes " +
                 d.supportedModes.joinToString(", ") { "${it.physicalWidth}x${it.physicalHeight}@${"%.2f".format(java.util.Locale.US, it.refreshRate)}" })
+            AppLog.i("player", "screen: ${SoundSystem.screen(this)}")
         }
         DolbyVision.converted = null
         val renderers = SyncedRenderersFactory(this, graph.prefs.audioDecoders)
@@ -292,6 +293,12 @@ class PlayerActivity : ComponentActivity() {
             override fun onVideoDecoderInitialized(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
                 if (decoderName != videoDecoderName) AppLog.i("player", "video decoded by $decoderName")
                 videoDecoderName = decoderName
+            }
+            // The picture's colours as the decoder is told them, and what the screen is doing: for HDR that looks washed out.
+            override fun onVideoInputFormatChanged(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, format: Format, decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?) {
+                val c = format.colorInfo
+                val screen = runCatching { window.decorView.display?.let { d -> if (d.isHdr) "an HDR screen" else "a screen without HDR" } }.getOrNull() ?: "?"
+                AppLog.i("player", "colours: ${c?.toLogString() ?: "not said"}${if (c?.hdrStaticInfo != null) " with HDR10 details" else ""} · on $screen")
             }
             override fun onBandwidthEstimate(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, totalLoadTimeMs: Int, totalBytesLoaded: Long, bitrateEstimate: Long) {
                 bandwidthBps = bitrateEstimate
@@ -1163,11 +1170,11 @@ class PlayerActivity : ComponentActivity() {
         } + listOf(
             TrackOption("Sound earlier", "−50 ms  ·  $sync", -20, 0, false, section = "Audio sync"),
             TrackOption("Sound later", "+50 ms  ·  $sync", -21, 0, false),
-            TrackOption("Reset audio sync", "Saved for every video", -22, 0, false),
+            TrackOption("Reset audio sync", "Only for what's playing now", -22, 0, false),
         )
         // Video panel.
         osd.playback = aspects.mapIndexed { i, (key, label, detail) ->
-            TrackOption(label, detail, -40 - i, 0, graph.prefs.aspectMode == key, section = if (i == 0) "Picture" else null)
+            TrackOption(label, detail, -40 - i, 0, aspect == key, section = if (i == 0) "Picture" else null)
         } + speeds.mapIndexed { i, sp ->
             TrackOption(if (sp == 1f) "Normal speed" else "${sp.toString().removeSuffix(".0")}×", "", -10 - i, 0, kotlin.math.abs(speed - sp) < 0.01f, section = if (i == 0) "Speed" else null)
         }
@@ -1179,14 +1186,13 @@ class PlayerActivity : ComponentActivity() {
         when (val g = opt.groupIndex) {
             in -15..-10 -> p.setPlaybackSpeed(speeds[-10 - g])
             in -32..-30 -> setSound(SoundMode.entries[-30 - g])
-            in -44..-40 -> { graph.prefs.aspectMode = aspects[-40 - g].first; AppLog.i("player", "picture: ${aspects[-40 - g].second}"); applyAspect() }
+            in -44..-40 -> { aspect = aspects[-40 - g].first; AppLog.i("player", "picture: ${aspects[-40 - g].second}"); applyAspect() }
             -20, -21, -22 -> {
                 AudioSync.offsetMs = when (g) {
                     -20 -> (AudioSync.offsetMs - 50).coerceAtLeast(-2000)
                     -21 -> (AudioSync.offsetMs + 50).coerceAtMost(2000)
                     else -> 0
                 }
-                graph.prefs.audioOffsetMs = AudioSync.offsetMs
                 (player as? MpvPlayer)?.syncAudio()
             }
         }
@@ -1201,9 +1207,12 @@ class PlayerActivity : ComponentActivity() {
         Triple("zoom", "Zoom", "A third bigger, for boxed-in video"),
     )
 
-    /** Player › Picture (remembered on this device): how the video sits on the screen. */
+    /** The picture choice, for this playback only (like the speed and the audio sync). */
+    private var aspect = "fit"
+
+    /** Player › Picture: how the video sits on the screen. */
     private fun applyAspect() {
-        val mode = graph.prefs.aspectMode
+        val mode = aspect
         view.resizeMode = when (mode) {
             "fill" -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
             "stretch" -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FILL
@@ -1601,7 +1610,7 @@ class PlayerActivity : ComponentActivity() {
     private fun switched(b: SwitchBack) {
         switchBack = null
         com.adamsbuilds.valflix.debrid.PlaybackCleanup.run(b.cleanup)
-        PlaybackSession.rememberKey?.let { graph.prefs.set(it, b.to.key + "\n" + b.to.name) }
+        PlaybackSession.rememberKey?.let { graph.prefs.set(it, com.adamsbuilds.valflix.scrape.SavedSource.write(b.to)) }
         Toast.makeText(this, "Switched source", Toast.LENGTH_SHORT).show()
     }
 
@@ -1795,7 +1804,7 @@ class PlayerActivity : ComponentActivity() {
         // Same audio/subtitle preferences as before.
         mpv.trackSelectionParameters = old.trackSelectionParameters
         view.player = mpv
-        mpv.setStretch(graph.prefs.aspectMode == "stretch")
+        mpv.setStretch(aspect == "stretch")
         mpv.setSubtitleScale(SubtitleSize.of(graph.prefs.subtitleSize).scale)
         // mpv draws straight onto the surface: no black cover over it while it starts.
         view.setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
@@ -2557,7 +2566,7 @@ class PlayerActivity : ComponentActivity() {
                 MediaInfo.decoder(audioDecoderName)?.let { "Decoder" to it },
                 audioOut?.let { "Output" to it },
                 "Sound" to if (player is MpvPlayer) SoundMode.ORIGINAL.label else (Sound.mode.label + if (Sound.changesSound) " (decoded in ValFlix)" else ""),
-                graph.prefs.audioOffsetMs.takeIf { it != 0 }?.let { "Audio sync" to "$it ms" },
+                AudioSync.offsetMs.takeIf { it != 0 }?.let { "Audio sync" to "$it ms" },
             ))
         }
 
@@ -2577,7 +2586,7 @@ class PlayerActivity : ComponentActivity() {
 
         out += InfoSection("Playback", listOfNotNull(
             "Player" to if (player is MpvPlayer) "Backup player (mpv)" else "Main player",
-            "Picture" to (aspects.firstOrNull { it.first == graph.prefs.aspectMode }?.second ?: "Fit"),
+            "Picture" to (aspects.firstOrNull { it.first == aspect }?.second ?: "Fit"),
             "Position" to "${formatMs(p.currentPosition)} of ${formatMs(dur)}",
             "Buffered ahead" to "${p.totalBufferedDuration / 1000} s",
             MediaInfo.kbps(bandwidthBps.toInt().coerceAtLeast(0))?.let { "Download speed" to it },

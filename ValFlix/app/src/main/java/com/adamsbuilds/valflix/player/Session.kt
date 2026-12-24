@@ -59,7 +59,7 @@ object PlaybackSession {
     /** The source playing now (its hash). */
     /** The playing row's Source.key (its hash, or hash@debrid for a row pinned to one debrid). */
     @Volatile var playingHash: String? = null
-    /** Where the last played source for this title is remembered (Settings › Remember source). */
+    /** Where the last played source for this title is remembered (Settings › Resume with the same source). */
     @Volatile var rememberKey: String? = null
 
     /** The player closed because you pressed Back (not a failure or another episode). */

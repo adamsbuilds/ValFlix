@@ -3,6 +3,7 @@ package com.adamsbuilds.valflix.ui
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -260,7 +261,21 @@ fun LinkDialog(
                 Spacer(Modifier.width(30.dp))
                 Column {
                     Text("Or on any browser, go to", color = VF.TextDim, fontSize = 16.sp)
-                    Text(c.verifyUrl.removePrefix("https://"), color = VF.Text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                    if (LocalLayout.current.isTv) Text(c.verifyUrl.removePrefix("https://"), color = VF.Text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                    else {
+                        // Phones and tablets: tap it to open the page the QR code goes to, with the code copied for pages that ask for it.
+                        val context = androidx.compose.ui.platform.LocalContext.current
+                        val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+                        Text(
+                            c.verifyUrl.removePrefix("https://"), color = Color(0xFF6EA8FE), fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
+                            textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline,
+                            modifier = Modifier.clickable {
+                                clipboard.setText(androidx.compose.ui.text.AnnotatedString(c.userCode))
+                                runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(c.qrUrl))) }
+                                    .onFailure { android.widget.Toast.makeText(context, "No browser to open the link with.", android.widget.Toast.LENGTH_SHORT).show() }
+                            }.padding(vertical = 4.dp),
+                        )
+                    }
                     Spacer(Modifier.height(14.dp))
                     Text("and enter", color = VF.TextDim, fontSize = 16.sp)
                     Text(c.userCode, color = Color.White, fontSize = 40.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, letterSpacing = 4.sp)
