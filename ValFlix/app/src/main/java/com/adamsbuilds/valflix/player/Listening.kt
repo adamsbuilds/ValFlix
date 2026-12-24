@@ -23,8 +23,8 @@ enum class Listening(val key: String, val label: String, val detail: String) {
         fun of(key: String?) = entries.firstOrNull { it.key == key } ?: AUTO
         @Volatile var on: Listening = AUTO
 
-        /** Words in a track's name that only say its format, so what's left tells one version from another. */
-        private val FORMAT = Regex("""(?i)\b(dolby|digital|plus|surround|atmos|true-?hd|dts(-?(hd|x|es))?|x|hd|ma|hra?|e?-?ac-?3|ddp?|core|compatib\w*|lossless|stereo|mono|\d+\s*ch|\d+(\.\d+)+|\d+\s*(kbps|khz|bit))\b|[+:]""")
+        /** Words in a track's name that only say its format or which kind of copy it is, so what's left tells one version from another. */
+        private val FORMAT = Regex("""(?i)\b(dolby|digital|plus|surround|atmos|true-?hd|dts(-?(hd|x|es))?|x|hd|ma|hra?|e?-?ac-?3|ddp?|core|compatib\w*(\s+track)?|blu-?ray|lossless|stereo|mono|\d+\s*ch|\d+(\.\d+)+|\d+\s*(kbps|khz|bit))\b|[+:]""")
         private fun version(f: Format) = f.label.orEmpty().replace(FORMAT, " ").lowercase().split(Regex("""[^\p{L}\p{N}]+""")).filter { it.isNotBlank() }.toSet()
 
         private fun surround(f: Format) = f.channelCount >= 6
