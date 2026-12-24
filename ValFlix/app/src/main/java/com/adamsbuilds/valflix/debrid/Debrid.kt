@@ -78,6 +78,12 @@ object FilePick {
     @Volatile var lastPicked: String? = null
         private set
 
+    /** Before a new link is made: nothing picked yet, so nothing is carried over from the last thing played. */
+    fun forget() {
+        lastPicked = null
+        com.adamsbuilds.valflix.player.DiscLanguages.reset()
+    }
+
     /** Largest video for movies; the file matching SxxEyy for episodes (Red Light's resolve_magnet rules). */
     fun <T> pick(files: List<T>, name: (T) -> String, size: (T) -> Long, q: ScrapeQuery): T? =
         choose(files, name, size, q).also { f ->
