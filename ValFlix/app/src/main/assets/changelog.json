@@ -1,5 +1,22 @@
 [
   {
+    "version": "0.1.138",
+    "date": "2026-12-23",
+    "notes": [
+      "Full Blu-ray disc copies now play in the normal player, with language names on their tracks when the disc has them. If one won't play there, the backup player tries it",
+      "Blu-ray disc sound: TrueHD, DTS-HD and uncompressed tracks, with Atmos and DTS:X passed along to receivers that take them",
+      "Discs that split the movie into several files play as one movie with Premiumize, AllDebrid and TorBox",
+      "Subtitle size: Small to Huge, in Settings and the player's Subtitles panel. It works on picture subtitles too",
+      "Clearer subtitle list: repeated group tags are gone, duplicates are numbered, and each one says Text or Picture",
+      "Unlabeled forced subtitles are spotted by how few lines they have, and used when your subtitles are set to forced",
+      "Videos start with the controls hidden, so OK skips the intro right away",
+      "After a skip, sound and subtitles wait for the picture instead of running ahead of it",
+      "New picture option: Slight zoom",
+      "Landscape rows among posters now match the landscape card size",
+      "Night mode and Dialogue boost could leave the backup player silent. It now always plays the original sound"
+    ]
+  },
+  {
     "version": "0.1.137",
     "date": "2026-12-23",
     "notes": [
