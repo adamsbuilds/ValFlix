@@ -318,6 +318,7 @@ class SourceEngine(
      * linked service the file is cached on.
      */
     suspend fun resolve(source: Source, q: ScrapeQuery, allowUncached: Boolean = false, avoid: String? = null): Pair<String, String>? {
+        com.adamsbuilds.valflix.debrid.FilePick.forget()
         AppLog.i("resolve", "${source.provider} · ${source.kind} · ${source.name.take(120)} · cached on ${source.cachedOn}" +
             (source.pinned?.let { " · pinned to $it" } ?: "") + (avoid?.let { " · $it last" } ?: ""))
         val r = runCatching { resolveInner(source, q, allowUncached, avoid) }.onFailure {
