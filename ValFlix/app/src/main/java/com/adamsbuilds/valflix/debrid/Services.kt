@@ -281,6 +281,7 @@ class Premiumize(private val prefs: Prefs) : DebridService(), DeviceLinkable, Ke
         if (o.optString("status") != "success") return null
         val files = o.optJSONArray("content")?.objects().orEmpty()
         val f = FilePick.pick(files, { it.optString("path") }, { it.optLong("size") }, q) ?: return null
+        com.adamsbuilds.valflix.player.DiscLanguages.find(files, { it.optString("path") }, f) { it.str("link") }
         return f.str("link") ?: f.str("stream_link")
     }
 
@@ -404,6 +405,7 @@ class AllDebrid(private val prefs: Prefs) : DebridService(), DeviceLinkable {
             val files = mutableListOf<Triple<String, Long, String>>()
             flatten(filesResp?.optJSONObject("data")?.optJSONArray("magnets")?.optJSONObject(0)?.optJSONArray("files"), "", files)
             val f = FilePick.pick(files, { it.first }, { it.second }, q) ?: return null
+            com.adamsbuilds.valflix.player.DiscLanguages.find(files, { it.first }, f) { d -> Http.get(url("link/unlock", "&link=" + d.third.urlEncode())).obj()?.optJSONObject("data")?.str("link") }
             return Http.get(url("link/unlock", "&link=" + f.third.urlEncode())).obj()
                 ?.optJSONObject("data")?.str("link")
         } finally {
@@ -559,6 +561,9 @@ class TorBox(private val prefs: Prefs) : DebridService(), DeviceLinkable, KeyLin
                 delay(1000)
             }
             val f = FilePick.pick(files, { it.str("name") ?: it.optString("short_name") }, { it.optLong("size") }, q) ?: return null
+            com.adamsbuilds.valflix.player.DiscLanguages.find(files, { it.str("name") ?: it.optString("short_name") }, f) { d ->
+                Http.get("${api}torrents/requestdl?token=${key.urlEncode()}&torrent_id=$torrentId&file_id=${d.optInt("id")}", auth(), timeoutSec = 6).obj()?.str("data")
+            }
             val r = Http.get("${api}torrents/requestdl?token=${key.urlEncode()}&torrent_id=$torrentId&file_id=${f.optInt("id")}", auth(), timeoutSec = 28).obj()
             return r?.str("data")
         } finally {
@@ -763,6 +768,7 @@ class Offcloud(private val prefs: Prefs) : DebridService(), DeviceLinkable, KeyL
         if (explore == null || explore.length() == 0) return o.str("url")
         val links = (0 until explore.length()).map { explore.optString(it) }.filter { it.startsWith("http") }
         return FilePick.pick(links, { java.net.URLDecoder.decode(it.substringAfterLast('/'), "UTF-8") }, { 0L }, q)
+            ?.also { f -> com.adamsbuilds.valflix.player.DiscLanguages.find(links, { java.net.URLDecoder.decode(it.substringAfterLast('/'), "UTF-8") }, f) { it } }
             ?: links.firstOrNull { FilePick.isVideo(it) }
     }
 

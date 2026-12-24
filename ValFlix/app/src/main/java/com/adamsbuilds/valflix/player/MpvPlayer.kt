@@ -251,6 +251,13 @@ class MpvPlayer(context: Context, private val userAgent: String, private val hea
         )
     }.getOrDefault(emptyList())
 
+    /** For the log as playback ends: frames that didn't make it, and how the picture's colours were shown. */
+    fun summary(): String = runCatching {
+        fun s(k: String) = mpv.getPropertyString(k)?.takeIf { it.isNotBlank() }
+        "backup player: ${mpv.getPropertyInt("frame-drop-count") ?: "?"} frames dropped, ${mpv.getPropertyInt("decoder-frame-drop-count") ?: "?"} by the decoder" +
+            " · ${s("hwdec-current") ?: "?"} · colours ${s("video-params/gamma") ?: "?"}/${s("video-params/primaries") ?: "?"}, shown as ${s("video-target-params/gamma") ?: "?"}/${s("video-target-params/primaries") ?: "?"}"
+    }.getOrDefault("backup player: no figures")
+
     /** Subtitle text size, times the normal one. */
     fun setSubtitleScale(scale: Float) {
         bg { mpv.setPropertyString("sub-scale", scale.toString()) }
@@ -364,8 +371,37 @@ class MpvPlayer(context: Context, private val userAgent: String, private val hea
         main.post { if (!released) { tracks = t; invalidateState() } }
     }
 
+    /** The file is a Blu-ray disc's: track languages come from the disc ([DiscLanguages]). */
+    @Volatile var disc = false
+
+    /**
+     * A disc's track languages by [ids] ("audio:2") and codec: by track number when mpv gives it, else in order
+     * (mpv lists a TrueHD track's Dolby Digital copy as a track of its own, so that one doesn't count).
+     */
+    private fun discLanguages(n: Int): Map<Int, String> {
+        val streams = if (disc) DiscLanguages.streams() else emptyList()
+        if (streams.isEmpty()) return emptyMap()
+        val out = mutableMapOf<Int, String>()
+        val sound = streams.filter(DiscLanguages::isSound); val text = streams.filterNot(DiscLanguages::isSound)
+        var a = -1; var s = -1; var afterTrueHd = false
+        for (i in 0 until n) {
+            val type = mpv.getPropertyString("track-list/$i/type")
+            val codec = mpv.getPropertyString("track-list/$i/codec").orEmpty()
+            if (type == "audio") {
+                if (!(codec == "ac3" && afterTrueHd)) a++
+                afterTrueHd = codec == "truehd"
+            } else if (type == "sub") s++
+            if (type != "audio" && type != "sub") continue
+            val number = mpv.getPropertyInt("track-list/$i/src-id")
+            val hit = streams.firstOrNull { it.pid == number } ?: if (type == "audio") sound.getOrNull(a) else text.getOrNull(s)
+            hit?.let { out[i] = it.language }
+        }
+        return out
+    }
+
     private fun trackList(): Tracks {
         val n = mpv.getPropertyInt("track-list/count") ?: 0
+        val languages = discLanguages(n)
         val groups = ImmutableList.builder<Tracks.Group>()
         for (i in 0 until n) {
             fun s(k: String) = mpv.getPropertyString("track-list/$i/$k")
@@ -379,7 +415,7 @@ class MpvPlayer(context: Context, private val userAgent: String, private val hea
                 .setId("$type:$id")
                 .setSampleMimeType(mimeFor(type, codec))
                 .setCodecs(codec)
-                .setLanguage(s("lang"))
+                .setLanguage(s("lang") ?: languages[i])
                 .setLabel(s("title"))
                 .setSelectionFlags(flags)
                 .apply {

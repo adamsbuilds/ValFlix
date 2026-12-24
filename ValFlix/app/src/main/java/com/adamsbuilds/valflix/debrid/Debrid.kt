@@ -82,6 +82,7 @@ object FilePick {
     fun <T> pick(files: List<T>, name: (T) -> String, size: (T) -> Long, q: ScrapeQuery): T? =
         choose(files, name, size, q).also { f ->
             lastPicked = f?.let(name)
+            com.adamsbuilds.valflix.player.DiscLanguages.reset()
             // Which file of the torrent plays (and its size): a 0-byte or wrong file shows here.
             com.adamsbuilds.valflix.core.AppLog.i(
                 "resolve",

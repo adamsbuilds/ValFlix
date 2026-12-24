@@ -88,10 +88,10 @@ object DolbyVision {
     }
 
     /** Every extractor, with Dolby Vision tracks swapped to their base layer when [baseLayer] says so. */
-    class Extractors(private val inner: ExtractorsFactory = DefaultExtractorsFactory()) : ExtractorsFactory {
-        override fun createExtractors(): Array<Extractor> = inner.createExtractors().map { Wrapped(it) }.toTypedArray()
+    class Extractors(private val inner: ExtractorsFactory = DefaultExtractorsFactory(), private val name: (Format) -> Format = { it }) : ExtractorsFactory {
+        override fun createExtractors(): Array<Extractor> = inner.createExtractors().map { Wrapped(it, name) }.toTypedArray()
         override fun createExtractors(uri: Uri, responseHeaders: Map<String, List<String>>): Array<Extractor> =
-            inner.createExtractors(uri, responseHeaders).map { Wrapped(it) }.toTypedArray()
+            inner.createExtractors(uri, responseHeaders).map { Wrapped(it, name) }.toTypedArray()
         @Deprecated("Deprecated in Media3")
         override fun experimentalSetTextTrackTranscodingEnabled(textTrackTranscodingEnabled: Boolean): ExtractorsFactory {
             @Suppress("DEPRECATION") inner.experimentalSetTextTrackTranscodingEnabled(textTrackTranscodingEnabled)
@@ -107,24 +107,24 @@ object DolbyVision {
         }
     }
 
-    private class Wrapped(private val e: Extractor) : Extractor {
+    private class Wrapped(private val e: Extractor, private val name: (Format) -> Format) : Extractor {
         override fun sniff(input: ExtractorInput) = e.sniff(input)
         override fun getSniffFailureDetails() = e.sniffFailureDetails
-        override fun init(output: ExtractorOutput) = e.init(Output(output))
+        override fun init(output: ExtractorOutput) = e.init(Output(output, name))
         override fun read(input: ExtractorInput, seekPosition: PositionHolder) = e.read(input, seekPosition)
         override fun seek(position: Long, timeUs: Long) = e.seek(position, timeUs)
         override fun release() = e.release()
         override fun getUnderlyingImplementation(): Extractor = e.underlyingImplementation
     }
 
-    private class Output(private val o: ExtractorOutput) : ExtractorOutput {
-        override fun track(id: Int, type: Int): TrackOutput = Track(o.track(id, type))
+    private class Output(private val o: ExtractorOutput, private val name: (Format) -> Format) : ExtractorOutput {
+        override fun track(id: Int, type: Int): TrackOutput = Track(o.track(id, type), name)
         override fun endTracks() = o.endTracks()
         override fun seekMap(seekMap: SeekMap) = o.seekMap(seekMap)
     }
 
-    private class Track(private val t: TrackOutput) : TrackOutput {
-        override fun format(format: Format) = t.format(baseLayer(format) ?: format)
+    private class Track(private val t: TrackOutput, private val name: (Format) -> Format) : TrackOutput {
+        override fun format(format: Format) = t.format(name(baseLayer(format) ?: format))
         override fun durationUs(durationUs: Long) = t.durationUs(durationUs)
         override fun sampleData(input: DataReader, length: Int, allowEndOfInput: Boolean, sampleDataPart: Int): Int =
             t.sampleData(input, length, allowEndOfInput, sampleDataPart)
