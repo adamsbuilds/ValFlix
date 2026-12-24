@@ -335,6 +335,42 @@ class SourceEngine(
         return r
     }
 
+    /** Can the source kept for a title be asked for before searching? */
+    fun canResume(saved: SavedSource): Boolean = saved.askable(linkedDebrids().map { it.id }).isNotEmpty()
+
+    /**
+     * "Resume with the same source": a link to the source played last time, without a search. Only once its
+     * debrid says it's still cached, so nothing starts downloading. Returns the link (null: none), and whether
+     * it was cached and still gave no link (so it isn't tried again).
+     */
+    suspend fun resume(saved: SavedSource, q: ScrapeQuery): Pair<String?, Boolean> = kotlinx.coroutines.coroutineScope {
+        val s = saved.source ?: return@coroutineScope null to false
+        val order = prefs.servicePriority
+        val ids = saved.askable(linkedDebrids().map { it.id })
+        val ask = linkedDebrids().filter { it.id in ids }.let { l -> if (order.isEmpty()) l else l.sortedBy { priorityOf(it.id, order) } }
+        val started = System.currentTimeMillis()
+        val answers = ask.map { d ->
+            d to async {
+                kotlinx.coroutines.withTimeoutOrNull(5_000L) {
+                    try { d.checkCached(listOf(s.hash), q).any { it.equals(s.hash, true) } }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: Exception) { false }
+                } ?: false
+            }
+        }
+        var cached = false
+        for ((d, answer) in answers) {
+            if (!answer.await()) continue
+            cached = true
+            // Through this debrid and no other: one that doesn't have it would start downloading it.
+            val link = resolve(s.copy(cachedOn = setOf(d.id), pinned = d.id), q) ?: continue
+            AppLog.i("resolve", "resume: same source as last time, ready in ${System.currentTimeMillis() - started} ms without waiting for the search")
+            return@coroutineScope link.first to false
+        }
+        AppLog.i("resolve", if (cached) "resume: last time's source gave no link, so the search decides" else "resume: last time's source isn't cached now, so the search decides")
+        null to cached
+    }
+
     /** The service the last link came from (the player starts with the link made just before it). */
     @Volatile var lastVia: String? = null
 

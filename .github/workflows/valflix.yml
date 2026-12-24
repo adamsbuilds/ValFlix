@@ -122,7 +122,7 @@ jobs:
           # and "Are you still watching?". The other tests run every time.
           SCREENS="--tests '*ScreenshotTest*'"
           grep -q '^channel=test' version.properties && SCREENS="--tests '*ScreenshotTest.settings*' --tests '*ScreenshotTest.clock*' --tests '*ScreenshotTest.osdStill*'"
-          eval gradle testDebugUnitTest --no-daemon $SCREENS --tests "'*NextUpTest*'" --tests "'*ProvidersTest*'" --tests "'*SubtitlesTest*'" --tests "'*MediaInfoTest*'" --tests "'*CastTest*'" --tests "'*RowsTest*'" --tests "'*ExtrasTest*'" --tests "'*NameSearchTest*'" --tests "'*SignInTest*'" --tests "'*SortPriorityTest*'" --tests "'*TorznabTest*'" --tests "'*TrackNamesTest*'" --tests "'*AirTimesTest*'" --tests "'*EarlyAirTest*'" --tests "'*SizesTest*'" --tests "'*BluRayTest*'" --tests "'*ListeningTest*'" --tests "'*RelayTest*'" || status=$?
+          eval gradle testDebugUnitTest --no-daemon $SCREENS --tests "'*NextUpTest*'" --tests "'*ProvidersTest*'" --tests "'*SubtitlesTest*'" --tests "'*MediaInfoTest*'" --tests "'*CastTest*'" --tests "'*RowsTest*'" --tests "'*ExtrasTest*'" --tests "'*NameSearchTest*'" --tests "'*SignInTest*'" --tests "'*SortPriorityTest*'" --tests "'*TorznabTest*'" --tests "'*TrackNamesTest*'" --tests "'*AirTimesTest*'" --tests "'*EarlyAirTest*'" --tests "'*SizesTest*'" --tests "'*BluRayTest*'" --tests "'*ListeningTest*'" --tests "'*SavedSourceTest*'" --tests "'*RelayTest*'" || status=$?
           mkdir -p app/build/screens
           for f in app/build/test-results/testDebugUnitTest/*.xml; do
             grep -o '<testsuite [^>]*>' "$f" | head -1
