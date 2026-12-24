@@ -16,7 +16,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Hands ValFlix's Home rows (Continue Watching, Next Up, Trending…) to Adam's Launcher, in the order
- * and with the rows set in ValFlix's own Settings › Rows. Only the launcher may read them, since the
+ * and with the rows set in ValFlix's own Settings › Appearance › Rows. Only the launcher may read them, since the
  * personal rows show what's being watched. One cursor row per card; picking a card opens its page.
  */
 class LauncherRowsProvider : ContentProvider() {

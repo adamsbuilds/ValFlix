@@ -1,6 +1,6 @@
 package com.adamsbuilds.valflix.player
 
-/** Settings › Playback › Subtitle text size, also changed from the player's Subtitles panel. [scale]: times the normal size. */
+/** Settings › TV & Sound › Subtitle text size, also changed from the player's Subtitles panel. [scale]: times the normal size. */
 enum class SubtitleSize(val key: String, val label: String, val scale: Float) {
     SMALL("small", "Small", 0.8f),
     NORMAL("normal", "Normal", 1f),

@@ -495,7 +495,7 @@ fun SourcesScreen(
                             })
                         }
                         if (targets.isEmpty() && src.cloud == null && clouds.isEmpty()) Text(
-                            "Turn on Scrape debrid cloud (Settings › Sources & Playback) to add sources to your cloud.",
+                            "Turn on Scrape debrid cloud (Settings › Sources) to add sources to your cloud.",
                             color = VF.TextFaint, fontSize = 13.sp,
                         )
                         RequestFocusOnce(fr)
@@ -638,7 +638,7 @@ internal fun SourceList(
                 Text(
                     when {
                         result.totalFound == 0 -> "None of your add-ons or indexers returned anything for this title."
-                        result.hiddenBySize > 0 -> "${result.totalFound} were found; ${result.hiddenBySize} are over your size limit (Settings › Sources & Playback)."
+                        result.hiddenBySize > 0 -> "${result.totalFound} were found; ${result.hiddenBySize} are over your size limit (Settings › Sources)."
                         else -> "${result.totalFound} were found, but none are cached on " + result.linkedDebrids.joinToString(", ") + " or they're hidden by your filters."
                     },
                     color = VF.TextDim, fontSize = l.body, textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = 480.dp),

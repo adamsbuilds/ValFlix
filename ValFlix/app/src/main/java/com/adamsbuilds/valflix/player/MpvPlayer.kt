@@ -109,7 +109,7 @@ class MpvPlayer(context: Context, private val userAgent: String, private val hea
         // picture of an Xvid and froze while the sound played on (NVIDIA Shield), and these are light to decode.
         opt("hwdec-codecs", "h264,hevc,vp8,vp9,av1")
         opt("ao", "audiotrack,opensles")
-        opt("audio-channels", "auto-safe")
+        opt("audio-channels", if (Listening.on == Listening.TV) "stereo" else "auto-safe")
         opt("cache", "yes")
         opt("demuxer-max-bytes", "128MiB")
         opt("demuxer-max-back-bytes", "32MiB")

@@ -19,7 +19,7 @@ data class ScrapeResult(
     val debridNames: Map<String, String> = emptyMap(),
     /** No debrid linked, so only ready-to-play add-on links could be shown. */
     val noDebrid: Boolean = false,
-    /** Sources hidden by the size limits in Settings › Sources & Playback. */
+    /** Sources hidden by the size limits in Settings › Sources. */
     val hiddenBySize: Int = 0,
     /** Playable sources your settings hid (uncached, over the size limit, quality turned off). */
     val hidden: List<Source> = emptyList(),
@@ -272,7 +272,7 @@ class SourceEngine(
         val preference = if (anime) prefs.animeAudio else ""
         val audio = prefs.audioPriority
         val codec = prefs.codecPriority
-        val hdr = prefs.hdrPriority
+        val hdr = prefs.hdrOrder
         val order = prefs.servicePriority
         val keys = list.map { s ->
             SortKey(

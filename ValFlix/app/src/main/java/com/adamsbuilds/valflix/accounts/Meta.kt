@@ -852,7 +852,7 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         )
     }
 
-    /** Your own Trakt lists (also remembered, so Settings › Rows can offer each one by name). */
+    /** Your own Trakt lists (also remembered, so Settings › Appearance › Rows can offer each one by name). */
     override suspend fun myLists(): List<TraktList> {
         if (!linked) return emptyList()
         ensureFresh()

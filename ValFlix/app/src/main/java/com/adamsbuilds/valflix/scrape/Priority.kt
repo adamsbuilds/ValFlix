@@ -1,7 +1,7 @@
 package com.adamsbuilds.valflix.scrape
 
 /**
- * Sort priorities (Settings › Sources & Playback): within a quality, sources are ordered by your audio
+ * Sort priorities (Settings › Sources): within a quality, sources are ordered by your audio
  * order, then your video codec order, then your HDR order. Each list is off (empty) until you set it.
  */
 object SortPriority {

@@ -111,7 +111,7 @@ fun SendSettingsDialog(onDismiss: () -> Unit) {
     when (state) {
         "code" -> InputDialog(
             title = "Send settings to another device",
-            help = "On the new device, open Settings › Transfer › Receive settings, and enter the 6-digit code it shows.",
+            help = "On the new device, open Settings › About › Receive settings, and enter the 6-digit code it shows.",
             submitLabel = "Next",
             busyLabel = "Finding it…",
             placeholder = "6-digit code",
@@ -205,7 +205,7 @@ fun ReceiveSettingsDialog(onDismiss: () -> Unit) {
                 Text("This device's settings are replaced by the other device's. ValFlix restarts to finish.", color = VF.TextFaint, fontSize = 14.sp)
             }
             r != null -> {
-                Text("On your other device, open Settings › Transfer › Send settings, and enter:", color = VF.TextDim, fontSize = 16.sp)
+                Text("On your other device, open Settings › About › Send settings, and enter:", color = VF.TextDim, fontSize = 16.sp)
                 Spacer(Modifier.height(14.dp))
                 Text(r.code.chunked(3).joinToString(" "), color = VF.Text, fontSize = 44.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(10.dp))

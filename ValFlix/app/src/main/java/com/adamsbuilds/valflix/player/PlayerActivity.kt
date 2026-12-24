@@ -250,6 +250,8 @@ class PlayerActivity : ComponentActivity() {
         AudioSync.offsetMs = graph.prefs.audioOffsetMs
         AudioDecoders.reset(graph.prefs.audioDecoders)
         Sound.mode = SoundMode.of(graph.prefs.soundMode)
+        Listening.on = Listening.of(graph.prefs.listeningOn)
+        osd.clock = graph.prefs.clock
         DolbyVision.mode = graph.prefs.dolbyVision
         if (!trailer) SoundSystem.check(this)
         runCatching {
@@ -896,6 +898,8 @@ class PlayerActivity : ComponentActivity() {
             if (revertSwitch("nothing came in for ${SWITCH_WAIT_MS / 1000} s")) return
         }
         if (trailer) return
+        // Waiting for an answer: the credits behind it would bring the next-episode card straight back.
+        if (osd.stillWatching != null) { osd.nextCard = null; osd.skipLabel = null; return }
 
         val pos = p.currentPosition
         val dur = p.duration
@@ -1106,7 +1110,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     /**
-     * Settings › Playback › Match frame rate: switches the TV to a refresh rate the video divides
+     * Settings › TV & Sound › Match frame rate: switches the TV to a refresh rate the video divides
      * into evenly (23.976 → 23.976/47.95 Hz, 25 → 50 Hz, ...) so motion doesn't judder. The TV
      * goes back to its usual mode when the player closes.
      */
@@ -2039,7 +2043,7 @@ class PlayerActivity : ComponentActivity() {
         return null
     }
 
-    /** Default audio/subtitle choices from Settings › Sources & Playback. */
+    /** Default audio/subtitle choices from Settings › TV & Sound. */
     private fun applyLanguagePrefs(exo: Player) {
         val prefs = graph.prefs
         val b = exo.trackSelectionParameters.buildUpon()
@@ -2282,6 +2286,20 @@ class PlayerActivity : ComponentActivity() {
                 .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i))
                 .build()
             return lang.takeIf { !sameLang(it, playing.language) }
+        }
+        // Settings › Listening on: another format of the same track suits what you're listening on better.
+        if (Listening.on != Listening.AUTO && exo is ExoPlayer) {
+            val pool = all.filter { (g, i) -> sameLang(g.getTrackFormat(i).language, playing.language) && !trackKind(g, i).sideAudio }
+            val at = pool.indexOfFirst { (g, i) -> g === playingGroup && i == pi }
+            // A Sound mode decodes everything here anyway: then what the equipment takes doesn't matter.
+            val takes = if (Sound.changesSound) emptySet() else SoundSystem.takes
+            val pick = Listening.better(Listening.on, at, pool.map { (g, i) -> g.getTrackFormat(i) }, takes)?.let { pool[it] }
+            if (pick != null) {
+                AppLog.i("player", "audio: ${MediaInfo.audioCodec(pick.first.getTrackFormat(pick.second))} instead of ${MediaInfo.audioCodec(playing)} (listening on: ${Listening.on.label})")
+                exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                    .setOverrideForType(TrackSelectionOverride(pick.first.mediaTrackGroup, pick.second)).build()
+            }
+            if (pick != null || Listening.on == Listening.SURROUND) return null
         }
         val candidates = all.filter { (g, i) ->
             val f = g.getTrackFormat(i)
