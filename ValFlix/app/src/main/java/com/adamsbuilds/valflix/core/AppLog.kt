@@ -149,7 +149,7 @@ object AppLog {
                     "hide uncached ${p.hideUncached} · cloud ${if (p.cloudScrape) "on" else "off"}${if (p.cloudAddPacks) " + packs" else ""} · " +
                     "anime audio ${p.animeAudio.ifBlank { "no preference" }}",
             )
-            sb.appendLine("Subtitles ${p.subtitleMode} · size ${p.subtitleSize} · foreign ${p.foreignSubs.ifBlank { "off" }} · auto-fetch ${p.subsAuto} · sound ${p.soundMode} · picture ${p.aspectMode} · DV ${p.dolbyVision} · OpenSubtitles ${if (graph.subtitles.signedIn) "signed in" else "anonymous"}")
+            sb.appendLine("Subtitles ${p.subtitleMode} · size ${p.subtitleSize} · foreign ${p.foreignSubs.ifBlank { "off" }} · auto-fetch ${p.subsAuto} · sound ${p.soundMode} · listening on ${p.listeningOn} · HDR ${if (p.noHdr) "not on this TV" else "auto"} · picture ${p.aspectMode} · DV ${p.dolbyVision} · OpenSubtitles ${if (graph.subtitles.signedIn) "signed in" else "anonymous"}")
         }
         // Every link, renewal and refusal of a sign-in, across restarts (the newest last).
         runCatching {

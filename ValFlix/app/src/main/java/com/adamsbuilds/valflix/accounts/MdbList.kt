@@ -850,7 +850,7 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
     }
 
     companion object {
-        /** The order ratings are shown in (each can be switched off in Settings › Ratings). */
+        /** The order ratings are shown in (each can be switched off in Settings › Appearance › Ratings). */
         val RATING_ORDER = listOf("imdb", "tomatoes", "popcorn", "tomatoesaudience", "metacritic", "letterboxd", "trakt", "tmdb", "mdblist", "rogerebert", "myanimelist")
 
         /** A source's short name and its score as people know it ("IMDb" "7.8", "RT" "92%"). */

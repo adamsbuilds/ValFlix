@@ -131,6 +131,8 @@ class OsdState {
     var castDur by mutableLongStateOf(0L)
     var castPlaying by mutableStateOf(true)
 
+    /** The time, top right with the controls (Settings › Appearance › Clock; not on phones and tablets). */
+    var clock by mutableStateOf(false)
     /** "Are you still watching?" (the next episode waits for an answer); 0 = Continue, 1 = Back. */
     var stillWatching by mutableStateOf<Episode?>(null)
     var stillFocus by mutableIntStateOf(0)
@@ -278,6 +280,7 @@ fun PlayerOverlay(st: OsdState, act: OsdActions) {
                             Text(st.title, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             if (st.subtitle.isNotBlank()) Text(st.subtitle, color = Color.White.copy(alpha = 0.75f), fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                        if (st.clock && !st.touch) com.adamsbuilds.valflix.ui.Clock(Modifier.align(Alignment.Top).padding(start = 24.dp))
                         // Phones and tablets: Cast and Info sit up here, opposite the back arrow.
                         if (st.touch) {
                             Spacer(Modifier.width(12.dp))
@@ -392,7 +395,7 @@ fun PlayerOverlay(st: OsdState, act: OsdActions) {
             }
         }
 
-        st.nextCard?.let { ep -> if (!st.visible) NextCard(st, ep, act, Modifier.align(Alignment.BottomEnd)) }
+        st.nextCard?.let { ep -> if (!st.visible && st.stillWatching == null) NextCard(st, ep, act, Modifier.align(Alignment.BottomEnd)) }
         st.stillWatching?.let { ep -> StillWatching(st, ep, act) }
 
         if (st.tracksOpen) TracksPanel(st, act)
@@ -669,8 +672,13 @@ private fun NextCard(st: OsdState, ep: Episode, act: OsdActions, modifier: Modif
 /** Netflix-style: the next episode waits until someone says they're still there. */
 @Composable
 private fun StillWatching(st: OsdState, ep: Episode, act: OsdActions) {
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.7f)).tap { }, contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
+    // Nearly black, with a window of its own: credits behind it don't show through the words.
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.88f)).tap { }, contentAlignment = Alignment.Center) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(24.dp).clip(RoundedCornerShape(20.dp)).background(Color(0xFF1B1D26))
+                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(20.dp)).padding(horizontal = 40.dp, vertical = 32.dp),
+        ) {
             Text("Are you still watching?", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             Text(

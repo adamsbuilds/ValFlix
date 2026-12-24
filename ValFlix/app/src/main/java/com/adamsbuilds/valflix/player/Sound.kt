@@ -30,13 +30,15 @@ enum class SoundMode(val key: String, val label: String, val detail: String) {
 
 object Sound {
     @Volatile var mode: SoundMode = SoundMode.ORIGINAL
-    val changesSound: Boolean get() = mode != SoundMode.ORIGINAL
+    /** The sound is changed in ValFlix (a Sound mode, or surround mixed down for TV speakers), so it has to be decoded here. */
+    val changesSound: Boolean get() = mode != SoundMode.ORIGINAL || Listening.on == Listening.TV
 }
 
 /**
  * Does the work for [SoundMode.DIALOGUE] and [SoundMode.NIGHT] on decoded 16-bit audio: fold-down to
  * stereo (centre raised), a compressor that evens out loud and quiet, make-up gain, and a limiter so
- * nothing clips. Inactive for [SoundMode.ORIGINAL]. The mode is read when the output is set up (the
+ * nothing clips. With [Listening.TV], [SoundMode.ORIGINAL] folds surround down too, without evening anything
+ * out; otherwise it's inactive for that. The mode is read when the output is set up (the
  * player sets it up again when the choice changes).
  */
 @UnstableApi
@@ -50,6 +52,9 @@ class SoundProcessor : BaseAudioProcessor() {
 
     private val dialogue = Settings(1.0f, 0.5f, 0.15f, 1.15f, 0.75f, -26f, 2.5f, 15f, 300f, 7f)
     private val night = Settings(1.0f, 0.6f, 0.1f, 1.1f, 0.8f, -32f, 5f, 5f, 400f, 12f)
+
+    /** TV speakers with the original sound: only the fold-down, loud and quiet as they are. */
+    private val plain = Settings(1.0f, 0.5f, 0.1f, 1f, 1f, 0f, 1f, 15f, 300f, 3f)
 
     private var s: Settings = dialogue
     private var inCh = 2
@@ -67,8 +72,9 @@ class SoundProcessor : BaseAudioProcessor() {
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
         val mode = Sound.mode
-        if (mode == SoundMode.ORIGINAL || inputAudioFormat.encoding != C.ENCODING_PCM_16BIT || inputAudioFormat.channelCount < 1) return AudioFormat.NOT_SET
-        s = if (mode == SoundMode.NIGHT) night else dialogue
+        val fold = Listening.on == Listening.TV && inputAudioFormat.channelCount > 2
+        if (mode == SoundMode.ORIGINAL && !fold || inputAudioFormat.encoding != C.ENCODING_PCM_16BIT || inputAudioFormat.channelCount < 1) return AudioFormat.NOT_SET
+        s = when (mode) { SoundMode.NIGHT -> night; SoundMode.DIALOGUE -> dialogue; SoundMode.ORIGINAL -> plain }
         inCh = inputAudioFormat.channelCount
         outCh = if (inCh == 1) 1 else 2
         val sr = inputAudioFormat.sampleRate.toFloat()

@@ -248,6 +248,14 @@ class Prefs(context: Context) {
     var soundMode: String
         get() = str("play.sound", "original")
         set(v) = set("play.sound", v)
+    /** Settings › TV & Sound › Listening on: "auto", "tv" or "surround" (this device's own). */
+    val listeningOn: String get() = str("play.listening", "auto")
+    /** Settings › TV & Sound › HDR: the TV doesn't show it, so SDR sources come first within a quality. */
+    val noHdr: Boolean get() = str("play.hdr", "auto") == "none"
+    /** The order sources are sorted in by picture: SDR first on a TV without HDR, then your HDR priority. */
+    val hdrOrder: List<String> get() = if (noHdr) listOf("SDR") + (hdrPriority - "SDR") else hdrPriority
+    /** The time, top right on the main screens and with the player's controls (TV layout). */
+    val clock: Boolean get() = bool("ui.clock", false)
 
     /** Play the source used last time for a title/episode straight away when it's found again. */
     var rememberSource: Boolean
@@ -333,7 +341,7 @@ class Prefs(context: Context) {
     /** Trailer quality cap: "auto", "1080", "720", "480" or "360". */
     val trailerQuality: String get() = str("play.trailer_q", "auto")
 
-    // ---- Debrid cloud (Settings › Sources & Playback › Scrape debrid cloud) ----
+    // ---- Debrid cloud (Settings › Sources › Scrape debrid cloud) ----
     /** Look in your own debrid accounts first, before the scrapers (off until switched on). */
     var cloudScrape: Boolean
         get() = bool("cloud.scrape", false)
@@ -382,7 +390,7 @@ class Prefs(context: Context) {
     // ---- Moving to another device ----
 
     /**
-     * Settings, add-ons, keys, rows and resume points, for another device (Settings › Transfer). Logins
+     * Settings, add-ons, keys, rows and resume points, for another device (Settings › About). Logins
      * are sent readable (they're encrypted again for the receiving device on the way). Left out: sign-ins
      * that renew themselves (only the newest copy works, so two devices sharing one would sign each
      * other out) and what belongs to this device alone.
@@ -443,8 +451,8 @@ class Prefs(context: Context) {
         private val RENEWING = Regex("""^(trakt|simkl|punchplay|wetrakr|rd|mdblist)\.(token|refresh|expires|client|client_id|secret|user|username|dead|rejected|status|status_at)$""")
         /** This device's own: its id with services, update state, Watch Next entries, caches, logs. */
         // Visual Style stays with each device: a phone's Touch Device style sent to a TV (or the other way)
-        // would leave it unusable. PunchPlay's change-feed cursor belongs to this install's sign-in.
-        private val DEVICE_ONLY = Regex("""^(update|wn|cast|signin|cloudmatch|cloudpos|transfer)\..*|^punchplay\.(device_id|changes)$|^ui\.style$""")
+        // would leave it unusable. What a device is plugged into (Listening on, HDR) is its own too. PunchPlay's change-feed cursor belongs to this install's sign-in.
+        private val DEVICE_ONLY = Regex("""^(update|wn|cast|signin|cloudmatch|cloudpos|transfer)\..*|^punchplay\.(device_id|changes)$|^ui\.style$|^play\.(listening|hdr)$""")
 
         fun transferable(key: String): Boolean = !RENEWING.matches(key) && !DEVICE_ONLY.matches(key)
     }

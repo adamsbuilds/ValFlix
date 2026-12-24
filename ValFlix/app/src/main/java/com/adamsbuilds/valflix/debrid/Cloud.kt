@@ -42,7 +42,7 @@ data class CloudItem(
 data class CloudRef(val service: String, val itemId: String, val fileId: String, val path: String, val link: String? = null)
 
 /**
- * Your debrid accounts' own files (Settings › Sources & Playback › Scrape debrid cloud):
+ * Your debrid accounts' own files (Settings › Sources › Scrape debrid cloud):
  * - looked through before any scraper, so a match tops the source list (and Autoplay plays it at once);
  * - shown as a row per debrid in Library ("TorBox Cloud"), matched to TMDb titles where it can;
  * - marked with a cloud on the cards and episodes that are in there.

@@ -165,7 +165,15 @@ fun MainScreen() {
             else -> SettingsTab()
         }
         TopTabs(tab, keys.map { TAB_NAMES.getValue(it) }, tabFocus) { tabKey = keys[it] }
+        if (tvLayout && remember(prefsVersion) { graph.prefs.clock }) TabClock()
     }
+}
+
+/** The time, level with the tabs at the right edge. */
+@Composable
+fun BoxScope.TabClock() {
+    val l = LocalLayout.current
+    Clock(Modifier.align(Alignment.TopEnd).padding(top = l.topInset + l.safeV + 4.dp, end = l.edge))
 }
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
@@ -236,7 +244,7 @@ private fun Welcome(onOpenSettings: () -> Unit) {
             Text("Welcome to ValFlix", color = VF.Text, fontSize = l.heroTitle, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(10.dp))
             Text(
-                "ValFlix couldn't load its built-in TMDb key. Add your own free TMDb key under Settings › API Keys.",
+                "ValFlix couldn't load its built-in TMDb key. Add your own free TMDb key under Settings › Accounts.",
                 color = VF.TextDim, fontSize = l.body,
             )
             Spacer(Modifier.height(22.dp))

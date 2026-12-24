@@ -51,6 +51,7 @@ import com.adamsbuilds.valflix.ui.LocalNav
 import com.adamsbuilds.valflix.ui.Nav
 import com.adamsbuilds.valflix.ui.Screen
 import com.adamsbuilds.valflix.ui.SettingsTab
+import com.adamsbuilds.valflix.ui.TabClock
 import com.adamsbuilds.valflix.ui.TopTabs
 import com.adamsbuilds.valflix.ui.ValFlixTheme
 import org.junit.Before
@@ -817,6 +818,23 @@ class ScreenshotTest {
             }
         }
     }
+
+    // Every page of Settings, tall enough to show it all.
+    private fun page(i: Int, name: String) = shot("05_settings_$name") {
+        Box(Modifier.fillMaxSize()) { SettingsTab(start = i); TopTabs(6) {} }
+    }
+    @Config(sdk = [34], qualifiers = "w960dp-h1500dp-xhdpi") @Test fun settingsAccounts() = page(0, "accounts")
+    @Config(sdk = [34], qualifiers = "w960dp-h1500dp-xhdpi") @Test fun settingsSources() = page(3, "sources")
+    @Config(sdk = [34], qualifiers = "w960dp-h1500dp-xhdpi") @Test fun settingsPlayback() = page(4, "playback")
+    @Config(sdk = [34], qualifiers = "w960dp-h1500dp-xhdpi") @Test fun settingsTvSound() = page(5, "tv_sound")
+    @Config(sdk = [34], qualifiers = "w960dp-h1500dp-xhdpi") @Test fun settingsAppearance() = page(6, "appearance")
+    @Test fun settingsAbout() = page(7, "about")
+
+    @Test fun clockOnTabs() = shot("05_clock") {
+        Box(Modifier.fillMaxSize()) { SettingsTab(start = 1); TopTabs(6) {}; TabClock() }
+    }
+    @Test fun clockInPlayer() = osdShot("osd_16_clock") { it.visible = true; it.clock = true }
+    @Test fun osdStillWatchingAlone() = osdShot("osd_17_still_watching_alone") { it.stillWatching = nextEp; it.nextCard = nextEp }
 
     @Test
     fun settings() {

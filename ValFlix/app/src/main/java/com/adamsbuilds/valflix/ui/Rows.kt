@@ -14,7 +14,7 @@ import com.adamsbuilds.valflix.tmdb.Shelf
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 
-/** The screens whose rows can be picked and ordered in Settings › Rows. */
+/** The screens whose rows can be picked and ordered in Settings › Appearance › Rows. */
 enum class Section(val key: String, val label: String) {
     HOME("home", "Home"),
     MOVIES("movies", "Movies"),

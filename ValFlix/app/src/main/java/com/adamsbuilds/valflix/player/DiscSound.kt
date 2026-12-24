@@ -30,31 +30,51 @@ import com.adamsbuilds.valflix.core.AppLog
 object SoundSystem {
     @Volatile var trueHd = true
     @Volatile var dtsHd = true
+    /** What it takes as it is: "dd", "ddp", "truehd", "dts", "dtshd". */
+    @Volatile var takes: Set<String> = emptySet()
+        private set
 
     private val kinds = listOf(
         C.ENCODING_AC3 to "Dolby Digital", C.ENCODING_E_AC3 to "Dolby Digital+", C.ENCODING_E_AC3_JOC to "Dolby Digital+ Atmos",
         C.ENCODING_DOLBY_TRUEHD to "TrueHD", C.ENCODING_DTS to "DTS", C.ENCODING_DTS_HD to "DTS-HD", C.ENCODING_DTS_UHD_P2 to "DTS:X",
     )
 
-    /** Asks Android what's connected, and notes it in the log. */
-    fun check(context: Context) {
-        runCatching {
+    /** Asks Android what's connected, notes it in the log, and says it in a line for Settings. */
+    fun check(context: Context, log: Boolean = true): String {
+        return runCatching {
             val takes = AudioCapabilities.getCapabilities(context, AudioAttributes.DEFAULT, null)
             val devices = (context.getSystemService(Context.AUDIO_SERVICE) as AudioManager).getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             @Suppress("UnspecifiedRegisterReceiverFlag")
             val plug = context.registerReceiver(null, IntentFilter(AudioManager.ACTION_HDMI_AUDIO_PLUG))
                 ?.takeIf { it.getIntExtra(AudioManager.EXTRA_AUDIO_PLUG_STATE, 0) == 1 }
             val channels = channels(devices.map { it.channelCounts.toList() }, plug?.getIntExtra(AudioManager.EXTRA_MAX_CHANNEL_COUNT, 0) ?: 0)
-            trueHd = takes.supportsEncoding(C.ENCODING_DOLBY_TRUEHD) || channels >= 6
-            dtsHd = takes.supportsEncoding(C.ENCODING_DTS_HD) || channels >= 6
-            AppLog.i(
+            // On TV speakers the lighter copy is the one to play.
+            val tv = Listening.on == Listening.TV
+            trueHd = !tv && (takes.supportsEncoding(C.ENCODING_DOLBY_TRUEHD) || channels >= 6)
+            dtsHd = !tv && (takes.supportsEncoding(C.ENCODING_DTS_HD) || channels >= 6)
+            this.takes = listOf(
+                C.ENCODING_AC3 to "dd", C.ENCODING_E_AC3 to "ddp", C.ENCODING_DOLBY_TRUEHD to "truehd", C.ENCODING_DTS to "dts", C.ENCODING_DTS_HD to "dtshd",
+            ).filter { takes.supportsEncoding(it.first) }.map { it.second }.toSet()
+            val names = kinds.filter { takes.supportsEncoding(it.first) }.joinToString(", ") { it.second }
+            if (log) AppLog.i(
                 "player",
                 "sound system: " + devices.map { deviceName(it.type) }.distinct().joinToString(", ") +
-                    " · takes " + kinds.filter { takes.supportsEncoding(it.first) }.joinToString(", ") { it.second }.ifEmpty { "plain sound only" } +
-                    " · plain sound up to $channels channels",
+                    " · takes " + names.ifEmpty { "plain sound only" } +
+                    " · plain sound up to $channels channels · listening on: ${Listening.on.label}",
             )
-        }.onFailure { AppLog.w("player", "sound system: couldn't be asked (${it.message})") }
+            "${names.ifEmpty { "Ordinary sound only" }} · up to $channels channels"
+        }.onFailure { AppLog.w("player", "sound system: couldn't be asked (${it.message})") }.getOrDefault("Couldn't be asked")
     }
+
+    /** The HDR kinds the screen says it shows, in a line for Settings. */
+    fun screen(context: Context): String = runCatching {
+        val d = (context.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager).getDisplay(android.view.Display.DEFAULT_DISPLAY)
+        @Suppress("DEPRECATION")
+        val types = d.hdrCapabilities?.supportedHdrTypes?.toSet().orEmpty()
+        val names = listOf(1 to "Dolby Vision", 4 to "HDR10+", 2 to "HDR10", 3 to "HLG").filter { it.first in types }.joinToString(", ") { it.second }
+        val best = d.supportedModes.maxByOrNull { it.physicalWidth }
+        (best?.let { "${it.physicalWidth}×${it.physicalHeight} · " } ?: "") + names.ifEmpty { "no HDR" }
+    }.getOrDefault("Couldn't be asked")
 
     /** The most channels any output says it plays; stereo when none says. */
     fun channels(said: List<List<Int>>, plug: Int): Int = maxOf(2, plug, said.flatten().maxOrNull() ?: 0)
