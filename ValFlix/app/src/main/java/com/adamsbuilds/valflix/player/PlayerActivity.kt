@@ -147,7 +147,7 @@ class PlayerActivity : ComponentActivity() {
             if (rating.isBlank() && lines.isEmpty()) return@launch
             AppLog.i("player", "content guide: ${rating.ifBlank { "no rating" }}" +
                 (if (lines.isEmpty()) ", no parents guide" else " · " + lines.joinToString { "${it.first} ${it.second.lowercase()}" }))
-            // The player opens with its controls (and the title, top left) showing: wait for them to go, however
+            // If the controls were brought up (the title is top left too): wait for them to go, however
             // long they're kept up with button presses, then show it in their place. Given up only if they're
             // still up two minutes in, when it's no longer "the start".
             var shown = false
@@ -243,7 +243,8 @@ class PlayerActivity : ComponentActivity() {
         fun youtube(what: String): androidx.media3.datasource.DataSource.Factory =
             ChunkedDataSource.Factory(dataSource, what, youtubeKey?.let { key -> { old: String -> Trailers.freshUrl(key, old) } })
         val videoSource: androidx.media3.datasource.DataSource.Factory =
-            if (trailer && runCatching { android.net.Uri.parse(url).host.orEmpty() }.getOrDefault("").endsWith("googlevideo.com")) youtube("video") else dataSource
+            if (trailer && runCatching { android.net.Uri.parse(url).host.orEmpty() }.getOrDefault("").endsWith("googlevideo.com")) youtube("video")
+            else if (discFile(url)) BluRay.Factory(dataSource) else dataSource
         // The TV's own decoders (and passthrough to a receiver) come first; ValFlix's FFmpeg decoder
         // takes audio the TV can't play, and its AV1 decoder video the TV can't (Settings › Audio decoders).
         AudioSync.offsetMs = graph.prefs.audioOffsetMs
@@ -259,7 +260,7 @@ class PlayerActivity : ComponentActivity() {
         val renderers = SyncedRenderersFactory(this, graph.prefs.audioDecoders)
         val exo = ExoPlayer.Builder(this, renderers)
             // Compressed or broken subtitle tracks get unpacked or skipped instead of stopping the video.
-            .setMediaSourceFactory(DefaultMediaSourceFactory(videoSource, DolbyVision.Extractors()).setLoadErrorHandlingPolicy(ConnectPolicy()).setSubtitleParserFactory(SafeSubtitleParserFactory()))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(videoSource, extractors(url)).setLoadErrorHandlingPolicy(ConnectPolicy()).setSubtitleParserFactory(SafeSubtitleParserFactory()))
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(30_000)
             .apply {
@@ -369,7 +370,8 @@ class PlayerActivity : ComponentActivity() {
             }
         }
         hideSystemBars()
-        showOsd()
+        // Starts with the controls hidden: OK presses Skip Intro, and the parental guide shows straight away.
+        refreshButtons()
 
         val item = MediaItem.Builder()
             .setUri(url)
@@ -379,8 +381,8 @@ class PlayerActivity : ComponentActivity() {
         val mediaItem = if (hls) item.buildUpon().setMimeType(MimeTypes.APPLICATION_M3U8).build() else item
         if (audioUrl != null) {
             // YouTube serves video and audio separately; play them together.
-            val factory = DefaultMediaSourceFactory(videoSource, DolbyVision.Extractors()).setLoadErrorHandlingPolicy(ConnectPolicy())
-            val audioSource = if (videoSource !== dataSource) youtube("audio") else dataSource
+            val factory = DefaultMediaSourceFactory(videoSource, extractors(url)).setLoadErrorHandlingPolicy(ConnectPolicy())
+            val audioSource = if (videoSource is ChunkedDataSource.Factory) youtube("audio") else dataSource
             exo.setMediaSource(
                 MergingMediaSource(
                     factory.createMediaSource(mediaItem),
@@ -464,11 +466,21 @@ class PlayerActivity : ComponentActivity() {
                 if (player is ExoPlayer) {
                     val old = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }.map { it.getTrackFormat(0) }.firstOrNull(Codecs::isOldVideo)
                     val byName = !tracks.isEmpty && oldFileName()
+                    // A Blu-ray disc's file with sound or video only the backup player reads.
+                    if (!tracks.isEmpty && discFile(playUrl)) {
+                        val missing = BluRay.unreadable ?: when {
+                            tracks.groups.none { it.type == C.TRACK_TYPE_VIDEO } -> "no video found"
+                            tracks.groups.none { it.type == C.TRACK_TYPE_AUDIO } -> "no sound found"
+                            else -> null
+                        }
+                        if (missing != null && switchToMpv("Blu-ray disc file: $missing", announce = false)) return
+                    }
                     if ((old != null || byName) && switchToMpv("old format (${old?.let { Codecs.label(it.sampleMimeType, it.codecs) } ?: "file name"})", announce = false)) return
                 }
                 selectAddedSubtitle(tracks)
                 if (osd.tracksOpen) loadTracks()
                 logAudioTracks(tracks)
+                logSubtitle(tracks)
                 checkLanguages(cur(), tracks)
                 tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }?.let { g ->
                     (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let {
@@ -519,6 +531,10 @@ class PlayerActivity : ComponentActivity() {
                     (oldFileName() || Codecs.isOldFile(com.adamsbuilds.valflix.debrid.FilePick.lastPicked)) &&
                     switchToMpv("a file the normal player can't open", announce = false)
                 ) return
+                // A Blu-ray disc's file it couldn't read after all.
+                if (error.errorCode in PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED..PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED &&
+                    discFile(playUrl) && switchToMpv("a Blu-ray disc file the normal player can't read", announce = false)
+                ) return
                 // The TV's video decoder failed: carry on in the backup player (mpv).
                 if (videoDecoderFailed(error) && switchToMpv("video decoder: ${error.errorCodeName}")) return
                 // A debrid's link refused before anything played: the same source through another debrid.
@@ -534,7 +550,8 @@ class PlayerActivity : ComponentActivity() {
                 }
                 Toast.makeText(
                     this@PlayerActivity,
-                    "Playback failed (${error.errorCodeName}). Try another source or an external player.",
+                    if (discFile(playUrl)) "This is a full Blu-ray disc copy, and it wouldn't play. Try another source."
+                    else "Playback failed (${error.errorCodeName}). Try another source or an external player.",
                     Toast.LENGTH_LONG,
                 ).show()
                 finish()
@@ -1139,7 +1156,7 @@ class PlayerActivity : ComponentActivity() {
         when (val g = opt.groupIndex) {
             in -15..-10 -> p.setPlaybackSpeed(speeds[-10 - g])
             in -32..-30 -> setSound(SoundMode.entries[-30 - g])
-            in -43..-40 -> { graph.prefs.aspectMode = aspects[-40 - g].first; AppLog.i("player", "picture: ${aspects[-40 - g].second}"); applyAspect() }
+            in -44..-40 -> { graph.prefs.aspectMode = aspects[-40 - g].first; AppLog.i("player", "picture: ${aspects[-40 - g].second}"); applyAspect() }
             -20, -21, -22 -> {
                 AudioSync.offsetMs = when (g) {
                     -20 -> (AudioSync.offsetMs - 50).coerceAtLeast(-2000)
@@ -1157,6 +1174,7 @@ class PlayerActivity : ComponentActivity() {
         Triple("fit", "Fit", "Whole picture, black bars if needed"),
         Triple("fill", "Fill", "Fills the screen, trims the edges"),
         Triple("stretch", "Stretch", "Fills the screen, out of shape"),
+        Triple("slight", "Slight zoom", "A touch bigger, for thin bars that are part of the video"),
         Triple("zoom", "Zoom", "A third bigger, for boxed-in video"),
     )
 
@@ -1168,7 +1186,7 @@ class PlayerActivity : ComponentActivity() {
             "stretch" -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FILL
             else -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
         }
-        val scale = if (mode == "zoom") 1.333f else 1f
+        val scale = when (mode) { "zoom" -> 1.333f; "slight" -> 1.05f; else -> 1f }
         view.findViewById<android.view.View>(androidx.media3.ui.R.id.exo_content_frame)?.let { it.scaleX = scale; it.scaleY = scale }
         (player as? MpvPlayer)?.setStretch(mode == "stretch")
     }
@@ -1204,6 +1222,12 @@ class PlayerActivity : ComponentActivity() {
         val p = player ?: return
         val audio = mutableListOf<TrackOption>()
         val subs = mutableListOf<TrackOption>()
+        val tag = TrackNames.sharedTag(p.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO || it.type == C.TRACK_TYPE_TEXT }
+            .flatMap { g -> (0 until g.length).map { g.getTrackFormat(it).label } })
+        /** Lines in a subtitle track, when known: this one's, and the most in its language. */
+        fun lines(f: Format): Int? = if (p is MpvPlayer) null else f.id?.substringAfterLast(':')?.toIntOrNull()?.let { lineCounts[it] }
+        val most = p.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.flatMap { g -> (0 until g.length).map { g.getTrackFormat(it) } }
+            .groupBy { it.language }.mapValues { (_, l) -> l.maxOf { lines(it) ?: 0 } }
         val textDisabled = p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
         var anyText = false
         var pictureSubs = false
@@ -1226,7 +1250,7 @@ class PlayerActivity : ComponentActivity() {
                         }
                         val ch = when (f.channelCount) { 1 -> "Mono"; 2 -> "Stereo"; 6 -> "5.1"; 8 -> "7.1"; Format.NO_VALUE -> ""; else -> "${f.channelCount}ch" }
                         // The track's name in plain English ("Castellano" -> Spain, "Audiodescripción" -> Audio description).
-                        val kind = TrackNames.describe(f.label, roleFlags = f.roleFlags)
+                        val kind = TrackNames.describe(TrackNames.withoutTag(f.label, tag), roleFlags = f.roleFlags)
                         audio += TrackOption(
                             lang.ifBlank { f.label ?: "Track ${audio.size + 1}" },
                             ((if (lang.isNotBlank()) kind.notes else emptyList()) + listOfNotNull(codec.ifBlank { null }, ch.ifBlank { null })).joinToString("  ·  "),
@@ -1235,17 +1259,16 @@ class PlayerActivity : ComponentActivity() {
                     }
                     C.TRACK_TYPE_TEXT -> {
                         // Forced by the file's flag or by its name in any of the common languages ("Inglés Forzados").
-                        val kind = TrackNames.describe(f.label, f.selectionFlags and C.SELECTION_FLAG_FORCED != 0, f.roleFlags)
+                        val kind = TrackNames.describe(TrackNames.withoutTag(f.label, tag), f.selectionFlags and C.SELECTION_FLAG_FORCED != 0, f.roleFlags)
                         val sel = !textDisabled && g.isTrackSelected(ti)
                         if (sel) {
                             anyText = true
-                            // Drawn as pictures (Blu-ray, DVD, broadcast): there's no text to resize. The type is in
-                            // [Format.codecs] when the subtitles are read ahead of time (media3's cues format).
-                            pictureSubs = listOf(f.sampleMimeType, f.codecs).any { it == MimeTypes.APPLICATION_PGS || it == MimeTypes.APPLICATION_VOBSUB || it == MimeTypes.APPLICATION_DVBSUBS }
+                            pictureSubs = isPicture(f)
                         }
+                        val few = !kind.forced && lines(f)?.let { TrackNames.likelyForced(it, most[f.language] ?: 0) } == true
                         subs += TrackOption(
                             lang.ifBlank { f.label ?: "Subtitles ${subs.size + 1}" } + if (kind.forced) " (Forced)" else "",
-                            (if (lang.isNotBlank()) kind.notes else emptyList()).joinToString("  ·  "),
+                            ((if (lang.isNotBlank()) kind.notes else emptyList()) + listOfNotNull(if (few) "Likely forced" else null, if (isPicture(f)) "Picture" else "Text")).joinToString("  ·  "),
                             gi, ti, sel,
                         )
                     }
@@ -1261,7 +1284,8 @@ class PlayerActivity : ComponentActivity() {
             if (pictureSubs && p is MpvPlayer) "These subtitles are pictures and may keep their own size here" else "Press for the next size",
             SUB_SIZE, -1, false,
         )
-        osd.subs = listOf(size, TrackOption("Off", "", -1, -1, !anyText, section = "Track")) + subs + search
+        osd.subs = listOf(size, TrackOption("Off", "", -1, -1, !anyText, section = "Track")) +
+            TrackNames.numbered(subs, { it.label + "|" + it.detail }) { o, n -> o.copy(label = "${o.label} $n") } + search
         loadPlayback()
     }
 
@@ -1288,12 +1312,57 @@ class PlayerActivity : ComponentActivity() {
         osd.trackColumn = c
         osd.trackRow = panelList(c).indexOfFirst { it.selected }.coerceAtLeast(0)
         osd.tracksOpen = true
+        if (c == 1) countLines()
+    }
+
+    /** Lines per subtitle track of [countedUrl] (track number -> count), from the file's own statistics. */
+    private var lineCounts: Map<Int, Int> = emptyMap()
+    private var countedUrl: String? = null
+
+    /** The Subtitles panel is open: with two or more in one language and no way to tell a forced one, asks the file how long each is. */
+    private fun countLines() {
+        val p = player ?: return
+        val url = playUrl
+        if (p is MpvPlayer || trailer || countedUrl == url) return
+        val subs = p.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.flatMap { g -> (0 until g.length).map { g.getTrackFormat(it) } }
+        if (subs.none { it.containerMimeType == MimeTypes.VIDEO_MATROSKA } || subs.groupBy { it.language }.none { it.value.size > 1 }) return
+        countedUrl = url
+        lineCounts = emptyMap()
+        val headers = buildMap {
+            val host = runCatching { android.net.Uri.parse(url).host.orEmpty() }.getOrDefault("")
+            if (host.endsWith("easynews.com") && graph.easynews.configured) put("Authorization", graph.easynews.authHeader())
+        }
+        scope.launch {
+            val found = MkvCounts.of(url, intent.getStringExtra("userAgent") ?: Http.USER_AGENT, headers)
+            if (playUrl != url) return@launch
+            lineCounts = found
+            val ids = subs.mapNotNull { f -> f.id?.substringAfterLast(':')?.toIntOrNull()?.let { n -> found[n]?.let { "${f.language ?: "?"} $it" } } }
+            AppLog.i("subs", "lines per track: ${ids.take(12).joinToString().ifEmpty { "the file doesn't say" }}")
+            if (osd.tracksOpen) loadTracks()
+        }
+    }
+
+    /** Subtitles drawn as pictures (Blu-ray, DVD, broadcast). The type is in [Format.codecs] once media3 has read them ahead of time. */
+    private fun isPicture(f: Format): Boolean = listOf(f.sampleMimeType, f.codecs).any {
+        it == MimeTypes.APPLICATION_PGS || it == MimeTypes.APPLICATION_VOBSUB || it == MimeTypes.APPLICATION_DVBSUBS
+    }
+
+    private var loggedSub: String? = null
+
+    /** Notes which subtitles are on, and their type, when that changes. */
+    private fun logSubtitle(tracks: Tracks) {
+        val f = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.firstNotNullOfOrNull { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it) } }
+        val now = f?.let { "${it.language ?: "?"} ${it.label?.let { l -> "\"${l.take(60)}\" " }.orEmpty()}${(it.codecs ?: it.sampleMimeType).orEmpty().substringAfter('/')}${if (isPicture(it)) " (picture)" else ""}" }
+        if (now == loggedSub) return
+        loggedSub = now
+        AppLog.i("player", "subtitles on: ${now ?: "none"}")
     }
 
     private fun switchPanel(c: Int) {
         if (c == osd.trackColumn) return
         osd.trackColumn = c
         osd.trackRow = panelList(c).indexOfFirst { it.selected }.coerceAtLeast(0)
+        if (c == 1) countLines()
     }
 
     private fun selectTrack() {
@@ -1338,6 +1407,12 @@ class PlayerActivity : ComponentActivity() {
         }
         return true
     }
+
+    /** The movie file of a full Blu-ray disc copy ([BluRay]), by the link or the file picked on the debrid. */
+    private fun discFile(url: String): Boolean =
+        !trailer && (BluRay.isDiscFile(url) || BluRay.isDiscFile(com.adamsbuilds.valflix.debrid.FilePick.lastPicked))
+
+    private fun extractors(url: String) = if (discFile(url)) DolbyVision.Extractors(BluRay.Extractors(), BluRay::named) else DolbyVision.Extractors()
 
     /** How a link is fetched: ValFlix's connection, plus the Easynews sign-in for Easynews files. */
     private fun dataSourceFor(url: String): OkHttpDataSource.Factory = OkHttpDataSource.Factory(Http.client)
@@ -1656,6 +1731,7 @@ class PlayerActivity : ComponentActivity() {
             .onFailure { AppLog.e("player", "backup player didn't start: ${it.message}") }
             .getOrNull() ?: return false
         usedMpv = true
+        mpv.disc = discFile(playUrl)
         cues = emptyList()
         AppLog.i("player", "switching to the backup player (mpv) at ${formatMs(pos)}: $why")
         old.removeListener(playerListener)
@@ -1720,7 +1796,7 @@ class PlayerActivity : ComponentActivity() {
             return
         }
         (exo as ExoPlayer).setMediaSource(
-            DefaultMediaSourceFactory(dataSourceFor(url), DolbyVision.Extractors()).setLoadErrorHandlingPolicy(ConnectPolicy()).setSubtitleParserFactory(SafeSubtitleParserFactory()).createMediaSource(item),
+            DefaultMediaSourceFactory(if (discFile(url)) BluRay.Factory(dataSourceFor(url)) else dataSourceFor(url), extractors(url)).setLoadErrorHandlingPolicy(ConnectPolicy()).setSubtitleParserFactory(SafeSubtitleParserFactory()).createMediaSource(item),
             pos.coerceAtLeast(0),
         )
         exo.prepare()
@@ -1999,6 +2075,16 @@ class PlayerActivity : ComponentActivity() {
         val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
         if (audioGroups.isEmpty()) return
         languageChecked = true
+        // A Blu-ray disc in the backup player: it chose its sound before the disc's languages were known.
+        if (exo is MpvPlayer && discFile(playUrl)) {
+            fun lang(g: Tracks.Group) = g.getTrackFormat(0).language
+            val best = audioLanguages().firstNotNullOfOrNull { l -> audioGroups.firstOrNull { sameLanguage(lang(it), l) } }
+            val on = audioGroups.firstOrNull { it.isSelected }
+            if (best != null && on != null && !sameLanguage(lang(on), lang(best))) {
+                AppLog.i("player", "audio: the disc's ${lang(best)} track instead of ${lang(on) ?: "und"}")
+                exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon().setOverrideForType(TrackSelectionOverride(best.mediaTrackGroup, 0)).build()
+            }
+        }
         // The language switched to when the picked track was commentary (the switch lands after this runs).
         val switchedTo = preferFirstAudioTrack(exo, audioGroups)
         pickSubtitles(exo, tracks)
@@ -2232,6 +2318,7 @@ class PlayerActivity : ComponentActivity() {
 
     /** Dropped video frames on the source that's been playing, with the video's and the screen's rates. */
     private fun logFrames(why: String) {
+        (player as? MpvPlayer)?.let { AppLog.i("player", it.summary()); return }
         runCatching {
             val exo = exoPlayer ?: return
             val c = exo.videoDecoderCounters ?: return
@@ -2571,7 +2658,8 @@ class PlayerActivity : ComponentActivity() {
         lastSeekAt = System.currentTimeMillis()
         AppLog.i("subs", "loading ${r.language} subtitles at ${formatMs(pos)}")
         // The file's own link as before, plus the downloaded file on this device.
-        val factory = DefaultMediaSourceFactory(androidx.media3.datasource.DefaultDataSource.Factory(this, dataSourceFor(playUrl)), DolbyVision.Extractors()).setLoadErrorHandlingPolicy(ConnectPolicy())
+        val link: androidx.media3.datasource.DataSource.Factory = if (discFile(playUrl)) BluRay.Factory(dataSourceFor(playUrl)) else dataSourceFor(playUrl)
+        val factory = DefaultMediaSourceFactory(androidx.media3.datasource.DefaultDataSource.Factory(this, link), extractors(playUrl)).setLoadErrorHandlingPolicy(ConnectPolicy())
             .setSubtitleParserFactory(SafeSubtitleParserFactory())
         exo.setMediaSource(factory.createMediaSource(item.buildUpon().setSubtitleConfigurations(configs).build()), pos)
         exo.prepare()

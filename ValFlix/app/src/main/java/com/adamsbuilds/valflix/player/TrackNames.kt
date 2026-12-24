@@ -95,6 +95,31 @@ object TrackNames {
 
     private val CHINESE = anywhere("中文", "字幕")
 
+    /**
+     * A word every track in the file starts with that says nothing about the track: the group's tag
+     * ("BTM DD 5.1", "BTM TrueHD Atmos", "BTM"). Null when there's none.
+     */
+    fun sharedTag(labels: List<String?>): String? {
+        val named = labels.mapNotNull { it?.trim()?.ifBlank { null } }
+        if (named.size < 3) return null
+        val tag = named.first().substringBefore(' ')
+        if (named.any { it != tag && !it.startsWith("$tag ") }) return null
+        return tag.takeIf { describe(it) == TrackKind(notes = listOf(it)) }
+    }
+
+    /** [label] without the [tag] every track starts with. */
+    fun withoutTag(label: String?, tag: String?): String? = if (tag == null) label else label?.trim()?.removePrefix(tag)?.trim()?.ifBlank { null }
+
+    /** Names shown more than once get a number: "English 1", "English 2". [same]: what makes two look the same. */
+    fun <T> numbered(items: List<T>, same: (T) -> String, rename: (T, Int) -> T): List<T> {
+        val total = items.groupingBy(same).eachCount()
+        val seen = mutableMapOf<String, Int>()
+        return items.map { val k = same(it); if (total.getValue(k) < 2) it else rename(it, (seen[k] ?: 0).plus(1).also { n -> seen[k] = n }) }
+    }
+
+    /** A subtitle track with far fewer lines than another in its language: only the foreign-language parts. */
+    fun likelyForced(lines: Int, mostInLanguage: Int): Boolean = mostInLanguage >= 200 && lines <= mostInLanguage * 0.3
+
     /** Reads a track's name (and the file's forced flag and role flags). */
     fun describe(label: String?, forcedFlag: Boolean = false, roleFlags: Int = 0): TrackKind {
         val name = label.orEmpty()
