@@ -51,6 +51,21 @@ class ListeningTest {
         assertNull(Listening.better(Listening.AUTO, 0, tracks, setOf("dd")))
     }
 
+    /** A "Compatibility Track" is the same audio in a simpler format, whatever else its name says about the copy. */
+    @Test fun compatibilityTracks() {
+        val ddp = MimeTypes.AUDIO_E_AC3
+        val en = listOf(t(thd, 8, "Original | Blu-Ray"), t(ddp, 6, "Original | Compatibility Track"))
+        assertNull(Listening.better(Listening.AUTO, 0, en, setOf("dd", "ddp")))
+        assertEquals(1, Listening.better(Listening.TV, 0, en, emptySet()))
+        assertNull(Listening.better(Listening.SURROUND, 0, en, setOf("dd", "ddp", "truehd")))
+        assertEquals(1, Listening.better(Listening.SURROUND, 0, en, setOf("dd", "ddp")))
+        assertNull(Listening.better(Listening.SURROUND, 0, en, setOf("dd")))
+        assertNull(Listening.better(Listening.SURROUND, 0, en, emptySet()))
+        // A named dub and one without that name could be different ones.
+        val ru = listOf(t(thd, 8, "DUB | Custom | Пифагор"), t(ddp, 6, "DUB | Compatibility Track"))
+        assertNull(Listening.better(Listening.TV, 0, ru, emptySet())); assertNull(Listening.better(Listening.SURROUND, 0, ru, setOf("ddp")))
+    }
+
     /** Plays [frames] of 5.1 with [speaker] at [level] through the mix-down, and returns the loudest of each side at the end. */
     private fun mix(speaker: Int, level: Int): Pair<Int, Int> {
         val p = SoundProcessor()

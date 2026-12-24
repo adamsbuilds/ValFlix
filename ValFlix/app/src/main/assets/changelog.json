@@ -1,5 +1,22 @@
 [
   {
+    "version": "0.1.139",
+    "date": "2026-12-24",
+    "notes": [
+      "Settings are reorganized. Sources & Playback is now three pages: Sources, Playback, and TV & Sound. API keys and the OpenSubtitles account are in Accounts, and Transfer is in About. Your choices haven't changed",
+      "New: Listening on (TV & Sound). Choose TV speakers for clearer voices, or Soundbar or receiver for the best track your equipment takes",
+      "New: HDR (TV & Sound). If your TV doesn't do HDR, regular copies come first within each quality",
+      "TV & Sound also shows what sound and HDR your device reports",
+      "Remember source is now Resume with the same source: when you come back to something you started, it can play the same file right away without waiting for the search (TorBox, Premiumize and Offcloud)",
+      "New: Clock (Appearance), in the top right on TVs. Off by default",
+      "Are you still watching? has its own window, and the next episode box no longer shows over it",
+      "Account details in Debrid and Accounts show in full",
+      "Linking on a phone or tablet: tap the blue link to open the page, with the code already copied",
+      "Accounts link by code now, so the API key rows are gone. Anything you've already linked stays linked",
+      "Picture, speed and audio sync changes now last only for the video you're watching"
+    ]
+  },
+  {
     "version": "0.1.138",
     "date": "2026-12-23",
     "notes": [
