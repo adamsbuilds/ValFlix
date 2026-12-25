@@ -113,7 +113,7 @@ class SourceEngine(
         val kept = synchronized(showLock) { runCatching { org.json.JSONObject(prefs.str("show.names")) }.getOrDefault(org.json.JSONObject()) }
         val out = java.util.concurrent.ConcurrentHashMap<ShowTitle.Fit, Int>()
         ask.forEach { f -> kept.optInt(key(f), -1).takeIf { it >= 0 }?.let { out[f] = it } }
-        val left = ask.filter { it !in out }
+        val left = ask.filter { !out.containsKey(it) }
         if (left.isNotEmpty()) {
             val asking = background.launch {
                 left.map { f ->
