@@ -51,6 +51,8 @@ data class RawHit(
     /** Add-on links that play a torrent through a debrid ("[RD+]" links): the torrent and which debrid. */
     val urlHash: String? = null,
     val urlDebrid: String? = null,
+    /** The torrent's own name, when [name] is one file's in it. */
+    val torrent: String = "",
 )
 
 /** [byName]: results get Red Light's title check. [direct]: the job builds its own sources (Easynews, Usenet). */
@@ -268,12 +270,12 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
                     fileIndex = null, directUrl = url,
                     qualityHint = hint, variant = variant?.replace(Regex("\\s+"), " "), subtitles = subs,
                     cachedHint = if (inUrl != null) cacheMarks(label) else emptySet(),
-                    urlHash = inUrl, urlDebrid = viaDebrid.takeIf { inUrl != null },
+                    urlHash = inUrl, urlDebrid = viaDebrid.takeIf { inUrl != null }, torrent = torrentName,
                 )
             }
             val name = filename.ifBlank { torrentName.ifBlank { raw.str("name") ?: hash } }
             val marks = cacheMarks((raw.str("name") ?: "") + "\n" + (raw.str("title") ?: ""))
-            return RawHit(hash, name, size, parseSeeders(infoLine), fileIdx, cachedHint = marks)
+            return RawHit(hash, name, size, parseSeeders(infoLine), fileIdx, cachedHint = marks, torrent = torrentName)
         }
 
         /** The Stremio add-on stream path, as in Red Light's stremio_stream_url. */
@@ -305,6 +307,7 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
             var pack = ""
             if (q.isMovie) {
                 if (Release.hasEpisodeTag(h.name)) return@mapNotNull null
+                if (Collections.isCollection(h.torrent, q) || Collections.isCollection(h.name, q)) pack = Collections.PACK
             } else if (h.directUrl == null) {
                 pack = Release.episodeMatch(h.name, q.season ?: 1, q.episode ?: 1) ?: return@mapNotNull null
             }
@@ -334,7 +337,7 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
         val seen = HashSet<String>()
         return hits.mapNotNull { h ->
             if (!seen.add(h.hash)) return@mapNotNull null
-            val pack = nameMatch(h.name, q) ?: return@mapNotNull null
+            val pack = nameMatch(h.name, q)?.let { if (Collections.isCollection(h.name, q)) Collections.PACK else it } ?: return@mapNotNull null
             Source(
                 hash = h.hash, name = h.name, provider = provider, sizeGb = h.sizeGb, seeders = h.seeders,
                 quality = Release.quality(h.name), tags = Release.tags(h.name), pack = pack,
