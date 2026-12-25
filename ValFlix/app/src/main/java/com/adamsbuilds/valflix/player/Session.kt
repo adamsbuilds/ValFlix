@@ -65,6 +65,9 @@ object PlaybackSession {
     /** The player closed because you pressed Back (not a failure or another episode). */
     @Volatile var closedByBack: Boolean = false
 
+    /** The player closed because you asked for the source list (OK on the loading page). */
+    @Volatile var wantsList: Boolean = false
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var prefetchKey: String? = null
     private var prefetch: Deferred<ScrapeResult>? = null

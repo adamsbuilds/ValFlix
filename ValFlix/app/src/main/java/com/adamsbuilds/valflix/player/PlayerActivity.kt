@@ -189,6 +189,29 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
+    // Home was pressed (or another app opened) with the player open: it stays, paused, for when you're back.
+    private var away = false
+    /** The video was let go of while away: it loads again, at the same point, on coming back. */
+    private var parked = false
+    /** Loading again after being away: paused once it's in, not playing by itself. */
+    private var stayPaused = false
+    private val letGo = Runnable { park("away for a minute") }
+
+    /** Lets go of the video while ValFlix is in the background: its memory, its connection, and the TV's decoder, which another app may need. */
+    private fun park(why: String) {
+        val exo = exoPlayer ?: return
+        if (!away || parked || castTarget != null) return
+        parked = true
+        AppLog.i("player", "in the background: let go of the video at ${formatMs(lastPos)} ($why)")
+        saveProgress()
+        // Your accounts get the spot now, in case ValFlix is closed while away. Near the end it counts as
+        // watched, and that's only said once.
+        val watched = spot()?.let { (p, d) -> d > 0 && p >= d * 0.8 } == true
+        reportWatch()
+        if (!watched) { reported = false; liveSent = null }
+        exo.stop()
+    }
+
     /** Replaced by a newer player while still open underneath it: closed without saving its spot or reporting it. */
     @Volatile private var superseded = false
 
@@ -201,6 +224,9 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Android closed ValFlix while it was in the background and is putting the player back: what it was
+        // playing from is gone, so ValFlix opens at Home instead (the spot was saved).
+        if (savedInstanceState != null && PlaybackSession.details == null && !intent.getBooleanExtra("trailer", false)) return finish()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val url = intent.getStringExtra("url") ?: return finish()
@@ -429,6 +455,7 @@ class PlayerActivity : ComponentActivity() {
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (playWhenReady) stayPaused = false
                 // Paused or resumed by you (not a stall: that keeps playWhenReady on).
                 if (liveSent != null) liveUpdate()
             }
@@ -436,6 +463,7 @@ class PlayerActivity : ComponentActivity() {
             override fun onPlaybackStateChanged(state: Int) {
                 noteStall(state)
                 if (state == Player.STATE_READY) {
+                    stayPaused = false
                     PlaybackEvents.lastStartedUrl = playUrl
                     startedUrl = playUrl
                     switchBack?.let { switched(it) }
@@ -541,6 +569,8 @@ class PlayerActivity : ComponentActivity() {
                 if (ConnectPolicy.isConnectFailure(error)) checkInternet(runCatching { java.net.URI(playUrl).host }.getOrNull())
                 // Already moving on (an unplayable video was spotted first): nothing more to do here.
                 if (isFinishing) return
+                // In the background (another app took the decoder, the link ran out): loaded again on coming back.
+                if (away && castTarget == null && exoPlayer != null) { park(error.errorCodeName); return }
                 // The audio decoder or output failed: carry on from the same point with another one.
                 if (recoverAudio(error)) return
                 // A WMV or the like, which the normal player can't open at all: the backup player can.
@@ -1491,6 +1521,7 @@ class PlayerActivity : ComponentActivity() {
     /** OK on the loading page: back to the source list, with Autoplay stopped there (not a failure, not Back). */
     private fun chooseSourceWhileLoading() {
         AppLog.i("player", "loading page: OK, back to the source list")
+        PlaybackSession.wantsList = true
         osd.loading = null
         finish()
     }
@@ -1704,8 +1735,9 @@ class PlayerActivity : ComponentActivity() {
         if (attempt == 0) {
             AppLog.w("player", "reconnecting at ${formatMs(pos)} after ${error.errorCodeName}")
             Toast.makeText(this, "Connection dropped. Reconnecting…", Toast.LENGTH_SHORT).show()
+            val play = !stayPaused
             exo.prepare()
-            exo.playWhenReady = true
+            exo.playWhenReady = play
             return true
         }
         val src = PlaybackSession.sources.firstOrNull { it.key == PlaybackSession.playingHash } ?: return false
@@ -1863,8 +1895,9 @@ class PlayerActivity : ComponentActivity() {
             joinedDisc(url, item) ?: DefaultMediaSourceFactory(if (discFile(url)) BluRay.Factory(dataSourceFor(url)) else dataSourceFor(url), extractors(url)).setLoadErrorHandlingPolicy(ConnectPolicy()).setSubtitleParserFactory(SafeSubtitleParserFactory()).createMediaSource(item),
             pos.coerceAtLeast(0),
         )
+        val play = !stayPaused
         exo.prepare()
-        exo.playWhenReady = true
+        exo.playWhenReady = play
     }
 
     /**
@@ -3054,7 +3087,32 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (isFinishing) reportWatch()
+        if (isFinishing) { reportWatch(); return }
+        // Casting carries on without the player.
+        if (player == null || castTarget != null) return
+        away = true
+        handler.removeCallbacks(saver)
+        handler.removeCallbacks(ticker)
+        handler.postDelayed(letGo, 60_000)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        handler.removeCallbacks(letGo)
+        if (!away) return
+        away = false
+        val p = player ?: return
+        lastTick = 0L
+        handler.removeCallbacks(saver); handler.postDelayed(saver, 10_000)
+        handler.removeCallbacks(ticker); handler.post(ticker)
+        if (parked) {
+            parked = false
+            stayPaused = true
+            AppLog.i("player", "back: loading the video again at ${formatMs(lastPos)}, paused")
+            p.prepare()
+        } else AppLog.i("player", "back: the video is still loaded, paused at ${formatMs(p.currentPosition)}")
+        // Paused, so the controls stay up.
+        if (osd.loading == null && osd.nextCard == null && osd.stillWatching == null) showOsd()
     }
 
     override fun onDestroy() {
