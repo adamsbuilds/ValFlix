@@ -1,5 +1,17 @@
 [
   {
+    "version": "0.1.140",
+    "date": "2026-12-25",
+    "notes": [
+      "Coming back after pressing Home returns you to your video, paused where you left it. If you were away a while, it reloads at the same spot",
+      "When Autoplay or resume picked the file, you're no longer left on the source list after coming back",
+      "Movie collections: when a source holds several movies, ValFlix plays the one you chose, and skips the source if that movie isn't in it",
+      "Collections have their own badge and are listed below single files. Autoplay won't start one that isn't cached, and picking one yourself asks first",
+      "Movies you only played no longer stay behind in your debrid cloud. Anything you added yourself stays",
+      "On TV, pressing Back again at the top menu reminds you to hold Back to exit"
+    ]
+  },
+  {
     "version": "0.1.139",
     "date": "2026-12-24",
     "notes": [
