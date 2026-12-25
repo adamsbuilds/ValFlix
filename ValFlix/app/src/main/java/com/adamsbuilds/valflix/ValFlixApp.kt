@@ -151,7 +151,9 @@ class AppGraph(context: Context) {
     val torrentIndexers = com.adamsbuilds.valflix.scrape.TorrentIndexers(prefs)
     val scrapers = Scrapers(prefs, easynews, usenet, torrentIndexers)
     val subtitles = com.adamsbuilds.valflix.subs.OpenSubtitles(prefs)
-    val sources = SourceEngine(prefs, scrapers, debrids, torbox) { id ->
+    val sources = SourceEngine(prefs, scrapers, debrids, torbox, showsNamed = { name, year ->
+        tmdb.searchTyped(name, com.adamsbuilds.valflix.tmdb.MediaType.TV, year)?.map { it.id to it.title }
+    }) { id ->
         com.adamsbuilds.valflix.ui.Watchable.outAtHome(tmdb, prefs.filesDir, id)
     }
 }

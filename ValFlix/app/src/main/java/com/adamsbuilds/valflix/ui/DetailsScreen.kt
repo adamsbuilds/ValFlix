@@ -100,7 +100,7 @@ fun DetailsScreen(type: MediaType, id: Int) {
 
 @OptIn(ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
+fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList(), initialCollection: com.adamsbuilds.valflix.tmdb.MovieCollection? = null) {
     val context = LocalContext.current
     val graph = context.graph
     val nav = LocalNav.current
@@ -110,7 +110,7 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
     val prefsVersion by graph.prefs.version.collectAsState()
     val item = d.item
     // The movie's collection (box set), when it's in one: one more TMDb request, kept for hours.
-    var collection by remember(item.id) { mutableStateOf<com.adamsbuilds.valflix.tmdb.MovieCollection?>(null) }
+    var collection by remember(item.id) { mutableStateOf(initialCollection) }
     LaunchedEffect(d.info.collectionId) {
         if (item.type == MediaType.MOVIE && d.info.collectionId > 0)
             collection = runCatching { graph.tmdb.collection(d.info.collectionId) }.getOrNull()?.takeIf { it.parts.size > 1 }
@@ -366,6 +366,18 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
                 else -> 0f
             }
             if (kotlin.math.abs(distance) >= 1f) listState.glideBy(distance)
+        }
+        /**
+         * Puts section [key] (item [index] of the page) at the top of the screen. Going up, focus reaches a section
+         * that's still wholly above the screen: the list doesn't count it as visible, so it's found by where it is.
+         * Without that the page stayed put and the focused card sat out of sight.
+         */
+        suspend fun toSection(key: String, index: Int) {
+            val page = pageCoords[0]?.takeIf { it.isAttached }
+            val at = sectionCoords[key]?.takeIf { it.isAttached }
+            if (page != null && at != null) listState.glideBy(page.localPositionOf(at, androidx.compose.ui.geometry.Offset.Zero).y)
+            // Nothing left to do when that got there.
+            listState.smoothScrollToItem(index)
         }
         fun pageTo(block: suspend () -> Unit) {
             pageJob?.cancel()
@@ -663,7 +675,8 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
             if (d.cast.isNotEmpty()) {
                 item(key = "cast") { Column(Modifier.section("cast").onFocusChanged { f ->
                     // Below the episodes the page has to move up to show the cast (names too) in full.
-                    if (f.hasFocus) pageTo { if (!tv) delay(60); reveal("cast", "cast", margin) }
+                    // A second look puts it right if the page was still moving at the first (quick presses).
+                    if (f.hasFocus) pageTo { if (!tv) delay(60); repeat(2) { reveal("cast", "cast", margin) } }
                 }) {
                     Text("Cast & Crew", color = VF.Text, fontSize = l.rowTitle, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = l.edge, top = 12.dp))
                     // Moving onto the cast (from above or below) always lands on the first person, never the nearest one.
@@ -707,10 +720,11 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
             // The collection this movie belongs to (a box set): its films in order, and the collection's own page.
             collection?.let { c ->
                 item(key = "collection") {
-                    Column(Modifier.onFocusChanged { f ->
+                    Column(Modifier.section("collection").onFocusChanged { f ->
                         if (f.hasFocus) pageTo {
                             if (!tv) delay(60)
-                            listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "collection" }?.index?.let { listState.smoothScrollToItem(it) }
+                            // Details is last, with More Like This (when there is one) between.
+                            toSection("collection", (listState.layoutInfo.totalItemsCount - if (d.recommendations.isNotEmpty()) 3 else 2).coerceAtLeast(0))
                         }
                     }) {
                         Spacer(Modifier.height(6.dp))
@@ -749,10 +763,10 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList()) {
             if (d.recommendations.isNotEmpty()) {
                 item(key = "more") {
                     // The last row before Details: scrolled to the top so whole cards (posters too) and their names show.
-                    Column(Modifier.onFocusChanged { f ->
+                    Column(Modifier.section("more").onFocusChanged { f ->
                         if (f.hasFocus) pageTo {
                             if (!tv) delay(60)
-                            listState.smoothScrollToItem((listState.layoutInfo.totalItemsCount - 2).coerceAtLeast(0))
+                            toSection("more", (listState.layoutInfo.totalItemsCount - 2).coerceAtLeast(0))
                         }
                     }) {
                         Spacer(Modifier.height(6.dp))

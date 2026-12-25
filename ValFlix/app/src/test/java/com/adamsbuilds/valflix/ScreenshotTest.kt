@@ -643,6 +643,56 @@ class ScreenshotTest {
         File("build/screens").apply { mkdirs() }.resolve("nav_details_long.txt").writeText(log.toString())
     }
 
+    /** Movie in a collection: down to the bottom and back up, one press at a time, the focused card or button always on screen. */
+    @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+    @Config(sdk = [34], qualifiers = "w960dp-h540dp-xhdpi")
+    @Test fun detailsCollectionNavigation() {
+        val app = ApplicationProvider.getApplicationContext<ValFlixApp>()
+        org.robolectric.Shadows.shadowOf(app.packageManager).setSystemFeature("android.software.leanback", true)
+        val films = Fake.items(MediaType.MOVIE, 900).take(3)
+        compose.setContent {
+            ValFlixTheme(forceTv = true) {
+                CompositionLocalProvider(LocalNav provides Nav(remember { mutableStateListOf<Screen>(Screen.Main) })) {
+                    val input = LocalInputModeManager.current
+                    LaunchedEffect(Unit) { input.requestInputMode(InputMode.Keyboard) }
+                    DetailsContent(
+                        Fake.details(MediaType.MOVIE),
+                        initialCollection = com.adamsbuilds.valflix.tmdb.MovieCollection(77, "Voyage Collection", "", null, null, films),
+                    )
+                }
+            }
+        }
+        val log = StringBuilder()
+        val wrong = ArrayList<String>()
+        fun settle() { compose.waitForIdle(); compose.mainClock.advanceTimeBy(1500); compose.waitForIdle() }
+        /** The top of what has focus, checking that all of it is on screen (null: nothing has it). */
+        fun check(label: String): Int? {
+            val h = compose.onRoot().fetchSemanticsNode().size.height
+            val b = compose.onAllNodes(androidx.compose.ui.test.isFocused()).fetchSemanticsNodes().firstOrNull()
+                ?.let { n -> n.positionInRoot.y to n.positionInRoot.y + n.size.height }
+            val ok = b != null && b.first >= -1f && b.second <= h + 1f
+            log.append("$label -> ${b?.let { "${it.first.toInt()}..${it.second.toInt()} of $h" } ?: "nothing focused"}${if (ok) "" else "   <-- WRONG"}\n")
+            if (!ok) wrong += "$label: $b of $h"
+            return b?.first?.toInt()
+        }
+        fun press(key: androidx.compose.ui.input.key.Key, label: String): Int? {
+            compose.onRoot().performKeyInput { pressKey(key) }
+            settle()
+            return check(label)
+        }
+        settle()
+        val k = androidx.compose.ui.input.key.Key
+        val start = check("start")
+        val down = listOf("cast", "collection button", "collection films", "More Like This", "More info").map { press(k.DirectionDown, "down ($it)") }
+        val up = listOf("More Like This", "collection films", "collection button", "cast", "Play").map { press(k.DirectionUp, "up ($it)") }
+        File("build/screens").apply { mkdirs() }.resolve("nav_collection.txt").writeText(log.toString())
+        println("detailsCollectionNavigation\n$log")
+        org.junit.Assert.assertTrue(wrong.joinToString("\n") + "\n" + log, wrong.isEmpty())
+        // Up goes back through the same places, and ends where the page opened.
+        org.junit.Assert.assertEquals(log.toString(), listOf(down[3], down[2]), listOf(up[0], up[1]))
+        org.junit.Assert.assertEquals(log.toString(), start, up[4])
+    }
+
     /** Show page: Up from an episode far along the row must land on the season, and Up again on Play. */
     @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
     @Config(sdk = [34], qualifiers = "w960dp-h540dp-xhdpi")
