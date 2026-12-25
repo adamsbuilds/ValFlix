@@ -109,15 +109,22 @@ fun MainScreen() {
     LaunchedEffect(launch) { if (launch is com.adamsbuilds.valflix.tv.LaunchRequest.Search) tabKey = "search" }
     var grabbedInitialFocus by rememberSaveable { mutableStateOf(false) }
 
-    // TV: Back goes up to the menu, onto the tab you're in. It never exits: holding Back asks to exit instead.
+    // TV: Back goes up to the menu, onto the tab you're in. It never exits: holding Back asks to exit instead,
+    // and pressing Back again up there says so.
     // Phones and tablets (no long-press Back there): Back goes to Home, then on Home a second press within
     // two seconds exits, with a "Press back again to exit" message after the first.
     val tabFocus = remember(keys.size) { List(keys.size) { FocusRequester() } }
     val tvLayout = LocalLayout.current.isTv
     val context = LocalContext.current
     var lastBack by remember { mutableStateOf(0L) }
+    var onTabs by remember { mutableStateOf(false) }
+    var exitHint by remember { mutableStateOf<android.widget.Toast?>(null) }
     BackHandler {
         when {
+            tvLayout && onTabs -> {
+                exitHint?.cancel()
+                exitHint = android.widget.Toast.makeText(context, "Hold Back to exit", android.widget.Toast.LENGTH_SHORT).also { it.show() }
+            }
             tvLayout -> runCatching { tabFocus[tab].requestFocus() }
             tabKey != "home" -> { tabKey = "home"; lastBack = 0L }
             android.os.SystemClock.elapsedRealtime() - lastBack < 2000L -> (context as? android.app.Activity)?.finish()
@@ -164,7 +171,7 @@ fun MainScreen() {
             tabKey == "search" -> SearchTab()
             else -> SettingsTab()
         }
-        TopTabs(tab, keys.map { TAB_NAMES.getValue(it) }, tabFocus) { tabKey = keys[it] }
+        TopTabs(tab, keys.map { TAB_NAMES.getValue(it) }, tabFocus, onFocused = { onTabs = it }) { tabKey = keys[it] }
         if (tvLayout && remember(prefsVersion) { graph.prefs.clock }) TabClock()
     }
 }
@@ -182,6 +189,8 @@ fun TopTabs(
     selected: Int,
     labels: List<String> = tabKeys(showAnime = true).map { TAB_NAMES.getValue(it) },
     focus: List<FocusRequester>? = null,
+    /** Whether one of the tabs has the focus. */
+    onFocused: (Boolean) -> Unit = {},
     onSelect: (Int) -> Unit,
 ) {
     val l = LocalLayout.current
@@ -200,6 +209,7 @@ fun TopTabs(
             Modifier
                 // Coming up from the page always lands on the tab you're in, never the nearest one
                 // (which switched you to Home when the first card sat under it).
+                .onFocusChanged { onFocused(it.hasFocus) }
                 .focusProperties { enter = { tabFocus[current] } }
                 .focusGroup()
                 .clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.45f)).padding(4.dp),

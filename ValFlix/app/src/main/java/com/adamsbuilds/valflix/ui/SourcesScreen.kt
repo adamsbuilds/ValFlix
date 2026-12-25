@@ -104,6 +104,8 @@ fun SourcesScreen(
     var resolving by remember { mutableStateOf<Source?>(null) }
     var resolveJob by remember { mutableStateOf<Job?>(null) }
     var askFor by remember { mutableStateOf<PlayRequest?>(null) }
+    // An uncached torrent of several movies was picked: asked about before it's sent to download.
+    var askCollection by remember { mutableStateOf<Pair<Source, List<Source>?>?>(null) }
     var autoplayed by remember { mutableStateOf(false) }
     // Autoplay ran out of cloud files while the scrapers were still searching: it carries on once they're in.
     var autoplayWaiting by remember { mutableStateOf(false) }
@@ -260,8 +262,12 @@ fun SourcesScreen(
      * Plays the row you picked. If its debrid can't serve it after all, the row is dropped and the
      * next one of the same list is tried (a debrid filter's list stays on that debrid).
      */
-    fun play(source: Source, automatic: Boolean = false, list: List<Source>? = null) {
+    fun play(source: Source, automatic: Boolean = false, list: List<Source>? = null, downloadAll: Boolean = false) {
         val q = query ?: return
+        if (source.pack == com.adamsbuilds.valflix.scrape.Collections.PACK && !source.isDirect && source.cachedOn.isEmpty() && !downloadAll) {
+            if (!automatic) askCollection = source to list
+            return
+        }
         startedAutomatically = automatic
         // Anything you pick counts as the start: once the search finishes, Resume with the same source and Autoplay
         // don't start a second player on top. (Picking a cloud file while the search ran did exactly that:
@@ -277,7 +283,7 @@ fun SourcesScreen(
             var src = source
             while (true) {
                 resolving = src
-                val r = engine.resolve(src, q, allowUncached = result?.hidden?.any { it.hash == src.hash } == true)
+                val r = engine.resolve(src, q, allowUncached = (downloadAll && src.key == source.key) || result?.hidden?.any { it.hash == src.hash } == true)
                 resolving = null
                 if (r != null) {
                     rememberPlayed(src)
@@ -543,7 +549,13 @@ fun SourcesScreen(
                         PillButton("Play", focusRequester = fr, primary = true, onClick = { sourceMenu = null; play(src, list = list) })
                         targets.forEach { d ->
                             val cachedThere = d.id in cachedAll
-                            val label = if (cachedThere) "Add to ${d.name} cloud" else "Add to ${d.name} cloud (downloads it first)"
+                            val whole = src.pack == com.adamsbuilds.valflix.scrape.Collections.PACK
+                            val label = "Add to ${d.name} cloud" + when {
+                                whole && cachedThere -> " (all its movies)"
+                                whole -> " (downloads all its movies first)"
+                                cachedThere -> ""
+                                else -> " (downloads it first)"
+                            }
                             PillButton(label, onClick = {
                                 sourceMenu = null
                                 val q = query
@@ -567,6 +579,16 @@ fun SourcesScreen(
                     }
                 }
             }
+        }
+
+        askCollection?.let { (src, list) ->
+            ConfirmDialog(
+                "Play from this collection?",
+                "It holds several movies and isn't cached, so your debrid may start downloading all of them.",
+                "Play anyway",
+                onConfirm = { play(src, list = list, downloadAll = true) },
+                onDismiss = { askCollection = null },
+            )
         }
 
         askFor?.let { req ->
@@ -790,6 +812,7 @@ private fun SourceRow(
                     if (s.cloud != null) Badge("IN YOUR CLOUD", VF.Accent, Color.Black)
                     if (s.pack == "season") Badge("SEASON PACK")
                     if (s.pack == "show") Badge("SHOW PACK")
+                    if (s.pack == com.adamsbuilds.valflix.scrape.Collections.PACK) Badge("COLLECTION")
                     s.tags.take(6).forEach { Badge(it) }
                 }
             }

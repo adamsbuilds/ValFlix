@@ -135,6 +135,7 @@ class SourceEngine(
                 cachedOn = same.flatMap { it.cachedOn }.toSet(),
                 alsoFrom = (same[0].alsoFrom + same.drop(1).flatMap { it.providers }).distinct() - same[0].provider,
                 sizeGb = same.firstOrNull { it.sizeGb > 0 }?.sizeGb ?: 0.0,
+                pack = if (q.isMovie && same.any { it.pack == Collections.PACK }) Collections.PACK else same[0].pack,
             )
         }
         val hashes = found.filter { !it.isDirect && it.kind == SourceKind.TORRENT }.map { it.hash }
@@ -190,6 +191,9 @@ class SourceEngine(
         val lowQualities = setOf("CAM", "TELE", "SCR")
         if (theaterOnly) AppLog.i("search", "only in theaters: CAM, telesync and screener copies included " +
             "(${withinSize.count { it.quality in lowQualities && !prefs.qualityEnabled(it.quality) }} found), not autoplayed")
+        withinSize.filter { it.pack == Collections.PACK }.takeIf { it.isNotEmpty() }?.let { c ->
+            AppLog.i("search", "movie collections, below single files: ${c.size} (e.g. ${c.first().name.take(70)})")
+        }
         val filtered = withinSize.filter {
             (everything || prefs.qualityEnabled(it.quality) || (theaterOnly && it.quality in lowQualities)) && it.hash !in extras
         }
@@ -255,7 +259,7 @@ class SourceEngine(
     /** A source's place in the order, worked out once (see [sort]). */
     private class SortKey(
         val s: Source, val cloud: Int, val playable: Boolean, val unwanted: Int, val unsupported: Int,
-        val dub: Int, val audio: Int, val codec: Int, val hdr: Int, val service: Int,
+        val dub: Int, val audio: Int, val codec: Int, val hdr: Int, val service: Int, val collection: Int,
     )
 
     /**
@@ -290,6 +294,8 @@ class SourceEngine(
                 audio = SortPriority.audio(s, audio), codec = SortPriority.codec(s, codec), hdr = SortPriority.hdr(s, hdr),
                 // Service priority (only once you've set one): ranks sources of the same quality.
                 service = if (order.isEmpty()) 0 else serviceRank(s, order),
+                // Several movies in one torrent: below the single files (of the same quality, sorting by quality).
+                collection = if (s.pack == Collections.PACK) 1 else 0,
             )
         }
         val playable = compareBy<SortKey> { it.cloud }
@@ -299,9 +305,9 @@ class SourceEngine(
         val cachedFirst = if (preference.isBlank()) playable else playable.thenBy { it.dub }
         val priorities = compareBy<SortKey> { it.audio }.thenBy { it.codec }.thenBy { it.hdr }
         val byMode = when (prefs.sortMode) {
-            1 -> cachedFirst.thenByDescending { it.s.sizeGb }.thenBy { it.service }
-            2 -> cachedFirst.thenByDescending { it.s.seeders }.thenBy { it.service }
-            else -> playable.thenBy { it.s.qualityRank }.thenBy { it.dub }.then(priorities).thenBy { it.service }.thenByDescending { it.s.sizeGb }
+            1 -> cachedFirst.thenBy { it.collection }.thenByDescending { it.s.sizeGb }.thenBy { it.service }
+            2 -> cachedFirst.thenBy { it.collection }.thenByDescending { it.s.seeders }.thenBy { it.service }
+            else -> playable.thenBy { it.s.qualityRank }.thenBy { it.collection }.thenBy { it.dub }.then(priorities).thenBy { it.service }.thenByDescending { it.s.sizeGb }
         }
         // Files from your own debrid cloud always come first (the first key).
         return keys.sortedWith(byMode).map { it.s }
@@ -330,7 +336,7 @@ class SourceEngine(
         if (r != null) {
             lastVia = r.second
             // Add packs to cloud: a pack that's playing is kept in the debrid that played it.
-            if (source.cloud == null && source.pack.isNotEmpty()) debrids.firstOrNull { it.name == r.second }?.let { cloud.keepPack(it, source, q) }
+            if (source.cloud == null && source.pack.isNotEmpty() && source.pack != Collections.PACK) debrids.firstOrNull { it.name == r.second }?.let { cloud.keepPack(it, source, q) }
         }
         return r
     }
@@ -395,7 +401,10 @@ class SourceEngine(
         val linked = linkedDebrids().let { l -> if (order.isEmpty()) l else l.sortedBy { priorityOf(it.id, order) } }
             .let { l -> source.pinned?.let { p -> l.filter { it.id == p } } ?: l }
         val cached = linked.filter { it.id in source.cachedOn }
-        val all = if (prefs.hideUncached && !allowUncached) cached else cached + linked.filter { it.id !in source.cachedOn }
+        // Several movies in one torrent: never downloaded unless you said yes to it, so not on another debrid either
+        // when the one that has it can't play it.
+        val whole = source.pack == Collections.PACK
+        val all = if (((prefs.hideUncached || whole) && !allowUncached) || (whole && cached.isNotEmpty())) cached else cached + linked.filter { it.id !in source.cachedOn }
         val ordered = if (avoid == null) all else all.filter { it.name != avoid } + all.filter { it.name == avoid }
         if (ordered.isEmpty()) {
             AppLog.w("resolve", "why: no linked debrid has it cached" + if (source.pinned != null) " (pinned to ${source.pinned})" else "")

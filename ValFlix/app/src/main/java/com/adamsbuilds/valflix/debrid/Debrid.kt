@@ -41,7 +41,22 @@ abstract class DebridService : Linkable {
         return false
     }
 
-    /** Deletes one item from your account (Remove from cloud in Library). */
+    /**
+     * Notes an item just added to make a link as ValFlix's own ([TempItems]), unless it was in your account
+     * [before] (null: that couldn't be read, so it's left alone in case it's yours).
+     */
+    protected fun noteTemp(prefs: com.adamsbuilds.valflix.core.Prefs, before: Set<String>?, itemId: String, name: String, hash: String) {
+        if (TempItems.isOurs(prefs, id, itemId)) return
+        when {
+            before == null -> com.adamsbuilds.valflix.core.AppLog.w("temp", "${this.name}: your list couldn't be read first, so this one stays in case it's yours: ${name.take(100)}")
+            itemId in before -> com.adamsbuilds.valflix.core.AppLog.i("temp", "${this.name}: already in your account, so it stays: ${name.take(100)}")
+            else -> TempItems.added(prefs, this, itemId, name, hash)
+        }
+    }
+    protected fun noteTemp(prefs: com.adamsbuilds.valflix.core.Prefs, before: Set<String>?, itemId: String, source: Source) =
+        noteTemp(prefs, before, itemId, source.name, source.hash)
+
+    /** Deletes one item from your account (Remove from cloud in Library). True when it's gone, or was already. */
     open suspend fun removeFromCloud(item: CloudItem): Boolean = false
 
     /**
@@ -84,24 +99,27 @@ object FilePick {
         com.adamsbuilds.valflix.player.DiscLanguages.reset()
     }
 
-    /** Largest video for movies; the file matching SxxEyy for episodes (Red Light's resolve_magnet rules). */
-    fun <T> pick(files: List<T>, name: (T) -> String, size: (T) -> Long, q: ScrapeQuery): T? =
-        choose(files, name, size, q).also { f ->
+    /**
+     * The movie's own file ([com.adamsbuilds.valflix.scrape.Collections.pick]: the one [source] names, then by title and year);
+     * the file matching SxxEyy for episodes (Red Light's resolve_magnet rules).
+     */
+    fun <T> pick(files: List<T>, name: (T) -> String, size: (T) -> Long, q: ScrapeQuery, source: Source? = null): T? =
+        choose(files, name, size, q, source?.name, source?.pack == com.adamsbuilds.valflix.scrape.Collections.PACK).also { f ->
             lastPicked = f?.let(name)
             com.adamsbuilds.valflix.player.DiscLanguages.reset()
             // Which file of the torrent plays (and its size): a 0-byte or wrong file shows here.
             com.adamsbuilds.valflix.core.AppLog.i(
                 "resolve",
-                if (f == null) "no matching file among ${files.size}"
+                if (f == null) "no matching file among ${files.size}" + (if (q.isMovie) " (e.g. ${files.take(3).joinToString(" · ") { name(it).substringAfterLast('/').take(60) }})" else "")
                 else "file: ${name(f).takeLast(140)} · ${"%.2f".format(size(f) / 1_073_741_824.0)} GB (of ${files.size} files)",
             )
         }
 
     /** [pick] without the log line (the cloud search tries many). */
-    fun <T> choose(files: List<T>, name: (T) -> String, size: (T) -> Long, q: ScrapeQuery): T? {
+    fun <T> choose(files: List<T>, name: (T) -> String, size: (T) -> Long, q: ScrapeQuery, named: String? = null, collection: Boolean = false): T? {
         val videos = files.filter { isVideo(name(it)) && !isExtra(name(it), q) }
         if (videos.isEmpty()) return null
-        if (q.isMovie) return videos.maxByOrNull(size)
+        if (q.isMovie) return com.adamsbuilds.valflix.scrape.Collections.pick(videos, name, size, q, named, collection)
         val s = q.season ?: return videos.maxByOrNull(size)
         val e = q.episode ?: return videos.maxByOrNull(size)
         val matches = videos.filter {

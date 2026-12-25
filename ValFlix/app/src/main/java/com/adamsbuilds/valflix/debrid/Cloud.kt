@@ -69,7 +69,7 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
             fresh() ?: run {
                 val gen = generation[d.id] ?: 0
                 // Leaving the page mid-read cancels it: that's not a failure, so it isn't logged as one.
-                val got = try { d.cloudList() } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                val got = try { d.cloudList()?.let { l -> TempItems.ours(prefs, d.id).let { mine -> l.filterNot { it.id in mine } } } } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                     catch (e: Exception) { AppLog.w("cloud", "${d.name}: ${e.message}"); null }
                 if (got == null) {
                     AppLog.w("cloud", "${d.name}: couldn't read your cloud")
@@ -118,7 +118,7 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
             }
             val videos = files.filter { FilePick.isVideo(it.path) }
             if (videos.isEmpty()) continue
-            val file = if (itemMatch != null) FilePick.choose(videos, { it.path }, { it.bytes }, q)
+            val file = if (itemMatch != null) FilePick.choose(videos, { it.path }, { it.bytes }, q, collection = com.adamsbuilds.valflix.scrape.Collections.isCollection(item.name, q))
             else videos.filter { NameSearch.releaseMatch(it.path.substringAfterLast('/'), q) == "" }.maxByOrNull { it.bytes }
             file ?: continue
             val base = file.path.substringAfterLast('/')
@@ -160,6 +160,8 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
             AppLog.i("cloud", "${d.name}: already in your cloud: ${source.name.take(100)}")
             return true
         }
+        // One left over from making a link becomes yours (Real-Debrid adds a new one each time instead).
+        if (d.id != "rd") TempItems.keep(prefs, d.id, source.hash)
         d.lastCloudError = null
         val ok = runCatching { d.keepInCloud(source) }.getOrDefault(false)
         AppLog.i("cloud", "${d.name}: ${if (why == "added") "" else "$why "}${if (ok) "kept in your cloud" else "couldn't be added" + (d.lastCloudError?.let { " ($it)" } ?: "")}: ${source.name.take(100)}")
@@ -270,6 +272,7 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
      */
     fun refreshMarks(tmdb: Tmdb) {
         marksTmdb = tmdb
+        scope.launch { TempItems.sweep(prefs, debrids) }
         if (!prefs.cloudScrape) return
         scope.launch { active().forEach { d -> runCatching { catalog(tmdb, d) } } }
     }
@@ -403,7 +406,7 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
     companion object {
         /** Add packs to cloud applies to this pack on this debrid. */
         fun keeps(prefs: Prefs, debrid: String, source: Source): Boolean =
-            prefs.cloudScrape && prefs.cloudAddPacks && prefs.cloudOn(debrid) && source.pack.isNotEmpty() && source.cloud == null
+            prefs.cloudScrape && prefs.cloudAddPacks && prefs.cloudOn(debrid) && source.pack in setOf("season", "show") && source.cloud == null
     }
 }
 

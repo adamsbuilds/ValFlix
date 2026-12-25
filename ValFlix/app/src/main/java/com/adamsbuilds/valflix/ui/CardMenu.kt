@@ -313,7 +313,7 @@ private fun AddToCloudDialog(t: CardMenu.Target) {
             busy = false
             return@LaunchedEffect
         }
-        val chosen = if (ep == null) best else candidates.firstOrNull { it.pack.isNotEmpty() && it.quality == best.quality } ?: best
+        val chosen = if (ep == null) candidates.firstOrNull { it.pack.isEmpty() } ?: best else candidates.firstOrNull { it.pack.isNotEmpty() && it.quality == best.quality } ?: best
         val order = graph.prefs.servicePriority
         val ds = active.filter { it.id in chosen.cachedOn }.sortedBy { order.indexOf(it.id).let { i -> if (i < 0) 99 else i } }
         pick = chosen

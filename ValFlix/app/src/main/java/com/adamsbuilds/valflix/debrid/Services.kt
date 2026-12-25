@@ -14,7 +14,9 @@ import com.adamsbuilds.valflix.core.str
 import com.adamsbuilds.valflix.core.urlEncode
 import com.adamsbuilds.valflix.scrape.ScrapeQuery
 import com.adamsbuilds.valflix.scrape.Source
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -121,12 +123,17 @@ class RealDebrid(private val prefs: Prefs) : DebridService(), DeviceLinkable {
 
     override suspend fun resolve(source: Source, q: ScrapeQuery): String? {
         if (signIn.rejected) return null
-        val add = signIn.call { Http.postForm("${api}torrents/addMagnet", listOf("magnet" to source.magnet), auth()) }.obj() ?: return null
-        val h = auth()
-        val torrentId = add.str("id") ?: return null
+        var added: String? = null
         try {
+            // Adding isn't cut short when you leave: Real-Debrid would have it, and ValFlix not know which it was.
+            withContext(NonCancellable) {
+                added = signIn.call { Http.postForm("${api}torrents/addMagnet", listOf("magnet" to source.magnet), auth()) }.obj()?.str("id")
+                added?.let { TempItems.using(this@RealDebrid, it); TempItems.added(prefs, this@RealDebrid, it, source.name, source.hash) }
+            }
+            val torrentId = added ?: return null
+            val h = auth()
             val files = filesOf(torrentId, h)
-            val file = FilePick.pick(files, { it.optString("path") }, { it.optLong("bytes") }, q) ?: return null
+            val file = FilePick.pick(files, { it.optString("path") }, { it.optLong("bytes") }, q, source) ?: return null
             Http.postForm("${api}torrents/selectFiles/$torrentId", listOf("files" to file.optString("id")), h)
             var link: String? = null
             repeat(6) {
@@ -140,7 +147,7 @@ class RealDebrid(private val prefs: Prefs) : DebridService(), DeviceLinkable {
             return un.str("download")
         } finally {
             // Like Red Light: drop the temporary torrent; the unrestricted link keeps working.
-            Http.delete("${api}torrents/delete/$torrentId", h)
+            added?.let { TempItems.finish(prefs, this, it) }
         }
     }
 
@@ -171,7 +178,7 @@ class RealDebrid(private val prefs: Prefs) : DebridService(), DeviceLinkable {
     }
 
     override suspend fun removeFromCloud(item: CloudItem): Boolean =
-        Http.delete("${api}torrents/delete/${item.id}", auth()).let { it.ok || it.code == 204 }
+        Http.delete("${api}torrents/delete/${item.id}", auth()).let { it.ok || it.code == 204 || it.code == 404 }
 
     /** Added with every video file chosen, and left in your torrents. */
     override suspend fun keepInCloud(source: Source): Boolean {
@@ -280,7 +287,7 @@ class Premiumize(private val prefs: Prefs) : DebridService(), DeviceLinkable, Ke
         val o = Http.postForm(url("transfer/directdl"), listOf("src" to source.magnet), auth()).obj() ?: return null
         if (o.optString("status") != "success") return null
         val files = o.optJSONArray("content")?.objects().orEmpty()
-        val f = FilePick.pick(files, { it.optString("path") }, { it.optLong("size") }, q) ?: return null
+        val f = FilePick.pick(files, { it.optString("path") }, { it.optLong("size") }, q, source) ?: return null
         com.adamsbuilds.valflix.player.DiscLanguages.find(files, { it.optString("path") }, f, { it.optLong("size") }) { it.str("link") }
         return f.str("link") ?: f.str("stream_link")
     }
@@ -393,10 +400,20 @@ class AllDebrid(private val prefs: Prefs) : DebridService(), DeviceLinkable {
     }
 
     override suspend fun resolve(source: Source, q: ScrapeQuery): String? {
-        val up = Http.get(url("magnet/upload", "&magnets[]=" + source.magnet.urlEncode())).obj()
-        val magnet = up?.optJSONObject("data")?.optJSONArray("magnets")?.optJSONObject(0) ?: return null
-        val magnetId = magnet.optString("id").ifBlank { return null }
+        // One you already have comes back under the same id: it's yours, and stays.
+        val before = cloudList()?.map { it.id }?.toSet()
+        var added: String? = null
         try {
+            val magnet = withContext(NonCancellable) {
+                val up = Http.get(url("magnet/upload", "&magnets[]=" + source.magnet.urlEncode())).obj()
+                up?.optJSONObject("data")?.optJSONArray("magnets")?.optJSONObject(0)?.also { m ->
+                    added = m.str("id")?.also { id ->
+                        TempItems.using(this@AllDebrid, id)
+                        noteTemp(prefs, before, id, source)
+                    }
+                }
+            } ?: return null
+            val magnetId = added ?: return null
             if (!magnet.optBoolean("ready", false)) return null
             val filesResp = Http.postForm(
                 "${api}magnet/files?agent=$agent&apikey=${key.urlEncode()}",
@@ -404,12 +421,12 @@ class AllDebrid(private val prefs: Prefs) : DebridService(), DeviceLinkable {
             ).obj()
             val files = mutableListOf<Triple<String, Long, String>>()
             flatten(filesResp?.optJSONObject("data")?.optJSONArray("magnets")?.optJSONObject(0)?.optJSONArray("files"), "", files)
-            val f = FilePick.pick(files, { it.first }, { it.second }, q) ?: return null
+            val f = FilePick.pick(files, { it.first }, { it.second }, q, source) ?: return null
             com.adamsbuilds.valflix.player.DiscLanguages.find(files, { it.first }, f, { it.second }) { d -> Http.get(url("link/unlock", "&link=" + d.third.urlEncode())).obj()?.optJSONObject("data")?.str("link") }
             return Http.get(url("link/unlock", "&link=" + f.third.urlEncode())).obj()
                 ?.optJSONObject("data")?.str("link")
         } finally {
-            Http.get(url("magnet/delete", "&id=$magnetId"))
+            added?.let { TempItems.finish(prefs, this, it) }
         }
     }
 
@@ -442,7 +459,9 @@ class AllDebrid(private val prefs: Prefs) : DebridService(), DeviceLinkable {
     }
 
     override suspend fun removeFromCloud(item: CloudItem): Boolean =
-        Http.get(url("magnet/delete", "&id=${item.id}")).obj()?.optString("status") == "success"
+        Http.get(url("magnet/delete", "&id=${item.id}")).obj().let {
+            it?.optString("status") == "success" || it?.optJSONObject("error")?.str("code") == "MAGNET_INVALID_ID"
+        }
 
     override suspend fun keepInCloud(source: Source): Boolean {
         val up = Http.get(url("magnet/upload", "&magnets[]=" + source.magnet.urlEncode())).obj()
@@ -528,31 +547,33 @@ class TorBox(private val prefs: Prefs) : DebridService(), DeviceLinkable, KeyLin
         return out
     }
 
-    /** Ids already in your TorBox list (torrents or usenet), so we never remove something you added yourself. */
-    private suspend fun listIds(path: String): Set<Long> = runCatching {
-        Http.get("$api$path", auth(), timeoutSec = 15).obj()?.optJSONArray("data")?.objects().orEmpty()
-            .mapNotNull { it.optLong("id", -1).takeIf { id -> id > 0 } }.toSet()
-    }.getOrDefault(emptySet())
-
-    private suspend fun deleteTorrent(id: Long) {
-        Http.postJson("${api}torrents/controltorrent", JSONObject().put("torrent_id", id).put("operation", "delete").toString(), auth())
-    }
-
-    private suspend fun deleteUsenet(id: Long) {
-        Http.postJson("${api}usenet/controlusenetdownload", JSONObject().put("usenet_id", id).put("operation", "delete").toString(), auth())
-    }
+    /**
+     * Ids already in your TorBox list ([kind] "torrents" or "usenet"), so we never remove something you added
+     * yourself. Null when it couldn't be read.
+     */
+    private suspend fun listIds(kind: String): Set<String>? = runCatching {
+        val o = Http.get("$api$kind/mylist${fresh()}", auth(), timeoutSec = 15).obj()
+        if (o?.optBoolean("success") != true) null
+        else o.optJSONArray("data")?.objects().orEmpty().mapNotNull { it.optLong("id", -1).takeIf { id -> id > 0 } }.map { "${kind[0]}:$it" }.toSet()
+    }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull()
 
     override suspend fun resolve(source: Source, q: ScrapeQuery): String? {
         // Like Real-Debrid and AllDebrid (and Red Light): the torrent is only added to make the link,
         // then taken off your list again. The link keeps working. Anything already there stays.
-        val before = listIds("torrents/mylist")
-        val created = Http.postForm(
-            "${api}torrents/createtorrent",
-            listOf("magnet" to source.magnet, "seed" to "3", "allow_zip" to "false"),
-            auth(),
-        ).obj()?.optJSONObject("data") ?: return null
-        val torrentId = created.optLong("torrent_id", -1).takeIf { it > 0 } ?: return null
+        val before = listIds("torrents")
+        var added: Long? = null
         try {
+            // Adding isn't cut short when you leave: TorBox would have it, and ValFlix not know which it was.
+            withContext(NonCancellable) {
+                changedAt = System.currentTimeMillis()
+                added = Http.postForm(
+                    "${api}torrents/createtorrent",
+                    listOf("magnet" to source.magnet, "seed" to "3", "allow_zip" to "false"),
+                    auth(),
+                ).obj()?.optJSONObject("data")?.optLong("torrent_id", -1)?.takeIf { it > 0 }
+                added?.let { TempItems.using(this@TorBox, "t:$it"); noteTemp(prefs, before, "t:$it", source) }
+            }
+            val torrentId = added ?: return null
             var files: List<JSONObject> = emptyList()
             for (i in 0 until 10) {
                 val item = Http.get("${api}torrents/mylist?id=$torrentId&bypass_cache=true", auth()).obj()?.optJSONObject("data")
@@ -560,25 +581,26 @@ class TorBox(private val prefs: Prefs) : DebridService(), DeviceLinkable, KeyLin
                 if (files.isNotEmpty()) break
                 delay(1000)
             }
-            val f = FilePick.pick(files, { it.str("name") ?: it.optString("short_name") }, { it.optLong("size") }, q) ?: return null
+            val f = FilePick.pick(files, { it.str("name") ?: it.optString("short_name") }, { it.optLong("size") }, q, source) ?: return null
             com.adamsbuilds.valflix.player.DiscLanguages.find(files, { it.str("name") ?: it.optString("short_name") }, f, { it.optLong("size") }) { d ->
                 Http.get("${api}torrents/requestdl?token=${key.urlEncode()}&torrent_id=$torrentId&file_id=${d.optInt("id")}", auth(), timeoutSec = 6).obj()?.str("data")
             }
             val r = Http.get("${api}torrents/requestdl?token=${key.urlEncode()}&torrent_id=$torrentId&file_id=${f.optInt("id")}", auth(), timeoutSec = 28).obj()
             return r?.str("data")
         } finally {
-            if (torrentId !in before) runCatching { deleteTorrent(torrentId) }
+            added?.let { TempItems.finish(prefs, this, "t:$it") }
         }
     }
 
     override val hasCloud: Boolean get() = true
 
     /**
-     * When ValFlix last added or removed something. TorBox asks that its list cache be skipped only right
-     * after a change, not on every look (its torrent figures refresh about every 10 minutes otherwise).
+     * When ValFlix last added or removed something, for a link too. TorBox asks that its list cache be skipped
+     * only after a change, not on every look. It refreshes about every 10 minutes otherwise, so for that long
+     * the cached list could still have something that's been taken off since.
      */
     @Volatile private var changedAt = 0L
-    private fun fresh() = if (System.currentTimeMillis() - changedAt < 2 * 60_000L) "?bypass_cache=true" else ""
+    private fun fresh() = if (System.currentTimeMillis() - changedAt < 10 * 60_000L) "?bypass_cache=true" else ""
 
     /** Your finished torrents and Usenet downloads, with their files. */
     override suspend fun cloudList(): List<CloudItem>? {
@@ -612,7 +634,8 @@ class TorBox(private val prefs: Prefs) : DebridService(), DeviceLinkable, KeyLin
         changedAt = System.currentTimeMillis()
         val r = if (item.id.startsWith("u:")) Http.postJson("${api}usenet/controlusenetdownload", JSONObject().put("usenet_id", id).put("operation", "delete").toString(), auth())
         else Http.postJson("${api}torrents/controltorrent", JSONObject().put("torrent_id", id).put("operation", "delete").toString(), auth())
-        return r.obj()?.optBoolean("success") == true
+        val o = r.obj()
+        return o?.optBoolean("success") == true || r.code == 404 || o?.str("error")?.contains("NOT_FOUND") == true
     }
 
     override suspend fun keepInCloud(source: Source): Boolean {
@@ -648,11 +671,16 @@ class TorBox(private val prefs: Prefs) : DebridService(), DeviceLinkable, KeyLin
     /** Sends the NZB to TorBox, waits for its files and returns a playable link to the right one. */
     suspend fun resolveNzb(link: String, name: String, q: ScrapeQuery): String? {
         changedAt = System.currentTimeMillis()
-        val before = listIds("usenet/mylist")
-        val created = Http.postForm("${api}usenet/createusenetdownload", listOf("link" to link, "name" to name), auth(), timeoutSec = 30)
-            .obj()?.optJSONObject("data") ?: return null
-        val id = listOf("usenetdownload_id", "usenet_id", "id").firstNotNullOfOrNull { k -> created.optLong(k, -1).takeIf { it > 0 } } ?: return null
+        val before = listIds("usenet")
+        var added: Long? = null
         try {
+            withContext(NonCancellable) {
+                val created = Http.postForm("${api}usenet/createusenetdownload", listOf("link" to link, "name" to name), auth(), timeoutSec = 30)
+                    .obj()?.optJSONObject("data")
+                added = listOf("usenetdownload_id", "usenet_id", "id").firstNotNullOfOrNull { k -> created?.optLong(k, -1)?.takeIf { it > 0 } }
+                added?.let { TempItems.using(this@TorBox, "u:$it"); noteTemp(prefs, before, "u:$it", name, "") }
+            }
+            val id = added ?: return null
             var files: List<JSONObject> = emptyList()
             for (i in 0 until 60) {
                 val item = Http.get("${api}usenet/mylist?id=$id&bypass_cache=true", auth()).obj()?.let { o ->
@@ -668,7 +696,7 @@ class TorBox(private val prefs: Prefs) : DebridService(), DeviceLinkable, KeyLin
             return r?.str("data")
         } finally {
             // Same as torrents: off your list again once the link is made, unless it was already there.
-            if (id !in before) runCatching { deleteUsenet(id) }
+            added?.let { TempItems.finish(prefs, this, "u:$it") }
         }
     }
 }
@@ -752,7 +780,7 @@ class Offcloud(private val prefs: Prefs) : DebridService(), DeviceLinkable, KeyL
         val o = Http.postJson(url("cloud"), body, auth()).obj() ?: return null
         val requestId = o.str("requestId")
         val ours = requestId != null && requestId !in before
-        val link = runCatching { cloudLink(o, requestId, q) }.getOrNull()
+        val link = runCatching { cloudLink(o, requestId, q, source) }.getOrNull()
         if (ours) {
             if (link == null) runCatching { removeFromCloud(requestId!!) }
             // Add packs to cloud keeps a pack; anything else is taken off when the player closes.
@@ -761,15 +789,15 @@ class Offcloud(private val prefs: Prefs) : DebridService(), DeviceLinkable, KeyL
         return link
     }
 
-    private suspend fun cloudLink(o: JSONObject, requestId: String?, q: ScrapeQuery): String? {
+    private suspend fun cloudLink(o: JSONObject, requestId: String?, q: ScrapeQuery, source: Source): String? {
         if (o.optString("status") != "downloaded") return null
         requestId ?: return null
         val explore = Http.get(url("cloud/explore/$requestId"), auth()).arr()
         if (explore == null || explore.length() == 0) return o.str("url")
         val links = (0 until explore.length()).map { explore.optString(it) }.filter { it.startsWith("http") }
-        return FilePick.pick(links, { java.net.URLDecoder.decode(it.substringAfterLast('/'), "UTF-8") }, { 0L }, q)
+        return FilePick.pick(links, { java.net.URLDecoder.decode(it.substringAfterLast('/'), "UTF-8") }, { 0L }, q, source)
             ?.also { f -> com.adamsbuilds.valflix.player.DiscLanguages.find(links, { java.net.URLDecoder.decode(it.substringAfterLast('/'), "UTF-8") }, f) { it } }
-            ?: links.firstOrNull { FilePick.isVideo(it) }
+            ?: links.firstOrNull { FilePick.isVideo(it) }.takeIf { !q.isMovie || links.count { l -> FilePick.isVideo(l) } <= 1 }
     }
 
     /** A cached torrent's files without adding anything to your cloud. */
@@ -779,7 +807,7 @@ class Offcloud(private val prefs: Prefs) : DebridService(), DeviceLinkable, KeyL
         val files = (r.arr() ?: r.obj()?.optJSONArray("files") ?: r.obj()?.optJSONArray("data"))?.objects().orEmpty()
             .filter { it.str("url")?.startsWith("http") == true }
         if (files.isEmpty()) return null
-        val f = FilePick.pick(files, { it.str("filename") ?: it.str("fileName") ?: it.optString("url").substringAfterLast('/') }, { it.optLong("size") }, q)
+        val f = FilePick.pick(files, { it.str("filename") ?: it.str("fileName") ?: it.optString("url").substringAfterLast('/') }, { it.optLong("size") }, q, source)
             ?: return null
         return f.str("url")?.replace(" ", "%20")
     }
