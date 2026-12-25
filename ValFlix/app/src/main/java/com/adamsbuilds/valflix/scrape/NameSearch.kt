@@ -61,7 +61,7 @@ object NameSearch {
     /** The release starts with the title (or an alias), after any [Group] tags. */
     fun titleMatches(release: String, q: ScrapeQuery): Boolean {
         val r = clean(release.replace(leadingTags, "").replace(sitePrefix, "").replace(leadingTags, ""))
-        val titles = (listOf(q.title) + q.aliases).map(::clean).filter { it.isNotBlank() }.distinct()
+        val titles = (listOf(q.title) + q.aliases + q.names).map(::clean).filter { it.isNotBlank() }.distinct()
         return titles.any { t ->
             val noThe = t.removePrefix("the ")
             r == t || r.startsWith("$t ") || r == noThe || r.startsWith("$noThe ")

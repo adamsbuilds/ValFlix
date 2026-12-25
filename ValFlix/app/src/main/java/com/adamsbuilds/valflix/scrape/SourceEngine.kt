@@ -8,6 +8,7 @@ import com.adamsbuilds.valflix.debrid.DebridService
 import com.adamsbuilds.valflix.debrid.TorBox
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 data class ScrapeResult(
@@ -35,6 +36,8 @@ class SourceEngine(
     val scrapers: Scrapers,
     private val debrids: List<DebridService>,
     private val torbox: TorBox,
+    /** Shows TMDb finds for a name (from a year when it's not 0), by any name they have; null when it couldn't be asked. */
+    private val showsNamed: suspend (String, Int) -> List<Pair<Int, String>>? = { _, _ -> null },
     /** Whether a movie (TMDb id) is out at home yet; null when not known ([com.adamsbuilds.valflix.ui.Watchable]). */
     private val outAtHome: suspend (Int) -> Boolean? = { null },
 ) {
@@ -94,6 +97,54 @@ class SourceEngine(
         return found.sortedWith(compareBy<Source> { it.qualityRank }.thenByDescending { it.sizeGb })
     }
 
+    private val background = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+
+    /**
+     * Results whose name isn't plainly this show's: TMDb is asked what those names are. Same show ("Shingeki no Kyojin"),
+     * another one ("24"), or it can't say (left as they are). Answers are kept; new ones get about a second, and
+     * whatever comes later is there for the next search.
+     */
+    private suspend fun whichShows(found: List<Source>, q: ScrapeQuery): Map<ShowTitle.Fit, Int> {
+        if (q.isMovie || q.tmdbId <= 0) return emptyMap()
+        val ask = found.map { it.fit }.filter { it.title.isNotBlank() && (it.level == ShowTitle.HALF || it.level >= ShowTitle.DOUBTFUL) }
+            .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }.take(16)
+        if (ask.isEmpty()) return emptyMap()
+        fun key(f: ShowTitle.Fit) = "${q.tmdbId}|${f.title}|${f.year}|${f.level}"
+        val kept = synchronized(showLock) { runCatching { org.json.JSONObject(prefs.str("show.names")) }.getOrDefault(org.json.JSONObject()) }
+        val out = java.util.concurrent.ConcurrentHashMap<ShowTitle.Fit, Int>()
+        ask.forEach { f -> kept.optInt(key(f), -1).takeIf { it >= 0 }?.let { out[f] = it } }
+        val left = ask.filter { it !in out }
+        if (left.isNotEmpty()) {
+            val asking = background.launch {
+                left.map { f ->
+                    launch {
+                        runCatching {
+                            var shows = showsNamed(f.title, f.year)
+                            if (shows != null && shows.isEmpty() && f.year > 0) shows = showsNamed(f.title, 0)
+                            if (shows != null) out[f] = ShowTitle.decide(f, q.tmdbId, shows)
+                        }
+                    }
+                }.forEach { it.join() }
+                // Only clear answers are kept; the rest are asked again another day.
+                val clear = left.filter { out[it] == ShowTitle.OK || out[it] == ShowTitle.OTHER }
+                if (clear.isNotEmpty()) synchronized(showLock) {
+                    val o = runCatching { org.json.JSONObject(prefs.str("show.names")) }.getOrDefault(org.json.JSONObject())
+                    clear.forEach { o.put(key(it), out[it]) }
+                    while (o.length() > 400) o.remove(o.keys().next())
+                    prefs.set("show.names", o.toString())
+                }
+            }
+            withTimeoutOrNull(1_200L) { asking.join() }
+        }
+        val answers = HashMap(out)
+        fun list(level: Int) = answers.filterValues { it == level }.keys.joinToString { "\"${it.title}\"" + if (it.year > 0) " ${it.year}" else "" }.take(200).ifBlank { "none" }
+        val open = ask.filter { (answers[it] ?: it.level).let { l -> l != ShowTitle.OK && l != ShowTitle.OTHER } }
+        AppLog.i("search", "names checked on TMDb: this show: ${list(ShowTitle.OK)} · another show: ${list(ShowTitle.OTHER)} · not sure: " +
+            open.joinToString { "\"${it.title}\"" }.take(200).ifBlank { "none" })
+        return answers
+    }
+    private val showLock = Any()
+
     private val collectionName = Regex("""(?i)(?<![a-z])(collection|trilogy|duology|quadrilogy|pentalogy|saga|anthology|complete|boxset|box set|\d+\s?(movies|films))(?![a-z])""")
 
     /** A movie release whose name starts with a different title, or has a year more than one off (collections aside). */
@@ -135,9 +186,12 @@ class SourceEngine(
                 cachedOn = same.flatMap { it.cachedOn }.toSet(),
                 alsoFrom = (same[0].alsoFrom + same.drop(1).flatMap { it.providers }).distinct() - same[0].provider,
                 sizeGb = same.firstOrNull { it.sizeGb > 0 }?.sizeGb ?: 0.0,
+                fit = same.minByOrNull { it.fit.level }!!.fit,
                 pack = if (q.isMovie && same.any { it.pack == Collections.PACK }) Collections.PACK else same[0].pack,
             )
         }
+        // Alongside the cache checks, so it holds nothing up.
+        val named = async { whichShows(found, q) }
         val hashes = found.filter { !it.isDirect && it.kind == SourceKind.TORRENT }.map { it.hash }
         val nzbs = found.filter { it.kind == SourceKind.NZB }.map { it.hash }
         val nzbCached = async {
@@ -149,7 +203,8 @@ class SourceEngine(
         }.associate { it.await() }
         val usenetReady = nzbCached.await()
 
-        val withCache = found.map { s ->
+        val shows = named.await()
+        val withCache = found.map { shows[it.fit]?.let { level -> it.copy(fit = it.fit.copy(level = level)) } ?: it }.map { s ->
             val on = if (s.kind == SourceKind.NZB) (if (s.hash in usenetReady) setOf(torbox.id) else emptySet())
             // The debrids' own checks, plus what the user's add-ons marked as cached on a linked debrid.
             else cacheMaps.filterValues { s.hash in it }.keys + s.cachedOn.filter { id -> linked.any { it.id == id } }
@@ -176,6 +231,7 @@ class SourceEngine(
                 everything -> null
                 // A movie result that's plainly another title or year (scrapers mix some in).
                 otherTitle(s, q) -> "another title or year"
+                s.fit.level == ShowTitle.OTHER -> "another show"
                 !prefs.show3d && "3D" in s.tags -> "3D"
                 !prefs.showTrailers -> Extras.trailerReason(s.name, titles, s.sizeGb, q.isMovie)?.let { "trailer ($it)" }
                 else -> null
@@ -193,6 +249,9 @@ class SourceEngine(
             "(${withinSize.count { it.quality in lowQualities && !prefs.qualityEnabled(it.quality) }} found), not autoplayed")
         withinSize.filter { it.pack == Collections.PACK }.takeIf { it.isNotEmpty() }?.let { c ->
             AppLog.i("search", "movie collections, below single files: ${c.size} (e.g. ${c.first().name.take(70)})")
+        }
+        withinSize.filter { !it.sureTitle && it.fit.level != ShowTitle.OTHER }.takeIf { it.isNotEmpty() }?.let { c ->
+            AppLog.i("search", "might be another show, at the bottom: ${c.size} (e.g. ${c.first().name.take(70)})")
         }
         val filtered = withinSize.filter {
             (everything || prefs.qualityEnabled(it.quality) || (theaterOnly && it.quality in lowQualities)) && it.hash !in extras
@@ -259,7 +318,7 @@ class SourceEngine(
     /** A source's place in the order, worked out once (see [sort]). */
     private class SortKey(
         val s: Source, val cloud: Int, val playable: Boolean, val unwanted: Int, val unsupported: Int,
-        val dub: Int, val audio: Int, val codec: Int, val hdr: Int, val service: Int, val collection: Int,
+        val dub: Int, val audio: Int, val codec: Int, val hdr: Int, val service: Int, val collection: Int, val doubt: Int,
     )
 
     /**
@@ -296,10 +355,13 @@ class SourceEngine(
                 service = if (order.isEmpty()) 0 else serviceRank(s, order),
                 // Several movies in one torrent: below the single files (of the same quality, sorting by quality).
                 collection = if (s.pack == Collections.PACK) 1 else 0,
+                // A name that might be another show's: below the sure ones, whatever their quality.
+                doubt = if (s.sureTitle) 0 else 1,
             )
         }
         val playable = compareBy<SortKey> { it.cloud }
             .thenByDescending { it.playable }
+            .thenBy { it.doubt }
             .thenBy { it.unwanted }
             .thenBy { it.unsupported }
         val cachedFirst = if (preference.isBlank()) playable else playable.thenBy { it.dub }

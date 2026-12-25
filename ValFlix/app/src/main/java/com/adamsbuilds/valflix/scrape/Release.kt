@@ -144,12 +144,16 @@ data class Source(
      * and on every torrent row when Group sources is off (one row per debrid).
      */
     val pinned: String? = null,
+    /** Shows: whether the name is really this show's ([ShowTitle]). */
+    val fit: ShowTitle.Fit = ShowTitle.Fit(ShowTitle.OK),
 ) {
     /** Identifies the row: the same torrent can be one row per debrid when it's pinned. */
     val key: String get() = if (pinned != null) "$hash@$pinned" else hash
 
     /** Every scraper that found it, the one it's listed under first. */
     val providers: List<String> get() = listOf(provider) + alsoFrom
+    /** Shows: named as this show, or at least not as if it were another. */
+    val sureTitle: Boolean get() = fit.level < ShowTitle.DOUBTFUL
     /** Plays without a debrid service. */
     val isDirect: Boolean get() = directUrl != null || kind == SourceKind.EASYNEWS
     val magnet: String get() = "magnet:?xt=urn:btih:$hash&dn=" + java.net.URLEncoder.encode(name, "UTF-8")

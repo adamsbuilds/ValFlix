@@ -23,14 +23,14 @@ fun scrapeQueryFor(details: Details, episode: Episode?, imdbOverride: String? = 
     val item = details.item
     val year = item.year.take(4).toIntOrNull() ?: 0
     if (item.type == MediaType.MOVIE) {
-        return ScrapeQuery(imdb, true, title = item.title, year = year, aliases = details.altTitles, isAnime = details.isAnime, tmdbId = item.id, originalLanguage = details.originalLanguage)
+        return ScrapeQuery(imdb, true, title = item.title, year = year, aliases = details.altTitles, names = details.allNames, isAnime = details.isAnime, tmdbId = item.id, originalLanguage = details.originalLanguage)
     }
     val s = episode?.season ?: 1
     val e = episode?.number ?: 1
     // Count from the very first episode (anime releases often number this way).
     val before = details.seasons.filter { it.number in 1 until s }.sumOf { it.episodeCount }
     return ScrapeQuery(
-        imdb, false, s, e, title = item.title, year = year, aliases = details.altTitles,
+        imdb, false, s, e, title = item.title, year = year, aliases = details.altTitles, names = details.allNames,
         absoluteEpisode = if (s >= 1) before + e else null, isAnime = details.isAnime, tmdbId = item.id,
         originalLanguage = details.originalLanguage,
     )

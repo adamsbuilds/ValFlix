@@ -210,7 +210,9 @@ fun SourcesScreen(
         val q = query ?: return
         val playable = result?.sources?.filter { (it.isDirect || it.cachedOn.isNotEmpty()) && it.key !in failed }.orEmpty()
         // Autoplay's own limits (quality, size); the list keeps everything else.
-        val candidates = playable.filter { engine.fitsAutoplay(it, q) }
+        // One that might be another show isn't played by itself while there are sure ones.
+        val sure = playable.any { !it.isDirect && it.sureTitle }
+        val candidates = playable.filter { engine.fitsAutoplay(it, q) && (!sure || it.sureTitle) }
         if (candidates.isEmpty() && playable.isNotEmpty() && result?.partial != true) {
             autoIndex = -1
             tvStatic = false
@@ -251,7 +253,7 @@ fun SourcesScreen(
             autoIndex = -1
             // Only your cloud was in so far: try the scrapers' sources when they arrive (or now, if they're in).
             if (result?.partial == true) { autoplayWaiting = true; return@launch }
-            val more = result?.sources?.filter { (it.isDirect || it.cachedOn.isNotEmpty()) && it.key !in failed && engine.fitsAutoplay(it, q) }.orEmpty()
+            val more = result?.sources?.filter { (it.isDirect || it.cachedOn.isNotEmpty()) && it.key !in failed && engine.fitsAutoplay(it, q) && (!sure || it.sureTitle) }.orEmpty()
             if (more.any { m -> candidates.none { it.key == m.key } }) { runAutoplay(0); return@launch }
             tvStatic = false
             Toast.makeText(context, "None of the sources would play. Pick one from the list to see what's wrong.", Toast.LENGTH_LONG).show()

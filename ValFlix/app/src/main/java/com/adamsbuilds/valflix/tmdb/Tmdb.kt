@@ -103,6 +103,8 @@ data class Details(
     val originalLanguage: String = "",
     /** Other names in Latin letters (romaji, the US title…), for scrapers that search by name. */
     val altTitles: List<String> = emptyList(),
+    /** Every name TMDb has for it in Latin letters, to recognize releases by (searches only use [altTitles]). */
+    val allNames: List<String> = emptyList(),
     /** A show's newest aired episode and its next scheduled one, as TMDb has them. */
     val lastAired: AirMark? = null,
     val nextAiring: AirMark? = null,
@@ -605,6 +607,13 @@ class Tmdb(private val prefs: Prefs) {
                     list.sortedBy { if (it.optString("iso_3166_1") in setOf("US", "GB", "JP")) 0 else 1 }.map { it.optString("title") })
                     .map { it.trim() }.filter { t -> t.isNotBlank() && t.all { c -> c.code < 0x250 || c == '’' } && !t.equals(item.title, true) }
                     .distinctBy { it.lowercase() }.take(4)
+            },
+            allNames = run {
+                val alt = json.optJSONObject("alternative_titles")
+                val list = (alt?.optJSONArray("titles") ?: alt?.optJSONArray("results"))?.objects().orEmpty().map { it.optString("title") }
+                (listOfNotNull(json.str("original_title") ?: json.str("original_name")) + list)
+                    .map { it.trim() }.filter { t -> t.isNotBlank() && t.none { c -> c.isLetter() && c.code >= 0x250 && c.code !in 0x1E00..0x1EFF } && !t.equals(item.title, true) }
+                    .distinctBy { it.lowercase() }
             },
             lastAired = if (type == MediaType.TV) lastOut(id, airMark(json.optJSONObject("last_episode_to_air"))) else null,
             nextAiring = airMark(json.optJSONObject("next_episode_to_air"))?.takeIf { (it.season to it.episode) !in earlyDates(id) },

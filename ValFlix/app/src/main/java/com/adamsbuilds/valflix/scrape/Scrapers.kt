@@ -24,6 +24,8 @@ data class ScrapeQuery(
     val year: Int = 0,
     /** Other names it's released under (e.g. the original Japanese title in romaji). */
     val aliases: List<String> = emptyList(),
+    /** Every other name TMDb has for it: for recognizing results, not for searching. */
+    val names: List<String> = emptyList(),
     /** Episode number counted from the start of the show, as anime releases often use. */
     val absoluteEpisode: Int? = null,
     val isAnime: Boolean = false,
@@ -326,6 +328,8 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
                 cachedOn = h.cachedHint,
                 urlHash = h.urlHash,
                 urlDebrid = h.urlDebrid,
+                // A direct link's name is its server's own; one through a debrid is a release name like any other.
+                fit = if (h.directUrl == null || h.urlHash != null) ShowTitle.look(h.name, h.torrent, q) else ShowTitle.Fit(ShowTitle.OK),
             )
         }
     }
@@ -340,7 +344,7 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
             val pack = nameMatch(h.name, q)?.let { if (Collections.isCollection(h.name, q)) Collections.PACK else it } ?: return@mapNotNull null
             Source(
                 hash = h.hash, name = h.name, provider = provider, sizeGb = h.sizeGb, seeders = h.seeders,
-                quality = Release.quality(h.name), tags = Release.tags(h.name), pack = pack,
+                quality = Release.quality(h.name), tags = Release.tags(h.name), pack = pack, fit = ShowTitle.look(h.name, "", q),
             )
         }
     }
