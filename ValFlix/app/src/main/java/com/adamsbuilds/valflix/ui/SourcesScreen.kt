@@ -143,6 +143,8 @@ fun SourcesScreen(
     var resumeTried by remember { mutableStateOf(false) }
     /** The player has the link made before the search was done. */
     var resumeLaunched by remember { mutableStateOf(false) }
+    /** ValFlix's own player was opened from here and hasn't come back yet. */
+    var playerOpened by remember { mutableStateOf(false) }
     // Loading page: covers this screen while Autoplay works, and goes the moment you'd need the list
     // (nothing fits, nothing plays, autoplay gives up, OK pressed on it, or you're back from a film).
     var tvStatic by remember {
@@ -163,6 +165,9 @@ fun SourcesScreen(
     }
 
     fun startPlayer(url: String, auto: Boolean = false, src: Source? = null) {
+        PlaybackEvents.lastFailedUrl = null
+        PlaybackSession.wantsList = false
+        playerOpened = graph.prefs.playerMode == 0 || graph.prefs.playerMode == 2 && auto
         // What the player's Sources button offers: everything here that plays right away.
         PlaybackSession.sources = (pickedFrom ?: result?.sources).orEmpty().filter { (it.isDirect || it.cachedOn.isNotEmpty()) && it.key !in failed }
         PlaybackSession.query = query
@@ -346,6 +351,16 @@ fun SourcesScreen(
                     nav.back()
                     return@LifecycleEventObserver
                 }
+            }
+            // The player went some other way (ValFlix was opened again from outside while it was in the background):
+            // the same, you're not left on a list you never opened. If something failed, or you asked for it, the list is what you need.
+            val opened = playerOpened
+            playerOpened = false
+            if (opened && startedAutomatically && PlaybackEvents.lastFailedUrl == null && !PlaybackSession.wantsList) {
+                resolveJob?.cancel()
+                autoLaunchedUrl = null
+                nav.back()
+                return@LifecycleEventObserver
             }
             val launched = autoLaunchedUrl ?: return@LifecycleEventObserver
             autoLaunchedUrl = null

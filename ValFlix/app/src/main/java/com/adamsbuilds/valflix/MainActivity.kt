@@ -93,6 +93,29 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * ValFlix opened again while it's already running, with this as a second copy on top (some launchers do that).
+     * From its icon: this one goes, and what was there shows again, a paused video too. For a title or a search
+     * (TV home rows, voice): handed to the first copy, which closes a player left open over it.
+     */
+    private fun secondCopy(): Boolean {
+        if (isTaskRoot) return false
+        val ours = runCatching {
+            (getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager).appTasks
+                .any { @Suppress("DEPRECATION") (it.taskInfo.id == taskId) && it.taskInfo.baseActivity?.className == MainActivity::class.java.name }
+        }.getOrDefault(true)
+        com.adamsbuilds.valflix.core.AppLog.i("app", "opened again while already running (${intent.action?.substringAfterLast('.')}${if (ours) "" else ", inside another app"})")
+        finish()
+        // A title or search goes to the first copy; opened inside another app's own screens, it moves to ValFlix's.
+        if (intent.action != android.content.Intent.ACTION_MAIN) runCatching {
+            startActivity(android.content.Intent(intent).setClass(this, MainActivity::class.java).setFlags(
+                android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        } else if (!ours) runCatching {
+            startActivity(android.content.Intent(intent).setClass(this, MainActivity::class.java).setFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        return true
+    }
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         com.adamsbuilds.valflix.tv.Launch.handle(intent)
@@ -125,6 +148,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (secondCopy()) return
         WindowCompat.setDecorFitsSystemWindows(window, false)
         com.adamsbuilds.valflix.tv.Launch.handle(intent)
         graph.updater.noteStart(intent)
