@@ -1,0 +1,11 @@
+start -> 391..463 of 1080
+down (cast) -> 562..690 of 1080
+down (collection button) -> 9..78 of 1080
+down (collection films) -> 147..324 of 1080
+down (More Like This) -> 327..504 of 1080
+down (More info) -> 810..879 of 1080
+up (More Like This) -> 327..504 of 1080
+up (collection films) -> 147..324 of 1080
+up (collection button) -> 9..78 of 1080
+up (cast) -> 124..252 of 1080
+up (Play) -> 391..463 of 1080
