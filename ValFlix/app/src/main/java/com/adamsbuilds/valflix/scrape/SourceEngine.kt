@@ -166,6 +166,10 @@ class SourceEngine(
         SortPriority.fitsAutoplay(s, prefs.autoplayMaxQuality, prefs.autoplaySizeGb(q.isMovie)) &&
             unwantedRank(s, wantedLanguages(q.originalLanguage), AvoidWords.parse(prefs.avoidWords)) == 0
 
+    /** Left out of Autoplay for its size or quality limit, and nothing else. */
+    fun overAutoplayLimit(s: Source, q: ScrapeQuery): Boolean =
+        prefs.qualityEnabled(s.quality) && !SortPriority.fitsAutoplay(s, prefs.autoplayMaxQuality, prefs.autoplaySizeGb(q.isMovie))
+
     /**
      * [everything]: "Choose source (show everything)" from a card's menu, for this one search: no
      * size limits, quality switches, best-of-each-quality cut, or hidden 3D/trailers.

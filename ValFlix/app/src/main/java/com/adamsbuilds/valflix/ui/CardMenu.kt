@@ -4,10 +4,14 @@ import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -21,6 +25,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -232,27 +237,62 @@ private fun CloudFileMenu(item: MediaItem, onRemove: () -> Unit) {
     }
 }
 
-/** Remove from cloud (a card in a Library cloud row): deletes it from that debrid account. */
+/** Remove from cloud (a card in a Library cloud row): deletes it from that debrid account, asking which copy when there are several. */
 @Composable
 private fun RemoveFromCloudDialog(item: MediaItem, debrid: String) {
     val context = LocalContext.current
     val graph = context.graph
     val cloud = graph.sources.cloud
     val d = cloud.service(debrid) ?: run { CardMenu.close(); return }
+    // As it was when this opened: a cloud read meanwhile mustn't change what's being confirmed.
+    val copies = remember(item, debrid) { cloud.copies(debrid, item) }
+    var picked by remember(item, debrid) { mutableStateOf(copies.takeIf { it.size < 2 }) }
+    val chosen = picked
+    if (chosen == null) { PickCopyDialog(item, d.name, copies, onPick = { picked = it }); return }
+    val name = chosen.singleOrNull()?.takeIf { copies.size > 1 }?.name ?: item.title
     ConfirmDialog(
         title = "Remove from ${d.name} cloud?",
-        message = "\"${item.title}\" will be deleted from your ${d.name} account" + if (item.id > 0) " (every file of it there)." else ".",
-        confirm = "Remove",
+        message = "\"$name\" will be deleted from your ${d.name} account" + when {
+            chosen.size > 1 -> " (all ${chosen.size} copies)."
+            item.id > 0 -> " (every file in it)."
+            else -> "."
+        },
+        confirm = if (chosen.size > 1) "Remove all" else "Remove",
         onConfirm = {
             CardMenu.close()
             background.launch {
-                val ok = cloud.remove(d, item)
+                val ok = cloud.remove(d, chosen)
                 UiCache.clear()
                 Toast.makeText(context, if (ok) "Removed from your ${d.name} cloud" else "${d.name} didn't remove it. Try again later.", Toast.LENGTH_LONG).show()
             }
         },
         onDismiss = { CardMenu.close() },
     )
+}
+
+/** Which copy of a title to remove: each by its name in the cloud, with how many videos and how big. */
+@Composable
+private fun PickCopyDialog(item: MediaItem, debrid: String, copies: List<com.adamsbuilds.valflix.debrid.CloudItem>, onPick: (List<com.adamsbuilds.valflix.debrid.CloudItem>) -> Unit) {
+    val l = LocalLayout.current
+    val firstFocus = remember { FocusRequester() }
+    VfDialog(onDismiss = { CardMenu.close() }) {
+        Text("Remove which copy?", color = VF.Text, fontSize = l.pageTitle * 0.75f, fontWeight = FontWeight.Bold)
+        Text("${item.title}: ${copies.size} copies in your $debrid cloud", color = VF.TextDim, fontSize = l.meta, maxLines = 2)
+        Spacer(Modifier.height(14.dp))
+        Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState()).padding(6.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            copies.forEachIndexed { i, c ->
+                Focusable(onClick = { onPick(listOf(c)) }, focusRequester = if (i == 0) firstFocus else null, shape = RoundedCornerShape(12.dp), scale = 1.02f, ring = false) { focused ->
+                    Column(Modifier.fillMaxWidth().background(if (focused) Color.White else Color.White.copy(alpha = 0.14f)).padding(horizontal = 16.dp, vertical = 9.dp)) {
+                        Text(c.name, color = if (focused) Color.Black else VF.Text, fontSize = l.button, fontWeight = FontWeight.SemiBold, maxLines = 2)
+                        if (c.summary.isNotBlank()) Text(c.summary, color = if (focused) Color.DarkGray else VF.TextDim, fontSize = l.small, maxLines = 1)
+                    }
+                }
+            }
+            PillButton("Remove all ${copies.size}", onClick = { onPick(copies) })
+            PillButton("Cancel", onClick = { CardMenu.close() })
+        }
+        RequestFocusOnce(firstFocus)
+    }
 }
 
 /**
@@ -509,7 +549,7 @@ private fun TitleMenu(t: CardMenu.Target, onAddToList: () -> Unit, onRate: () ->
                 if (row.sortKey != null) PillButton("Sort By", onClick = onSortBy)
             }
             // Cards that skip the details page still get there from here.
-            if (t.context.direct || (t.context.cloud != null && item.id > 0)) PillButton(if (item.type == MediaType.TV) "Go to show" else "Go to movie", onClick = {
+            if (t.context.direct || (t.context.cloud != null && item.id > 0 && item.type == MediaType.MOVIE)) PillButton(if (item.type == MediaType.TV) "Go to show" else "Go to movie", onClick = {
                 CardMenu.close()
                 nav.open(item)
             })

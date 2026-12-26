@@ -36,10 +36,19 @@ data class CloudItem(
     val bytes: Long,
     val files: List<CloudFile>? = null,
     val hash: String? = null,
-)
+) {
+    /** "25 videos · 48.1 GB", to tell copies apart (what isn't known is left out). */
+    val summary: String get() {
+        val videos = files?.count { FilePick.isVideo(it.path) } ?: 0
+        return listOfNotNull(
+            if (videos > 0) "$videos video" + (if (videos == 1) "" else "s") else null,
+            if (bytes > 0) "%.1f GB".format(bytes / 1_073_741_824.0) else null,
+        ).joinToString(" · ")
+    }
+}
 
-/** Where a cloud source plays from: one file of one item in one debrid. */
-data class CloudRef(val service: String, val itemId: String, val fileId: String, val path: String, val link: String? = null)
+/** Where a cloud source plays from: one file of one item ([item] is its name) in one debrid. */
+data class CloudRef(val service: String, val itemId: String, val fileId: String, val path: String, val link: String? = null, val item: String = "")
 
 /**
  * Your debrid accounts' own files (Settings › Sources › Scrape debrid cloud):
@@ -63,7 +72,7 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
 
     /** What's in one debrid's cloud, kept [maxAgeMs]. */
     suspend fun items(d: DebridService, maxAgeMs: Long = 5 * 60_000L): List<CloudItem> {
-        fun fresh() = lists[d.id]?.takeIf { System.currentTimeMillis() - it.first < maxAgeMs }?.second
+        fun fresh() = lists[d.id]?.takeIf { System.currentTimeMillis() - it.first < maxAgeMs }?.second?.let { left(d, it) }
         fresh()?.let { return it }
         return locks.getOrPut(d.id) { Mutex() }.withLock {
             fresh() ?: run {
@@ -73,12 +82,13 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
                     catch (e: Exception) { AppLog.w("cloud", "${d.name}: ${e.message}"); null }
                 if (got == null) {
                     AppLog.w("cloud", "${d.name}: couldn't read your cloud")
-                    lists[d.id]?.second.orEmpty()
+                    left(d, lists[d.id]?.second.orEmpty())
                 } else {
-                    AppLog.i("cloud", "${d.name}: ${got.size} items in your cloud")
+                    val late = got.size - left(d, got).size
+                    AppLog.i("cloud", "${d.name}: ${got.size - late} items in your cloud" + if (late > 0) " ($late removed but still on its list)" else "")
                     // Not kept when the cloud changed during the read: the next read gets the new list.
                     if ((generation[d.id] ?: 0) == gen) lists[d.id] = System.currentTimeMillis() to got
-                    got
+                    left(d, got)
                 }
             }
         }
@@ -92,6 +102,16 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
         generation.merge(id, 1, Int::plus)
     }
     private val generation = ConcurrentHashMap<String, Int>()
+
+    /**
+     * "<debrid>:<item id>" -> when ValFlix removed it. TorBox's list can still have an item for a while after
+     * it's deleted, which looked as if nothing had been removed: it's left out from here on whatever the list says.
+     */
+    private val gone = ConcurrentHashMap<String, Long>()
+    private fun left(d: DebridService, items: List<CloudItem>): List<CloudItem> {
+        val since = System.currentTimeMillis() - 15 * 60_000L
+        return items.filterNot { (gone["${d.id}:${it.id}"] ?: 0L) > since }
+    }
 
     // ---------------------------------------------------------------- Scraping
 
@@ -135,7 +155,7 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
                 tags = (Release.tags(base) + Release.tags(item.name)).distinct(),
                 cachedOn = setOf(d.id),
                 pinned = d.id,
-                cloud = CloudRef(d.id, item.id, file.id, file.path, file.link),
+                cloud = CloudRef(d.id, item.id, file.id, file.path, file.link, item.name),
             )
         }
         return out.distinctBy { it.hash }
@@ -156,7 +176,8 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
     suspend fun keep(d: DebridService, source: Source, why: String = "added", q: ScrapeQuery? = null): Boolean {
         // Known for sure from now on: what it's of, whatever it's named.
         q?.let { learn(d.id, null, source.hash, it, listOfNotNull(it.season?.let { s -> it.episode?.let { e -> "$s:$e" } })) }
-        if (items(d).any { it.hash != null && it.hash.equals(source.hash, true) }) {
+        val before = items(d)
+        if (before.any { it.hash != null && it.hash.equals(source.hash, true) }) {
             AppLog.i("cloud", "${d.name}: already in your cloud: ${source.name.take(100)}")
             return true
         }
@@ -165,7 +186,13 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
         d.lastCloudError = null
         val ok = runCatching { d.keepInCloud(source) }.getOrDefault(false)
         AppLog.i("cloud", "${d.name}: ${if (why == "added") "" else "$why "}${if (ok) "kept in your cloud" else "couldn't be added" + (d.lastCloudError?.let { " ($it)" } ?: "")}: ${source.name.take(100)}")
-        if (ok) changedNow(d)
+        if (ok) {
+            // One that was removed and is added again could come back under the same id (some ids are a folder's name):
+            // what was removed here is shown again a minute from now if it's still listed (straight away outside TorBox).
+            val soon = if (d.id == "tb") System.currentTimeMillis() - 14 * 60_000L else 0L
+            gone.keys.filter { it.startsWith("${d.id}:") }.forEach { k -> gone.computeIfPresent(k) { _, at -> minOf(at, soon) } }
+            if (d.id in source.cachedOn) addedNow(d, source.hash, before.map { it.id }.toSet()) else changedNow(d)
+        }
         // Not cached there: it downloads first, and you're told when it's ready (Tell me when cloud downloads finish).
         if (ok && d.id !in source.cachedOn) CloudWatch.watch(prefs.appContext, prefs, d, source, q)
         return ok
@@ -203,13 +230,14 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
         val (ref, eps) = known(debrid, item) ?: return false
         if (ref.second != q.tmdbId || ref.first != (if (q.isMovie) MediaType.MOVIE else MediaType.TV)) return false
         if (q.isMovie || eps.isEmpty()) return true
-        return eps.any { it == "${q.season}:${q.episode}" || it == "${q.season}:*" || it == "*" || it == "?" }
+        // Its files too, so an episode with a cloud mark is always found.
+        return episodeMarks(item.files, CloudNames.guess(item.name), eps).any { it == "${q.season}:${q.episode}" || it == "${q.season}:*" || it == "*" || it == "?" }
     }
 
     /** The ledger's title and episodes for an item, when ValFlix knows it. */
     private fun known(debrid: String, item: CloudItem): Pair<Pair<MediaType, Int>, Set<String>>? {
         val l = ledger()
-        val v = l.optString("$debrid:${item.id}").ifBlank { item.hash?.let { l.optString("$debrid:#$it") }.orEmpty() }
+        val v = l.optString("$debrid:${item.id}").ifBlank { item.hash?.let { l.optString("$debrid:#${it.lowercase()}") }.orEmpty() }
         if (v.isBlank()) return null
         val (ref, eps) = v.split('|', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
         val type = if (ref.startsWith("tv:")) MediaType.TV else MediaType.MOVIE
@@ -236,8 +264,9 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
     fun hasEpisode(id: Int, season: Int, episode: Int): Boolean =
         shown().any { m -> m.shows[id]?.let { "*" in it || "$season:*" in it || "$season:$episode" in it } == true }
     fun has(item: MediaItem): Boolean = if (item.type == MediaType.MOVIE) hasMovie(item.id) else hasShow(item.id)
-    /** What of show [id] is in [debrid]'s cloud: "s:e", "s:*", "*" or "?" marks (empty when nothing). */
-    fun showMarks(debrid: String, id: Int): Set<String> = marks[debrid]?.shows?.get(id).orEmpty()
+    /** What a card in [debrid]'s cloud row stands for there: every copy of that title, or a file card's own item. */
+    fun copies(debrid: String, card: MediaItem): List<CloudItem> =
+        if (card.id < 0) listOfNotNull(raw[card.id]?.item) else titleItems[debrid]?.get("${card.type.path}:${card.id}").orEmpty()
 
     /** For reading a cloud again on its own after something ValFlix added or removed (set on start). */
     @Volatile private var marksTmdb: Tmdb? = null
@@ -257,6 +286,27 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
                 kotlinx.coroutines.delay(wait)
                 changedNow(d)
             }
+        }
+    }
+
+    /**
+     * Something cached was just added to [d]: read it until the new item is on its list. TorBox takes a few seconds
+     * to list it, and reading once straight away missed it (the old list then stayed for 5 minutes).
+     */
+    private fun addedNow(d: DebridService, hash: String, before: Set<String>) {
+        scope.launch {
+            for (wait in ADD_CHECKS) {
+                kotlinx.coroutines.delay(wait)
+                invalidate(d.id)
+                val now = runCatching { items(d) }.getOrDefault(emptyList())
+                // Lists without hashes: anything new.
+                val item = now.firstOrNull { it.hash != null && it.hash.equals(hash, true) }
+                    ?: now.takeIf { l -> l.none { it.hash != null } }?.firstOrNull { it.id !in before }
+                if (item != null) marksTmdb?.takeIf { prefs.cloudScrape }?.let { t -> runCatching { catalog(t, d) } }
+                // Listed a little before its files are: once more for those.
+                if (item != null && item.files?.isEmpty() != true) return@launch
+            }
+            AppLog.w("cloud", "${d.name}: the new item isn't on its list yet")
         }
     }
 
@@ -282,6 +332,11 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
         val out = HashSet<String>(ledgerEps)
         files.orEmpty().forEach { f ->
             CloudNames.guess(f.path)?.let { g -> if (g.season != null && g.episode != null) out += "${g.season}:${g.episode}" }
+        }
+        // "Berserk ep 02.mkv": the season is its folder's, else the pack's, when that's just one.
+        val packSeason = ledgerEps.mapNotNull { it.substringBefore(':').toIntOrNull() }.distinct().singleOrNull() ?: guess?.season
+        files.orEmpty().filter { FilePick.isVideo(it.path) }.forEach { f ->
+            CloudNames.looseEpisode(f.path)?.let { (s, e) -> (s ?: packSeason)?.let { out += "$it:$e" } }
         }
         if (out.isNotEmpty()) return out
         return when {
@@ -353,10 +408,10 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
         }
         // Cloud changed while this was being read: the newer read's answer counts, not this one.
         if ((generation[d.id] ?: 0) != gen) return cards
-        titleItems[d.id] = byTitle
+        val copiesBefore = titleItems.put(d.id, byTitle)?.mapValues { it.value.size }
         val before = marks.put(d.id, Marks(movies, shows))
         // Cards redraw only when a mark actually changed.
-        if (before == null || before.movies != movies || before.shows != shows) version++
+        if (before == null || before.movies != movies || before.shows != shows || copiesBefore != byTitle.mapValues { it.value.size }) version++
         val skipped = items(d).size - entries.size
         AppLog.i("cloud", "${d.name}: ${byTitle.size} titles and ${cards.count { it.id < 0 }} other videos in your cloud" +
             if (skipped > 0) " ($skipped non-video items left out)" else "")
@@ -390,20 +445,28 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
     }
 
     /**
-     * Remove from cloud (a card's menu in a cloud row): a title card takes every item of that title in
-     * this debrid's cloud; a file card takes its item.
+     * Remove from cloud (a card's menu in a cloud row): the copies picked there. One the debrid won't remove
+     * because it's already gone counts as removed.
      */
-    suspend fun remove(d: DebridService, card: MediaItem): Boolean {
-        val items = if (card.id < 0) listOfNotNull(raw[card.id]?.item)
-        else titleItems[d.id]?.get("${card.type.path}:${card.id}").orEmpty()
+    suspend fun remove(d: DebridService, items: List<CloudItem>): Boolean {
         if (items.isEmpty()) return false
-        val ok = items.all { item -> runCatching { d.removeFromCloud(item) }.getOrDefault(false) }
-        AppLog.i("cloud", "${d.name}: ${if (ok) "removed" else "couldn't remove"} " + items.joinToString(" · ") { it.name.take(80) })
+        val (done, refused) = items.partition { item -> runCatching { d.removeFromCloud(item) }.getOrDefault(false) }
+        // A list that couldn't be read says nothing. (TorBox's Usenet list failing looks like an empty one.)
+        val listed = if (refused.isEmpty()) null else runCatching { d.cloudList() }.getOrNull()?.map { it.id }?.toSet()
+        val (already, failed) = refused.partition { listed != null && it.id !in listed && !it.id.startsWith("u:") }
+        fun names(l: List<CloudItem>) = l.joinToString(" · ") { it.name.take(80) }
+        if (done.isNotEmpty()) AppLog.i("cloud", "${d.name}: removed ${names(done)}")
+        if (already.isNotEmpty()) AppLog.i("cloud", "${d.name}: already gone: ${names(already)}")
+        if (failed.isNotEmpty()) AppLog.w("cloud", "${d.name}: couldn't remove ${names(failed)}")
+        (done + already).forEach { gone["${d.id}:${it.id}"] = System.currentTimeMillis() }
         changedNow(d)
-        return ok
+        return failed.isEmpty()
     }
 
     companion object {
+        /** Waits between looks for something just added. */
+        private val ADD_CHECKS = listOf(0L, 1_500L, 3_000L, 6_000L, 15_000L, 30_000L)
+
         /** Add packs to cloud applies to this pack on this debrid. */
         fun keeps(prefs: Prefs, debrid: String, source: Source): Boolean =
             prefs.cloudScrape && prefs.cloudAddPacks && prefs.cloudOn(debrid) && source.pack in setOf("season", "show") && source.cloud == null
@@ -444,6 +507,17 @@ object CloudNames {
     /** A torrent whose files aren't listed: a video file, or named like a video release (not a game or program). */
     fun looksLikeVideo(name: String): Boolean =
         !notVideo.containsMatchIn(name) && (videoExt.containsMatchIn(name) || releaseTags.containsMatchIn(name))
+
+    private val epWord = Regex("""(?i)(?<![a-z0-9])(?:episode|ep|e)[ ._-]?(\d{1,3})(?![0-9])""")
+
+    /** A file with only an episode number in its name ("Berserk ep 02.mkv", "Berserk - 02.mkv"): its folder's season if that says one, and the episode. */
+    fun looseEpisode(path: String): Pair<Int?, Int>? {
+        val name = path.substringAfterLast('/').replace(ext, "").replace('_', ' ')
+        if (sxe.containsMatchIn(name) || nxn.containsMatchIn(name)) return null
+        val e = (epWord.find(name) ?: animeEp.find(name))?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 } ?: return null
+        val s = season.find(name) ?: path.substringBeforeLast('/', "").split('/').asReversed().firstNotNullOfOrNull { season.find(it) }
+        return s?.groupValues?.get(1)?.toIntOrNull() to e
+    }
 
     fun guess(raw: String): Guess? {
         var n = raw.substringAfterLast('/').replace(ext, "").replace(leading, "").replace(sitePrefix, "").replace(leading, "")

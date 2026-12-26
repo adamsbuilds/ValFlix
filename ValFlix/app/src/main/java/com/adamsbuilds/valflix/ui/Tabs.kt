@@ -600,7 +600,7 @@ fun LibraryTab() {
                             onClick = {
                                 when {
                                     shelf.direct -> QuickPlay.start(libContext, nav, it)
-                                    // A cloud row: its copy plays straight away (an unmatched file already does).
+                                    // A cloud row: a movie's copy plays straight away (an unmatched file already does), a show opens its page.
                                     shelf.cloud != null && it.id > 0 -> QuickPlay.start(libContext, nav, it, shelf.cloud)
                                     else -> nav.open(it)
                                 }

@@ -21,8 +21,8 @@ import kotlinx.coroutines.launch
 /**
  * Continue Watching, Next Episode and Movies in Progress cards skip the details page: straight to
  * sources (which autoplay or not, per the setting), asking first whether to resume when part-watched.
- * A card in a debrid cloud row plays its cloud copy straight away the same way (a show: the episode in
- * the cloud, or the next one to watch when the cloud has it; otherwise the show's page).
+ * A movie in a debrid cloud row plays its cloud copy straight away the same way; a show opens its page, where
+ * the episodes in the cloud are marked.
  */
 object QuickPlay {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -35,6 +35,7 @@ object QuickPlay {
 
     fun start(context: Context, nav: Nav, item: MediaItem, cloud: String? = null) {
         if (busy) return
+        if (cloud != null && item.type == MediaType.TV) { nav.open(item); return }
         val app = context.applicationContext
         val graph = context.graph
         busy = true
@@ -42,16 +43,7 @@ object QuickPlay {
             try {
                 val d = runCatching { graph.tmdb.details(item.type, item.id) }.getOrNull()
                 if (d == null) { toast(app, "Couldn't load this title."); return@launch }
-                val ep = if (item.type == MediaType.MOVIE) null else if (cloud != null) {
-                    // The episode in this cloud: the only one there, else the next to watch if the cloud has it.
-                    val marks = graph.sources.cloud.showMarks(cloud, item.id)
-                    val single = marks.singleOrNull()?.split(':')?.takeIf { it.size == 2 }
-                        ?.let { (s, e) -> s.toIntOrNull()?.let { sn -> e.toIntOrNull()?.let { en -> sn to en } } }
-                    single?.let { (s, e) -> runCatching { graph.tmdb.season(item.id, s) }.getOrDefault(emptyList()).firstOrNull { it.number == e } }
-                        ?: runCatching { NextUp.plan(graph, d) }.getOrNull()?.episode?.takeIf { n ->
-                            "*" in marks || "${n.season}:*" in marks || "${n.season}:${n.number}" in marks
-                        }
-                } else {
+                val ep = if (item.type == MediaType.MOVIE) null else {
                     val numbers = episodeOfCard(item)
                     val found = numbers?.let { (s, e) -> runCatching { graph.tmdb.season(item.id, s) }.getOrDefault(emptyList()).firstOrNull { it.number == e } }
                     // Nothing new to watch (caught up or finished): open the show, which says so, rather than restart it.
