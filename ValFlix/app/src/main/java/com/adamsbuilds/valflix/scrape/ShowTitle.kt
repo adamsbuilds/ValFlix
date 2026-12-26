@@ -56,12 +56,16 @@ object ShowTitle {
     private val harmless = setOf(
         "the", "a", "tv", "series", "show", "anime", "us", "uk", "usa", "au", "nz", "ca", "complete", "collection", "season", "seasons", "final", "part", "cour",
         "uncut", "uncensored", "remastered", "extended", "original", "dub", "dubbed", "sub", "subbed", "eng", "english", "and", "marvels", "dcs", "episode", "ep", "vol", "volume",
-        "ova", "oad", "ona", "specials", "batch", "bd", "hd", "sd", "proper", "repack", "v2",
+        "ova", "oad", "ona", "specials", "batch", "bd", "hd", "hq", "sd", "proper", "repack", "v2",
     )
     private val small = setOf("the", "and", "of", "a", "an", "in", "on", "to", "no", "wa", "ga", "ni", "de", "la", "le", "el", "der", "die", "das")
 
     fun look(file: String, torrent: String, q: ScrapeQuery): Fit {
         if (q.isMovie || q.title.isBlank()) return Fit(OK)
+        // The file gives this very episode's title and no show's: it's this one, whatever its torrent is called.
+        val title = clean(q.episodeName)
+        if (title.length >= 8 && ' ' in title && !Regex("""(episode|ep|part|chapter) \d+""").matches(title) &&
+            " ${clean(file.replace(fileType, ""))} ".contains(" $title ") && one(file, q) == null) return Fit(OK)
         // The better of the file's name and its torrent's; null: that one doesn't say which show it is.
         return listOf(file, torrent).mapNotNull { one(it, q) }.minByOrNull { it.level } ?: Fit(UNSAID)
     }

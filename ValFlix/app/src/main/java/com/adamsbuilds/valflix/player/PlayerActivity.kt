@@ -197,6 +197,119 @@ class PlayerActivity : ComponentActivity() {
     private var stayPaused = false
     private val letGo = Runnable { park("away for a minute") }
 
+    /** The normal player, with what the log and the Info panel follow it by. */
+    private fun newExo(videoSource: androidx.media3.datasource.DataSource.Factory, url: String): ExoPlayer {
+        val renderers = SyncedRenderersFactory(this, graph.prefs.audioDecoders)
+        val exo = ExoPlayer.Builder(this, renderers)
+            // Compressed or broken subtitle tracks get unpacked or skipped instead of stopping the video.
+            .setMediaSourceFactory(DefaultMediaSourceFactory(videoSource, extractors(url)).setLoadErrorHandlingPolicy(ConnectPolicy()).setSubtitleParserFactory(SafeSubtitleParserFactory()))
+            .setSeekBackIncrementMs(10_000)
+            .setSeekForwardIncrementMs(30_000)
+            .apply {
+                // Settings › Buffer size (Standard leaves the player's own buffer as it was).
+                if (!trailer) PlayerBuffer.loadControl(graph.prefs.bufferSize)?.let { setLoadControl(it) }
+                // Phones and tablets: pause for calls and other apps, and when headphones or Bluetooth
+                // disconnect (instead of carrying on through the speaker). TVs are left as they were.
+                if (isTouchDevice()) {
+                    setAudioAttributes(
+                        androidx.media3.common.AudioAttributes.Builder()
+                            .setUsage(C.USAGE_MEDIA)
+                            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                            .build(),
+                        true,
+                    )
+                    setHandleAudioBecomingNoisy(true)
+                }
+            }
+            .build()
+        // The log says how each play's sound comes out: which audio decoder, or passed straight to the receiver.
+        exo.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+            override fun onAudioDecoderInitialized(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
+                AppLog.i("player", "audio decoded by $decoderName")
+                audioDecoderName = decoderName
+            }
+            override fun onVideoDecoderInitialized(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
+                if (decoderName != videoDecoderName) AppLog.i("player", "video decoded by $decoderName")
+                videoDecoderName = decoderName
+            }
+            // The picture's colours as the decoder is told them, and what the screen is doing: for HDR that looks washed out.
+            override fun onVideoInputFormatChanged(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, format: Format, decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?) {
+                val c = format.colorInfo
+                val screen = runCatching { window.decorView.display?.let { d -> if (d.isHdr) "an HDR screen" else "a screen without HDR" } }.getOrNull() ?: "?"
+                AppLog.i("player", "colours: ${c?.toLogString() ?: "not said"}${if (c?.hdrStaticInfo != null) " with HDR10 details" else ""} · on $screen")
+            }
+            override fun onBandwidthEstimate(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, totalLoadTimeMs: Int, totalBytesLoaded: Long, bitrateEstimate: Long) {
+                bandwidthBps = bitrateEstimate
+            }
+            override fun onLoadError(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo, mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData, error: java.io.IOException, wasCanceled: Boolean) {
+                // The player tries again by itself; this says why it had to.
+                val now = System.currentTimeMillis()
+                if (now - lastLoadErrorLog > 10_000) {
+                    lastLoadErrorLog = now
+                    AppLog.w("player", "download problem at ${formatMs(eventTime.currentPlaybackPositionMs)}: ${error.javaClass.simpleName} ${error.message?.take(120).orEmpty()} (trying again)")
+                }
+            }
+            override fun onAudioUnderrun(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, bufferSize: Int, bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) {
+                noteAudioEvent("audio ran dry (buffer ${bufferSizeMs} ms, ${elapsedSinceLastFeedMs} ms since last fed)")
+            }
+            override fun onAudioSinkError(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, audioSinkError: Exception) {
+                noteAudioEvent("audio output error: ${audioSinkError.javaClass.simpleName} ${audioSinkError.message?.take(80).orEmpty()}")
+            }
+            override fun onAudioTrackInitialized(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, audioTrackConfig: androidx.media3.exoplayer.audio.AudioSink.AudioTrackConfig) {
+                val enc = audioTrackConfig.encoding
+                val how = if (enc == C.ENCODING_PCM_16BIT || enc == C.ENCODING_PCM_FLOAT || enc == C.ENCODING_PCM_24BIT || enc == C.ENCODING_PCM_32BIT) "as PCM"
+                else "passed through to the TV/receiver (${audioEncodingName(enc)})"
+                AppLog.i("player", "audio out: ${Integer.bitCount(audioTrackConfig.channelConfig)} ch at ${audioTrackConfig.sampleRate} Hz, $how")
+                // Set up again while it was already playing: say what happened just before (the likely cause).
+                val now = System.currentTimeMillis()
+                // (The player often sets the output up twice as it starts or resumes: only count it once
+                // playback has run a few seconds.)
+                // (Seeking, or a subtitle file being added, also sets it up again: not a real drop.)
+                if (audioInits > 0 && wasReady && now - lastLoadAt > 5_000 && firstReadyAt > 0 && now - firstReadyAt > 5_000 &&
+                    now - lastSeekAt > 4_000) {
+                    val recent = audioEvents.filter { now - it.first < 3_000 }.joinToString("; ") { it.second }
+                    AppLog.w("player", "audio output restarted mid-playback at ${formatMs(eventTime.currentPlaybackPositionMs)}" +
+                        if (recent.isNotEmpty()) " · just before: $recent" else " · nothing reported just before (likely the TV/soundbar renegotiating audio)")
+                }
+                audioInits++
+                audioOut = "${MediaInfo.channels(Integer.bitCount(audioTrackConfig.channelConfig)) ?: "?"} at ${audioTrackConfig.sampleRate} Hz, " +
+                    if (how == "as PCM") "decoded to PCM" else "passed through as ${audioEncodingName(enc)}"
+            }
+        })
+        return exo
+    }
+
+    private val pictureSubs = object : Player.Listener {
+        override fun onCues(cueGroup: androidx.media3.common.text.CueGroup) { cues = cueGroup.cues; showPictureSubs() }
+    }
+
+    /**
+     * Another source was picked while the backup player was on: the normal player gets that one, and hands it
+     * over again only if it needs to. (Stays with the backup player when that's chosen for everything.)
+     */
+    private fun backToNormal(mpv: MpvPlayer, url: String): Player {
+        if (graph.prefs.playerEngine == "mpv") return mpv
+        AppLog.i("player", "back to the normal player for the new source")
+        val speed = mpv.playbackParameters
+        val exo = newExo(dataSourceFor(url), url)
+        mpv.removeListener(playerListener)
+        player = exo
+        usedMpv = false
+        cues = emptyList()
+        view.setShutterBackgroundColor(android.graphics.Color.BLACK)
+        // Takes the screen from the backup player (which lets go of it first) before that one closes.
+        view.player = exo
+        mpv.release()
+        // Added after the view's own listener, as in onCreate.
+        exo.addListener(pictureSubs)
+        exo.addListener(playerListener)
+        applyLanguagePrefs(exo)
+        exo.playbackParameters = speed
+        styleSubtitles(view)
+        applyAspect()
+        return exo
+    }
+
     /** Lets go of the video while ValFlix is in the background: its memory, its connection, and the TV's decoder, which another app may need. */
     private fun park(why: String) {
         val exo = exoPlayer ?: return
@@ -287,83 +400,7 @@ class PlayerActivity : ComponentActivity() {
             AppLog.i("player", "screen: ${SoundSystem.screen(this)}")
         }
         DolbyVision.converted = null
-        val renderers = SyncedRenderersFactory(this, graph.prefs.audioDecoders)
-        val exo = ExoPlayer.Builder(this, renderers)
-            // Compressed or broken subtitle tracks get unpacked or skipped instead of stopping the video.
-            .setMediaSourceFactory(DefaultMediaSourceFactory(videoSource, extractors(url)).setLoadErrorHandlingPolicy(ConnectPolicy()).setSubtitleParserFactory(SafeSubtitleParserFactory()))
-            .setSeekBackIncrementMs(10_000)
-            .setSeekForwardIncrementMs(30_000)
-            .apply {
-                // Settings › Buffer size (Standard leaves the player's own buffer as it was).
-                if (!trailer) PlayerBuffer.loadControl(graph.prefs.bufferSize)?.let { setLoadControl(it) }
-                // Phones and tablets: pause for calls and other apps, and when headphones or Bluetooth
-                // disconnect (instead of carrying on through the speaker). TVs are left as they were.
-                if (isTouchDevice()) {
-                    setAudioAttributes(
-                        androidx.media3.common.AudioAttributes.Builder()
-                            .setUsage(C.USAGE_MEDIA)
-                            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                            .build(),
-                        true,
-                    )
-                    setHandleAudioBecomingNoisy(true)
-                }
-            }
-            .build()
-        // The log says how each play's sound comes out: which audio decoder, or passed straight to the receiver.
-        exo.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
-            override fun onAudioDecoderInitialized(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
-                AppLog.i("player", "audio decoded by $decoderName")
-                audioDecoderName = decoderName
-            }
-            override fun onVideoDecoderInitialized(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
-                if (decoderName != videoDecoderName) AppLog.i("player", "video decoded by $decoderName")
-                videoDecoderName = decoderName
-            }
-            // The picture's colours as the decoder is told them, and what the screen is doing: for HDR that looks washed out.
-            override fun onVideoInputFormatChanged(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, format: Format, decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?) {
-                val c = format.colorInfo
-                val screen = runCatching { window.decorView.display?.let { d -> if (d.isHdr) "an HDR screen" else "a screen without HDR" } }.getOrNull() ?: "?"
-                AppLog.i("player", "colours: ${c?.toLogString() ?: "not said"}${if (c?.hdrStaticInfo != null) " with HDR10 details" else ""} · on $screen")
-            }
-            override fun onBandwidthEstimate(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, totalLoadTimeMs: Int, totalBytesLoaded: Long, bitrateEstimate: Long) {
-                bandwidthBps = bitrateEstimate
-            }
-            override fun onLoadError(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo, mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData, error: java.io.IOException, wasCanceled: Boolean) {
-                // The player tries again by itself; this says why it had to.
-                val now = System.currentTimeMillis()
-                if (now - lastLoadErrorLog > 10_000) {
-                    lastLoadErrorLog = now
-                    AppLog.w("player", "download problem at ${formatMs(eventTime.currentPlaybackPositionMs)}: ${error.javaClass.simpleName} ${error.message?.take(120).orEmpty()} (trying again)")
-                }
-            }
-            override fun onAudioUnderrun(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, bufferSize: Int, bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) {
-                noteAudioEvent("audio ran dry (buffer ${bufferSizeMs} ms, ${elapsedSinceLastFeedMs} ms since last fed)")
-            }
-            override fun onAudioSinkError(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, audioSinkError: Exception) {
-                noteAudioEvent("audio output error: ${audioSinkError.javaClass.simpleName} ${audioSinkError.message?.take(80).orEmpty()}")
-            }
-            override fun onAudioTrackInitialized(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, audioTrackConfig: androidx.media3.exoplayer.audio.AudioSink.AudioTrackConfig) {
-                val enc = audioTrackConfig.encoding
-                val how = if (enc == C.ENCODING_PCM_16BIT || enc == C.ENCODING_PCM_FLOAT || enc == C.ENCODING_PCM_24BIT || enc == C.ENCODING_PCM_32BIT) "as PCM"
-                else "passed through to the TV/receiver (${audioEncodingName(enc)})"
-                AppLog.i("player", "audio out: ${Integer.bitCount(audioTrackConfig.channelConfig)} ch at ${audioTrackConfig.sampleRate} Hz, $how")
-                // Set up again while it was already playing: say what happened just before (the likely cause).
-                val now = System.currentTimeMillis()
-                // (The player often sets the output up twice as it starts or resumes: only count it once
-                // playback has run a few seconds.)
-                // (Seeking, or a subtitle file being added, also sets it up again: not a real drop.)
-                if (audioInits > 0 && wasReady && now - lastLoadAt > 5_000 && firstReadyAt > 0 && now - firstReadyAt > 5_000 &&
-                    now - lastSeekAt > 4_000) {
-                    val recent = audioEvents.filter { now - it.first < 3_000 }.joinToString("; ") { it.second }
-                    AppLog.w("player", "audio output restarted mid-playback at ${formatMs(eventTime.currentPlaybackPositionMs)}" +
-                        if (recent.isNotEmpty()) " · just before: $recent" else " · nothing reported just before (likely the TV/soundbar renegotiating audio)")
-                }
-                audioInits++
-                audioOut = "${MediaInfo.channels(Integer.bitCount(audioTrackConfig.channelConfig)) ?: "?"} at ${audioTrackConfig.sampleRate} Hz, " +
-                    if (how == "as PCM") "decoded to PCM" else "passed through as ${audioEncodingName(enc)}"
-            }
-        })
+        val exo = newExo(videoSource, url)
         player = exo
         runCatching { (getSystemService(AUDIO_SERVICE) as android.media.AudioManager).registerAudioDeviceCallback(audioDevices, handler) }
 
@@ -375,9 +412,7 @@ class PlayerActivity : ComponentActivity() {
             setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
         }
         // Added after the view's own listener, so picture subtitles are redrawn at the chosen size over what it showed.
-        exo.addListener(object : Player.Listener {
-            override fun onCues(cueGroup: androidx.media3.common.text.CueGroup) { cues = cueGroup.cues; showPictureSubs() }
-        })
+        exo.addListener(pictureSubs)
         styleSubtitles(view)
         applyAspect()
         osd.title = title
@@ -546,6 +581,8 @@ class PlayerActivity : ComponentActivity() {
                     val f = video.first().getTrackFormat(0)
                     val codec = Codecs.label(f.sampleMimeType, f.codecs)
                     AppLog.w("player", "can't play $codec video (${f.width}x${f.height}) on this device")
+                    // The next search knows, whatever the name says (or doesn't).
+                    if (player !is MpvPlayer) PlaybackSession.playingHash?.let { Codecs.CantPlay.add(graph.prefs, it, if (Codecs.isHigh10(f)) "10-BIT H.264" else codec) }
                     // The TV can't decode it: the backup player (mpv) can, in software.
                     if (!tooHeavy && switchToMpv("$codec video (${f.width}x${f.height})")) return
                     if (revertSwitch("$codec video")) return
@@ -1616,7 +1653,7 @@ class PlayerActivity : ComponentActivity() {
             playingVia = r.second
             PlaybackSession.playingHash = src.key
             osd.sourcesOpen = false
-            loadUrl(exo, r.first, pos, fresh = true)
+            loadUrl(if (exo is MpvPlayer) backToNormal(exo, r.first) else exo, r.first, pos, fresh = true)
         }
     }
 
@@ -2261,13 +2298,21 @@ class PlayerActivity : ComponentActivity() {
             val audioLang = tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
                 ?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it).language } }
             if (audioLang.isNullOrBlank() || audioLang == "und") return
-            if (selected != null && trackKind(selected.first, selected.second).let { it.forced && !it.commentary }) return
+            val onLang = selected?.let { (g, i) -> g.getTrackFormat(i).language }
+            val otherLanguage = !onLang.isNullOrBlank() && onLang != "und" && !sameLanguage(onLang, audioLang)
+            if (selected != null && !otherLanguage && trackKind(selected.first, selected.second).let { it.forced && !it.commentary }) return
             text.firstOrNull { (g, i) ->
                 val k = trackKind(g, i)
                 k.forced && !k.commentary && sameLanguage(g.getTrackFormat(i).language, audioLang)
             } ?: text.firstOrNull { (g, i) ->
                 g.getTrackFormat(i).let { it.id in few && sameLanguage(it.language, audioLang) } && !trackKind(g, i).let { it.commentary || it.description }
             } ?: run {
+                // A track in another language that came on by itself (the file marks it as its default, or as forced):
+                // not what Forced only is for. Full subtitles for foreign audio go on after this, when they're wanted.
+                if (selected != null && otherLanguage && subsPickedFor != playUrl) {
+                    AppLog.i("player", "subtitles: $onLang came on with $audioLang audio and only forced ones are wanted: turned off")
+                    exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+                }
                 if (text.count { (g, i) -> sameLanguage(g.getTrackFormat(i).language, audioLang) } > 1) countLines(wait = 1_500L)
                 return
             }

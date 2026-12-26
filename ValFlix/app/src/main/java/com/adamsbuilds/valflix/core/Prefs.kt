@@ -442,7 +442,7 @@ class Prefs(context: Context) {
         /** This device's own: its id with services, update state, Watch Next entries, caches, logs. */
         // Visual Style stays with each device: a phone's Touch Device style sent to a TV (or the other way)
         // would leave it unusable. What a device is plugged into (Listening on, HDR) is its own too. PunchPlay's change-feed cursor belongs to this install's sign-in.
-        private val DEVICE_ONLY = Regex("""^(update|wn|cast|signin|cloudmatch|cloudpos|transfer)\..*|^punchplay\.(device_id|changes)$|^ui\.style$|^play\.(listening|hdr)$""")
+        private val DEVICE_ONLY = Regex("""^(update|wn|cast|signin|cloudmatch|cloudpos|transfer|device|temp)\..*|^punchplay\.(device_id|changes)$|^ui\.style$|^play\.(listening|hdr)$""")
 
         fun transferable(key: String): Boolean = !RENEWING.matches(key) && !DEVICE_ONLY.matches(key)
     }

@@ -26,6 +26,8 @@ data class ScrapeQuery(
     val aliases: List<String> = emptyList(),
     /** Every other name TMDb has for it: for recognizing results, not for searching. */
     val names: List<String> = emptyList(),
+    /** The episode's own title, when it has one. */
+    val episodeName: String = "",
     /** Episode number counted from the start of the show, as anime releases often use. */
     val absoluteEpisode: Int? = null,
     val isAnime: Boolean = false,
@@ -55,6 +57,8 @@ data class RawHit(
     val urlDebrid: String? = null,
     /** The torrent's own name, when [name] is one file's in it. */
     val torrent: String = "",
+    /** The add-on's own words for this stream: its name and the lines under it. */
+    val label: String = "",
 )
 
 /** [byName]: results get Red Light's title check. [direct]: the job builds its own sources (Easynews, Usenet). */
@@ -277,7 +281,10 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
             }
             val name = filename.ifBlank { torrentName.ifBlank { raw.str("name") ?: hash } }
             val marks = cacheMarks((raw.str("name") ?: "") + "\n" + (raw.str("title") ?: ""))
-            return RawHit(hash, name, size, parseSeeders(infoLine), fileIdx, cachedHint = marks, torrent = torrentName)
+            // The add-on's name for the stream ("Torrentio\n1080p"), and its lines but the names themselves.
+            val label = ((raw.str("name")?.split("\n").orEmpty().drop(1)) + lines.filter { it != torrentName && it != filename })
+                .joinToString("\n") { it.replace(SIZE, " ").replace(SEEDERS, " ") }.take(400)
+            return RawHit(hash, name, size, parseSeeders(infoLine), fileIdx, cachedHint = marks, torrent = torrentName, label = label)
         }
 
         /** The Stremio add-on stream path, as in Red Light's stremio_stream_url. */
@@ -319,7 +326,8 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
                 provider = provider,
                 sizeGb = h.sizeGb,
                 seeders = h.seeders,
-                quality = h.qualityHint ?: Release.quality(h.name),
+                quality = h.qualityHint ?: Release.quality(h.name, h.torrent, h.label),
+                about = (h.torrent.takeIf { it != h.name }.orEmpty() + "\n" + h.label).trim(),
                 tags = Release.tags(h.name) + listOfNotNull(h.variant),
                 pack = pack,
                 fileIndex = h.fileIndex,
