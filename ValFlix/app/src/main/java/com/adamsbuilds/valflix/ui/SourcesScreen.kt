@@ -250,6 +250,12 @@ fun SourcesScreen(
                 src.cloud?.let { c ->
                     Toast.makeText(context, "Playing from your ${engine.linkedDebrids().firstOrNull { it.id == c.service }?.name ?: "debrid"} cloud", Toast.LENGTH_SHORT).show()
                 }
+                // Or why your cloud's copy isn't the one playing.
+                val inCloud = playable.filter { it.cloud != null }
+                if (src.cloud == null && inCloud.isNotEmpty() && inCloud.all { engine.overAutoplayLimit(it, q) }) {
+                    com.adamsbuilds.valflix.core.AppLog.i("resolve", "autoplay: your cloud's copy is over the limits: " + inCloud.take(3).joinToString(" · ") { "${it.name.take(60)} (${it.quality}, ${"%.2f".format(it.sizeGb)} GB)" })
+                    Toast.makeText(context, if (inCloud.size == 1) "Your cloud copy is over your Autoplay limit" else "Your cloud copies are over your Autoplay limit", Toast.LENGTH_LONG).show()
+                }
                 startPlayer(r.first, auto = true, src = src)
                 return@launch
             }
@@ -813,6 +819,10 @@ private fun SourceRow(
             }
             Column(Modifier.weight(1f)) {
                 Text(s.name, color = VF.Text, fontSize = l.cardTitle, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = l.cardTitle * 1.3f)
+                // Which of your cloud's packs it's in, when the file's name doesn't say.
+                s.cloud?.item?.takeIf { it.isNotBlank() && !it.equals(s.name, true) && !it.equals(s.name.substringBeforeLast('.'), true) }?.let {
+                    Text("In: $it", color = VF.TextDim, fontSize = l.small, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 Spacer(Modifier.height(5.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (showAudioKind) s.audioKind?.let { Badge(it, VF.Accent, Color.Black) }

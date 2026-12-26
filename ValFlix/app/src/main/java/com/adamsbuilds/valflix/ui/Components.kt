@@ -420,6 +420,15 @@ fun BoxScope.CloudMark(item: MediaItem) {
     val ep = episodeOfCard(item)
     val has = item.id < 0 || (if (ep != null) cloud.hasEpisode(item.id, ep.first, ep.second) else cloud.has(item))
     CloudBadge(has, afterHeart = graph.favorites.has(item.type, item.id))
+    // In a cloud row: more than one copy of it there (Remove asks which). Above the progress bar.
+    val copies = LocalCardContext.current.cloud?.takeIf { item.id > 0 }?.let { cloud.copies(it, item).size } ?: 0
+    if (copies > 1) Text(
+        "$copies copies",
+        color = Color.White, fontSize = LocalLayout.current.small, fontWeight = FontWeight.Bold, maxLines = 1,
+        modifier = Modifier.align(Alignment.BottomEnd).padding(end = 6.dp, bottom = 16.dp)
+            .clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = 0.65f))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    )
 }
 
 /** Watched state for a card: a movie's, or a show's check mark once every aired episode is watched. */
