@@ -246,6 +246,10 @@ fun SourcesScreen(
                 rememberPlayed(src)
                 PlaybackEvents.lastFailedUrl = null
                 startedAutomatically = true
+                // Says where it came from: your cloud's copies go first, whatever else was found.
+                src.cloud?.let { c ->
+                    Toast.makeText(context, "Playing from your ${engine.linkedDebrids().firstOrNull { it.id == c.service }?.name ?: "debrid"} cloud", Toast.LENGTH_SHORT).show()
+                }
                 startPlayer(r.first, auto = true, src = src)
                 return@launch
             }
@@ -783,6 +787,8 @@ private fun SourceRow(
     onLongClick: (() -> Unit)? = null, onClick: () -> Unit,
 ) {
     val l = LocalLayout.current
+    val prefs = LocalContext.current.graph.prefs
+    val cantPlay = remember(s.hash) { com.adamsbuilds.valflix.player.Codecs.CantPlay.all(prefs) }
     Focusable(onClick = onClick, onLongClick = onLongClick, focusRequester = focusRequester, scale = 1.02f, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) { focused ->
         Row(
             Modifier.fillMaxWidth().background(if (focused) Color.White.copy(alpha = 0.22f) else VF.Glass).padding(horizontal = 14.dp, vertical = 9.dp),
@@ -809,8 +815,8 @@ private fun SourceRow(
                 Text(s.name, color = VF.Text, fontSize = l.cardTitle, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = l.cardTitle * 1.3f)
                 Spacer(Modifier.height(5.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (showAudioKind) com.adamsbuilds.valflix.scrape.AnimeAudio.kind(s.name)?.let { Badge(it, VF.Accent, Color.Black) }
-                    com.adamsbuilds.valflix.player.Codecs.unsupportedReason(s.name)?.let { Badge("$it · NOT SUPPORTED HERE", VF.Warn, Color.Black) }
+                    if (showAudioKind) s.audioKind?.let { Badge(it, VF.Accent, Color.Black) }
+                    (com.adamsbuilds.valflix.player.Codecs.unsupportedReason(s.name) ?: cantPlay[s.hash.lowercase()])?.let { Badge("$it · NOT SUPPORTED HERE", VF.Warn, Color.Black) }
                     if (s.cloud != null) Badge("IN YOUR CLOUD", VF.Accent, Color.Black)
                     if (s.pack == "season") Badge("SEASON PACK")
                     if (s.pack == "show") Badge("SHOW PACK")

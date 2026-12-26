@@ -408,10 +408,13 @@ class MpvPlayer(context: Context, private val userAgent: String, private val hea
         val alang = params.preferredAudioLanguages.joinToString(",")
         val subsOff = params.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
         val forcedIgnored = params.ignoredTextSelectionFlags and C.SELECTION_FLAG_FORCED != 0
+        // Subtitles off or Forced only: a track the file marks as its default doesn't come on by itself.
+        val defaultIgnored = params.ignoredTextSelectionFlags and C.SELECTION_FLAG_DEFAULT != 0
         val slang = if (subsOff) "" else params.preferredTextLanguages.joinToString(",")
         bg {
             mpv.setPropertyString("alang", alang)
             mpv.setPropertyString("slang", slang)
+            mpv.setPropertyString("subs-fallback", if (defaultIgnored) "no" else "default")
             mpv.setPropertyString("subs-fallback-forced", if (forcedIgnored) "no" else "always")
         }
     }

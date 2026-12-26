@@ -75,6 +75,15 @@ class ShowTitleTest {
         check(ShowTitle.UNKNOWN, show("Lost", 2004), "Some.Drama.S01E01.Lost.and.Found.1080p.mkv")
     }
 
+    /** A torrent called after the other Berserk, with this one's episode in it. */
+    @Test fun theEpisodesOwnTitle() {
+        val q = show("Berserk", 2016).copy(episode = 2, episodeName = "The Holy Iron Chain Knights")
+        assertEquals(ShowTitle.OK, ShowTitle.look("S01E02 - The Holy Iron Chain Knights.mkv", "Berserk 1997 1080p", q).level)
+        assertEquals(ShowTitle.UNKNOWN, ShowTitle.look("S01E02-Resist [D9797DC5].mkv", "Tokyo Revengers 2021", q).level)
+        assertEquals(ShowTitle.DOUBTFUL, ShowTitle.look("Berserk.1997.S01E02.mkv", "", q).level)
+        assertEquals(ShowTitle.UNKNOWN, ShowTitle.look("24.S01E02.mkv", "", q.copy(episodeName = "Episode 2")).level)
+    }
+
     @Test fun nothingToGoBy() {
         check(ShowTitle.UNSAID, berserk, "S01E01.mkv", "Episode 1 - The Black Swordsman.mkv", "01 - The Black Swordsman.mkv", "Берсерк.mkv", "")
         assertEquals(ShowTitle.OK, ShowTitle.look("The Black Swordsman S01E01.mkv", "Berserk (1997) Complete Series 1080p", berserk).level)

@@ -109,6 +109,20 @@ object Codecs {
         else -> null
     }
 
+    /** Torrents opened here before whose video this device's decoders can't play, by hash: names don't always say. */
+    object CantPlay {
+        const val KEY = "device.cant_play"
+        fun all(prefs: com.adamsbuilds.valflix.core.Prefs): Map<String, String> =
+            prefs.str(KEY).split('\n').mapNotNull { l -> l.split('\t').takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toMap()
+        fun add(prefs: com.adamsbuilds.valflix.core.Prefs, key: String, why: String) {
+            val hash = key.substringBefore('@').lowercase()
+            if (hash.isBlank() || ':' in hash) return
+            val known = all(prefs)
+            if (known[hash] == why) return
+            prefs.set(KEY, ((known - hash).toList() + (hash to why)).takeLast(300).joinToString("\n") { "${it.first}\t${it.second}" })
+        }
+    }
+
     private val oldName = Regex("""(?i)\.(avi|divx|wmv|asf|flv|rm|rmvb|ogm|mpg|mpeg|vob)$""")
 
     /** A file name (or link) ending in an old format the backup player reads better: AVI, WMV, MPG... */

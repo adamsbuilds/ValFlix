@@ -28,6 +28,23 @@ object Release {
         }
     }
 
+    private val says = Regex("""(?i)(?<![a-z0-9])(2160|1080|720|576|540|480|360)[pi]?(?![0-9])|4k|uhd|dvd|xvid|divx|vhs|(?<![a-z])sd(?![a-z])""")
+    private val bluRemux = Regex("""(?i)(?<![a-z])(bd[ ._-]?remux|blu[ ._-]?ray[ ._-]*remux)(?![a-z])""")
+
+    /**
+     * The quality of a file in a torrent. Files inside packs often leave it out ("S01E01 - Title.mkv"), so then it's
+     * the torrent's name that says, or the add-on ([label]). A Blu-ray remux that gives none is 1080p.
+     */
+    fun quality(file: String, torrent: String, label: String): String {
+        val own = quality(file)
+        if (own != "SD" || says.containsMatchIn(file)) return own
+        val pack = quality(torrent)
+        if (pack != "SD" || says.containsMatchIn(torrent)) return pack
+        val told = quality(label)
+        if (told != "SD" || says.containsMatchIn(label)) return told
+        return if (listOf(file, torrent, label).any { bluRemux.containsMatchIn(it) }) "1080p" else "SD"
+    }
+
     fun tags(name: String): List<String> {
         val t = format(name)
         val info = mutableListOf<String>()
@@ -146,7 +163,11 @@ data class Source(
     val pinned: String? = null,
     /** Shows: whether the name is really this show's ([ShowTitle]). */
     val fit: ShowTitle.Fit = ShowTitle.Fit(ShowTitle.OK),
+    /** What the torrent's name and the add-on say besides [name] ("Dual Audio"), for telling dubs apart. */
+    val about: String = "",
 ) {
+    /** "DUAL", "DUB" or null, from the file's name, else its torrent's or the add-on's words. */
+    val audioKind: String? get() = AnimeAudio.kind(name) ?: AnimeAudio.kind(about)
     /** Identifies the row: the same torrent can be one row per debrid when it's pinned. */
     val key: String get() = if (pinned != null) "$hash@$pinned" else hash
 
@@ -230,11 +251,18 @@ object AnimeAudio {
         else -> null
     }
 
-    /** Sort key for a preference: 0 = what you asked for, 1 = everything else. */
-    fun rank(name: String, preference: String): Int = when (preference) {
-        "dub" -> if (kind(name) != null) 0 else 1
-        "sub" -> if (kind(name) == "DUB") 1 else 0
-        else -> 0
+    /** Made for viewers of another language: Japanese audio with, say, Polish or French subtitles only. */
+    private val foreignSubs = Regex("""(?i)(?<![a-z])(napisy|vostfr|vosta|legendado|subtitulado|sub[ ._-]?(ita|esp|fr|pl|ger|rus)|(ita|esp|fr|pl|ger|rus)[ ._-]?sub(bed|s)?)(?![a-z])""")
+
+    /** Sort key for a preference: 0 = what you asked for, 1 = everything else, 2 = only subtitles in another language. */
+    fun rank(name: String, preference: String, about: String = "", english: Boolean = true): Int {
+        val kind = kind(name) ?: kind(about)
+        val foreign = english && kind == null && foreignSubs.containsMatchIn(name)
+        return when (preference) {
+            "dub" -> if (kind != null) 0 else if (foreign) 2 else 1
+            "sub" -> if (kind == "DUB") 1 else if (foreign) 2 else 0
+            else -> 0
+        }
     }
 }
 

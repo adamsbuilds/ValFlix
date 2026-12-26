@@ -32,7 +32,7 @@ fun scrapeQueryFor(details: Details, episode: Episode?, imdbOverride: String? = 
     return ScrapeQuery(
         imdb, false, s, e, title = item.title, year = year, aliases = details.altTitles, names = details.allNames,
         absoluteEpisode = if (s >= 1) before + e else null, isAnime = details.isAnime, tmdbId = item.id,
-        originalLanguage = details.originalLanguage,
+        originalLanguage = details.originalLanguage, episodeName = episode?.name.orEmpty(),
     )
 }
 

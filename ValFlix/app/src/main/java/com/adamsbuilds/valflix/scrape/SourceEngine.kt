@@ -94,7 +94,10 @@ class SourceEngine(
     suspend fun findCloud(q: ScrapeQuery): List<Source> {
         if (!prefs.cloudScrape) return emptyList()
         val found = withTimeoutOrNull(15_000L) { runCatching { cloud.find(q) }.getOrNull() }.orEmpty()
-        return found.sortedWith(compareBy<Source> { it.qualityRank }.thenByDescending { it.sizeGb })
+        // Several copies: ones only in other languages (or with a word you avoid) after the rest, whatever their quality.
+        val wanted = wantedLanguages(q.originalLanguage)
+        val avoid = AvoidWords.parse(prefs.avoidWords)
+        return found.sortedWith(compareBy<Source> { unwantedRank(it.copy(cloud = null), wanted, avoid) }.thenBy { it.qualityRank }.thenByDescending { it.sizeGb })
     }
 
     private val background = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
@@ -186,6 +189,7 @@ class SourceEngine(
                 cachedOn = same.flatMap { it.cachedOn }.toSet(),
                 alsoFrom = (same[0].alsoFrom + same.drop(1).flatMap { it.providers }).distinct() - same[0].provider,
                 sizeGb = same.firstOrNull { it.sizeGb > 0 }?.sizeGb ?: 0.0,
+                about = same.map { it.about }.filter { it.isNotBlank() }.distinct().joinToString("\n"),
                 fit = same.minByOrNull { it.fit.level }!!.fit,
                 pack = if (q.isMovie && same.any { it.pack == Collections.PACK }) Collections.PACK else same[0].pack,
             )
@@ -317,7 +321,7 @@ class SourceEngine(
 
     /** A source's place in the order, worked out once (see [sort]). */
     private class SortKey(
-        val s: Source, val cloud: Int, val playable: Boolean, val unwanted: Int, val unsupported: Int,
+        val s: Source, val cloud: Int, val cloudCopy: Int, val playable: Boolean, val unwanted: Int, val unsupported: Int,
         val dub: Int, val audio: Int, val codec: Int, val hdr: Int, val service: Int, val collection: Int, val doubt: Int,
     )
 
@@ -337,18 +341,21 @@ class SourceEngine(
         val codec = prefs.codecPriority
         val hdr = prefs.hdrOrder
         val order = prefs.servicePriority
+        val cantPlay = Codecs.CantPlay.all(prefs)
         val keys = list.map { s ->
             SortKey(
                 s,
                 cloud = if (s.cloud != null) 0 else 1,
+                // Several copies in your cloud: ones only in other languages (or with a word you avoid) after the rest.
+                cloudCopy = if (s.cloud != null) unwantedRank(s.copy(cloud = null), wanted, avoid) else 0,
                 playable = s.isDirect || s.cachedOn.isNotEmpty(),
                 // Releases in a language you don't want, or with a word you said to avoid, go below all the
                 // others (whatever their quality): a Russian-only 1080p is no use to an English speaker.
                 unwanted = unwantedRank(s, wanted, avoid),
                 // Video this device can't decode smoothly (AV1 beyond its decoders, 10-bit H.264 on most TVs)
                 // goes below everything else that plays.
-                unsupported = if (Codecs.unsupportedReason(s.name) != null) 1 else 0,
-                dub = if (preference.isBlank()) 0 else AnimeAudio.rank(s.name, preference),
+                unsupported = if (Codecs.unsupportedReason(s.name) != null || s.hash.lowercase() in cantPlay) 1 else 0,
+                dub = if (preference.isBlank()) 0 else AnimeAudio.rank(s.name, preference, s.about, prefs.audioLanguage.ifBlank { "en" } == "en"),
                 // Your audio, then video codec, then HDR order (each only once set), within a quality.
                 audio = SortPriority.audio(s, audio), codec = SortPriority.codec(s, codec), hdr = SortPriority.hdr(s, hdr),
                 // Service priority (only once you've set one): ranks sources of the same quality.
@@ -360,6 +367,7 @@ class SourceEngine(
             )
         }
         val playable = compareBy<SortKey> { it.cloud }
+            .thenBy { it.cloudCopy }
             .thenByDescending { it.playable }
             .thenBy { it.doubt }
             .thenBy { it.unwanted }
