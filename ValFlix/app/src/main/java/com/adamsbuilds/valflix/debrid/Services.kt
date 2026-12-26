@@ -294,6 +294,13 @@ class Premiumize(private val prefs: Prefs) : DebridService(), DeviceLinkable, Ke
 
     override val hasCloud: Boolean get() = true
 
+    /** Premiumize hands out a cached torrent's file list without storing anything in the cloud. */
+    override suspend fun look(source: Source): List<CloudFile>? {
+        val o = Http.postForm(url("transfer/directdl"), listOf("src" to source.magnet), auth(), timeoutSec = 8).obj() ?: return null
+        if (o.optString("status") != "success") return null
+        return o.optJSONArray("content")?.objects()?.map { CloudFile("", it.optString("path"), it.optLong("size")) }
+    }
+
     private fun withParam(path: String, param: String) = url(path).let { if ('?' in it) "$it&$param" else "$it?$param" }
 
     /** Every file in your cloud; one item per top folder (a transfer), files at the top on their own. */
@@ -538,9 +545,16 @@ class TorBox(private val prefs: Prefs) : DebridService(), DeviceLinkable, KeyLin
         val out = HashSet<String>()
         hashes.chunked(100).forEach { chunk ->
             val body = JSONObject().put("hashes", JSONArray(chunk)).toString()
-            val o = Http.postJson("${api}torrents/checkcached?format=list", body, auth(), timeoutSec = 15).obj() ?: return@forEach
+            // Episodes: with each torrent's files, for a pack's exact sizes (the same one request). Should that be slow or fail, without.
+            val o = (if (q.isMovie) null else Http.postJson("${api}torrents/checkcached?format=list&list_files=true", body, auth(), timeoutSec = 8).obj()?.takeIf { it.optBoolean("success") })
+                ?: Http.postJson("${api}torrents/checkcached?format=list", body, auth(), timeoutSec = 10).obj() ?: return@forEach
             when (val data = o.opt("data")) {
-                is JSONArray -> data.objects().forEach { it.str("hash")?.lowercase()?.let { h -> out += h } }
+                is JSONArray -> data.objects().forEach { t ->
+                    val h = t.str("hash")?.lowercase() ?: return@forEach
+                    out += h
+                    val files = t.optJSONArray("files")?.objects().orEmpty()
+                    TorrentFiles.put(h, files.map { f -> CloudFile(f.optInt("id").toString(), f.str("name") ?: f.optString("short_name"), f.optLong("size")) })
+                }
                 is JSONObject -> data.keys().forEach { out += it.lowercase() }
             }
         }
@@ -765,12 +779,34 @@ class Offcloud(private val prefs: Prefs) : DebridService(), DeviceLinkable, KeyL
             val arr = o.optJSONArray("cachedItems") ?: return@forEach
             for (i in 0 until arr.length()) out += arr.optString(i).lowercase()
         }
+        // Episodes: what's in the cached ones, for exact sizes. An extra: the search goes on without it if it's slow.
+        // (Not for a single one: that's Resume asking, which waits only a few seconds.)
+        if (!q.isMovie && out.isNotEmpty() && hashes.size > 1) kotlinx.coroutines.withTimeoutOrNull(6_000L) {
+            hashes.map { it.lowercase() }.filter { it in out && TorrentFiles.get(it) == null }.distinct().chunked(100).forEach { filesInside(it) }
+        }
         return out
+    }
+
+    /**
+     * Many cached torrents' files in one request, adding nothing (not in Offcloud's docs; other debrid apps use it).
+     * It wants whole magnets: a bare hash is answered as not cached. Answers come in the order asked.
+     */
+    private suspend fun filesInside(hashes: List<String>) {
+        val body = JSONObject().put("urls", JSONArray(hashes.map { "magnet:?xt=urn:btih:$it" })).put("includeFiles", true).toString()
+        val arr = Http.postJson(url("cache/info"), body, auth(), timeoutSec = 6).arr() ?: return
+        if (arr.length() != hashes.size) return
+        hashes.forEachIndexed { i, h ->
+            TorrentFiles.put(h, arr.optJSONObject(i)?.optJSONArray("files")?.objects().orEmpty().map { f ->
+                val folder = f.optJSONArray("folder")?.let { a -> (0 until a.length()).joinToString("/") { a.optString(it) } } ?: f.optString("folder")
+                CloudFile("", "$folder/${f.optString("filename")}".trimStart('/'), f.optLong("size"))
+            })
+        }
     }
 
     override suspend fun resolve(source: Source, q: ScrapeQuery): String? {
         // Cached: Offcloud hands out the files straight away, nothing goes into your cloud (Red Light does this first).
         runCatching { fromCache(source, q) }.getOrNull()?.let { return it }
+        if (FilePick.overLimit) return null
         // Otherwise through your cloud. Its links stop working once the item is removed, so it's
         // removed when the player closes (never something that was already in your cloud).
         val before = runCatching {
@@ -801,13 +837,21 @@ class Offcloud(private val prefs: Prefs) : DebridService(), DeviceLinkable, KeyL
     }
 
     /** A cached torrent's files without adding anything to your cloud. */
-    private suspend fun fromCache(source: Source, q: ScrapeQuery): String? {
+    private suspend fun cachedFiles(source: Source, timeoutSec: Int): List<JSONObject> {
         val body = JSONObject().put("url", source.magnet).toString()
-        val r = Http.postJson(url("cache/download"), body, auth(), timeoutSec = 20)
-        val files = (r.arr() ?: r.obj()?.optJSONArray("files") ?: r.obj()?.optJSONArray("data"))?.objects().orEmpty()
+        val r = Http.postJson(url("cache/download"), body, auth(), timeoutSec = timeoutSec)
+        return (r.arr() ?: r.obj()?.optJSONArray("files") ?: r.obj()?.optJSONArray("data"))?.objects().orEmpty()
             .filter { it.str("url")?.startsWith("http") == true }
+    }
+    private fun fileName(o: JSONObject) = o.str("filename") ?: o.str("fileName") ?: o.optString("url").substringAfterLast('/')
+
+    override suspend fun look(source: Source): List<CloudFile>? =
+        cachedFiles(source, 8).map { CloudFile("", fileName(it), it.optLong("size")) }.ifEmpty { null }
+
+    private suspend fun fromCache(source: Source, q: ScrapeQuery): String? {
+        val files = cachedFiles(source, 20)
         if (files.isEmpty()) return null
-        val f = FilePick.pick(files, { it.str("filename") ?: it.str("fileName") ?: it.optString("url").substringAfterLast('/') }, { it.optLong("size") }, q, source)
+        val f = FilePick.pick(files, { fileName(it) }, { it.optLong("size") }, q, source)
             ?: return null
         return f.str("url")?.replace(" ", "%20")
     }

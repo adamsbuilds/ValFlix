@@ -77,6 +77,8 @@ import kotlinx.coroutines.launch
 
 /** How many sources autoplay tries in a row before it stops and leaves the list to you. */
 private const val AUTOPLAY_TRIES = 5
+/** Packs Autoplay opens just to see the episode's own size, at most, before going on. */
+private const val SIZE_CHECKS = 4
 
 @Composable
 fun SourcesScreen(
@@ -208,7 +210,8 @@ fun SourcesScreen(
      */
     fun runAutoplay(from: Int) {
         val q = query ?: return
-        val playable = result?.sources?.filter { (it.isDirect || it.cachedOn.isNotEmpty()) && it.key !in failed }.orEmpty()
+        // (With exact sizes learned since the search, from checking a pack's episode.)
+        val playable = result?.sources?.filter { (it.isDirect || it.cachedOn.isNotEmpty()) && it.key !in failed }.orEmpty().map { engine.withSizes(it, q) }
         // Autoplay's own limits (quality, size); the list keeps everything else.
         // One that might be another show isn't played by itself while there are sure ones.
         val sure = playable.any { !it.isDirect && it.sureTitle }
@@ -229,11 +232,21 @@ fun SourcesScreen(
         resolveJob?.cancel()
         resolveJob = scope.launch {
             autoTotal = candidates.size
+            var checks = 0
+            var tooBig = 0
+            val failuresBefore = autoFailures
             for (i in from until candidates.size) {
-                val src = candidates[i]
+                // An earlier check may have told this one's size too.
+                val src = engine.withSizes(candidates[i], q)
+                if (!engine.fitsAutoplay(src, q)) { tooBig++; continue }
+                // A pack over the limit by a size that may be the whole pack's: the episode's own decides, before it plays.
+                // A few at most, since each takes a moment.
+                val max = engine.sizeToCheck(src, q)
+                if (max > 0 && ++checks > SIZE_CHECKS) { tooBig++; continue }
                 autoIndex = i
                 resolving = src
-                val r = engine.resolve(src, q)
+                val r = engine.resolve(if (max > 0) src.copy(maxGb = max) else src, q)
+                if (r == null && max > 0 && com.adamsbuilds.valflix.debrid.FilePick.overLimit) { tooBig++; continue }
                 if (r == null) {
                     failed += src.key
                     autoFailures++
@@ -263,10 +276,15 @@ fun SourcesScreen(
             autoIndex = -1
             // Only your cloud was in so far: try the scrapers' sources when they arrive (or now, if they're in).
             if (result?.partial == true) { autoplayWaiting = true; return@launch }
-            val more = result?.sources?.filter { (it.isDirect || it.cachedOn.isNotEmpty()) && it.key !in failed && engine.fitsAutoplay(it, q) && (!sure || it.sureTitle) }.orEmpty()
+            val more = result?.sources?.map { engine.withSizes(it, q) }?.filter { (it.isDirect || it.cachedOn.isNotEmpty()) && it.key !in failed && engine.fitsAutoplay(it, q) && (!sure || it.sureTitle) }.orEmpty()
             if (more.any { m -> candidates.none { it.key == m.key } }) { runAutoplay(0); return@launch }
             tvStatic = false
-            Toast.makeText(context, "None of the sources would play. Pick one from the list to see what's wrong.", Toast.LENGTH_LONG).show()
+            Toast.makeText(
+                context,
+                if (tooBig > 0 && autoFailures == failuresBefore) "Nothing fits your Autoplay limits (quality, size, language, words to avoid), so pick a source."
+                else "None of the sources would play. Pick one from the list to see what's wrong.",
+                Toast.LENGTH_LONG,
+            ).show()
         }
     }
 
@@ -462,6 +480,15 @@ fun SourcesScreen(
             PlaybackSession.sources = r.sources.filter { (it.isDirect || it.cachedOn.isNotEmpty()) && it.key !in failed }
         }
         afterSearch(r)
+    }
+
+    // The list is on screen: exact episode and pack sizes for what the search couldn't tell. Same rows, same order.
+    val listShown = !tvStatic && result?.partial == false
+    LaunchedEffect(query, reload, listShown) {
+        val q = query ?: return@LaunchedEffect
+        val r = result?.takeIf { listShown } ?: return@LaunchedEffect
+        val sized = engine.learnSizes(r.sources, q)
+        if (sized != r.sources && result === r) result = r.copy(sources = sized)
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -837,6 +864,8 @@ private fun SourceRow(
             Spacer(Modifier.width(16.dp))
             Column(horizontalAlignment = Alignment.End) {
                 if (s.sizeGb > 0) Text("%.2f GB".format(s.sizeGb), color = VF.Text, fontSize = l.meta, fontWeight = FontWeight.SemiBold)
+                // In a pack: the size above is this episode's (or movie's) own.
+                if (s.packGb > 0) Text("Pack: %.2f GB".format(s.packGb), color = VF.TextDim, fontSize = l.small, maxLines = 1)
                 Text(
                     s.providers.take(2).joinToString(" · ").uppercase() + if (s.providers.size > 2) " +${s.providers.size - 2}" else "",
                     color = VF.TextFaint, fontSize = l.small, fontWeight = FontWeight.Bold, maxLines = 1,

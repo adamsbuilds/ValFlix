@@ -12,6 +12,9 @@ abstract class DebridService : Linkable {
     /** Returns the subset of [hashes] that this service can play instantly. */
     abstract suspend fun checkCached(hashes: List<String>, q: ScrapeQuery): Set<String>
 
+    /** A cached torrent's files with their sizes, without adding anything to the account (null: this service can't). */
+    open suspend fun look(source: Source): List<CloudFile>? = null
+
     /** Turns a cached torrent into a direct, playable https link (null when it can't). */
     abstract suspend fun resolve(source: Source, q: ScrapeQuery): String?
 
@@ -93,9 +96,14 @@ object FilePick {
     @Volatile var lastPicked: String? = null
         private set
 
+    /** The last [pick] found the file, but it's over the source's [Source.maxGb] (or its size isn't given). */
+    @Volatile var overLimit: Boolean = false
+        private set
+
     /** Before a new link is made: nothing picked yet, so nothing is carried over from the last thing played. */
     fun forget() {
         lastPicked = null
+        overLimit = false
         com.adamsbuilds.valflix.player.DiscLanguages.reset()
     }
 
@@ -103,17 +111,32 @@ object FilePick {
      * The movie's own file ([com.adamsbuilds.valflix.scrape.Collections.pick]: the one [source] names, then by title and year);
      * the file matching SxxEyy for episodes (Red Light's resolve_magnet rules).
      */
-    fun <T> pick(files: List<T>, name: (T) -> String, size: (T) -> Long, q: ScrapeQuery, source: Source? = null): T? =
-        choose(files, name, size, q, source?.name, source?.pack == com.adamsbuilds.valflix.scrape.Collections.PACK).also { f ->
-            lastPicked = f?.let(name)
-            com.adamsbuilds.valflix.player.DiscLanguages.reset()
-            // Which file of the torrent plays (and its size): a 0-byte or wrong file shows here.
-            com.adamsbuilds.valflix.core.AppLog.i(
-                "resolve",
-                if (f == null) "no matching file among ${files.size}" + (if (q.isMovie) " (e.g. ${files.take(3).joinToString(" · ") { name(it).substringAfterLast('/').take(60) }})" else "")
-                else "file: ${name(f).takeLast(140)} · ${"%.2f".format(size(f) / 1_073_741_824.0)} GB (of ${files.size} files)",
-            )
+    fun <T> pick(files: List<T>, name: (T) -> String, size: (T) -> Long, q: ScrapeQuery, source: Source? = null): T? {
+        val f = choose(files, name, size, q, source?.name, source?.pack == com.adamsbuilds.valflix.scrape.Collections.PACK)
+        lastPicked = f?.let(name)
+        com.adamsbuilds.valflix.player.DiscLanguages.reset()
+        // Which file of the torrent plays (and its size): a 0-byte or wrong file shows here.
+        com.adamsbuilds.valflix.core.AppLog.i(
+            "resolve",
+            if (f == null) "no matching file among ${files.size}" + (if (q.isMovie) " (e.g. ${files.take(3).joinToString(" · ") { name(it).substringAfterLast('/').take(60) }})" else "")
+            else "file: ${name(f).takeLast(140)} · ${"%.2f".format(size(f) / 1_073_741_824.0)} GB (of ${files.size} files)",
+        )
+        // Exact sizes for the source list from now on, whichever service it was.
+        if (source != null && source.kind == com.adamsbuilds.valflix.scrape.SourceKind.TORRENT) TorrentFiles.put(source.hash, files.map { CloudFile("", name(it), size(it)) })
+        val max = source?.maxGb ?: 0.0
+        if (f != null && max > 0 && (size(f) <= 0 || size(f) / 1_073_741_824.0 > max)) {
+            overLimit = true
+            com.adamsbuilds.valflix.core.AppLog.i("resolve", "that's over the %.1f GB limit, not played".format(max))
+            return null
         }
+        return f
+    }
+
+    /** Exact sizes in bytes: the file that would play, and the whole torrent (0 when that's its only video). Null when no file fits. */
+    fun packSizes(files: List<CloudFile>, q: ScrapeQuery, named: String? = null): Pair<Long, Long>? {
+        val f = choose(files, { it.path }, { it.bytes }, q, named)?.takeIf { it.bytes > 0 } ?: return null
+        return f.bytes to if (files.count { isVideo(it.path) } > 1) files.sumOf { it.bytes } else 0L
+    }
 
     /** [pick] without the log line (the cloud search tries many). */
     fun <T> choose(files: List<T>, name: (T) -> String, size: (T) -> Long, q: ScrapeQuery, named: String? = null, collection: Boolean = false): T? {

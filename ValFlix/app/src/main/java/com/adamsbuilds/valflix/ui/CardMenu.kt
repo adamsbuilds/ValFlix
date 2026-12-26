@@ -344,7 +344,8 @@ private fun AddToCloudDialog(t: CardMenu.Target) {
         // With Autoplay on, only a source Autoplay would pick (its quality, size and language limits): what's
         // in your cloud is then what plays, instead of a copy Autoplay passes over for another.
         val autoplay = graph.prefs.autoplay
-        val candidates = if (autoplay) matching.filter { graph.sources.fitsAutoplay(it, q) } else matching
+        // Autoplay's size limit goes by the episode's own size; a pack that can't be told is left out if its stated size is over.
+        val candidates = if (autoplay) graph.sources.learnSizes(matching, q).filter { graph.sources.fitsAutoplay(it, q) && graph.sources.sizeToCheck(it, q) == 0.0 } else matching
         val best = candidates.firstOrNull()
         if (best == null) {
             message = if (autoplay && matching.isNotEmpty()) "Nothing cached fits your Autoplay limits (quality, size, language), so nothing was added. " +

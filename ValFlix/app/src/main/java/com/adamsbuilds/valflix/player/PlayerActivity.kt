@@ -1583,7 +1583,7 @@ class PlayerActivity : ComponentActivity() {
             src.cachedOn.isNotEmpty() -> src.cachedOn.joinToString(" / ") { names[it] ?: it.uppercase() }
             else -> src.provider
         }
-        val size = if (src.sizeGb > 0) "%.1f GB".format(src.sizeGb) else null
+        val size = if (src.sizeGb > 0) (if (src.packGb > 0) "%.2f GB (pack %.2f GB)".format(src.sizeGb, src.packGb) else "%.1f GB".format(src.sizeGb)) else null
         return listOfNotNull(src.quality, size, src.tags.take(4).joinToString(" ").ifBlank { null }, via).joinToString("  ·  ")
     }
 
@@ -2569,6 +2569,7 @@ class PlayerActivity : ComponentActivity() {
         src?.let { s ->
             file += "Release" to s.name
             if (s.sizeGb > 0) file += "Size" to "%.2f GB".format(java.util.Locale.US, s.sizeGb)
+            if (s.packGb > 0) file += "Pack size" to "%.2f GB".format(java.util.Locale.US, s.packGb)
             if (s.quality.isNotBlank()) file += "Quality" to (listOf(s.quality) + s.tags).joinToString(" ")
             file += "Found by" to s.provider
             if (s.cachedOn.isNotEmpty()) file += "Through" to s.cachedOn.joinToString(" / ") { PlaybackSession.debridNames[it] ?: it.uppercase() }

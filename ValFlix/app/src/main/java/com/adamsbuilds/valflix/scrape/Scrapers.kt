@@ -247,7 +247,8 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
             val infoLine = lines.firstOrNull { INFO_LINE.containsMatchIn(it) } ?: description
             var size = parseSizeGb(infoLine)
             val videoSize = hints.optDouble("videoSize", 0.0)
-            if (size == 0.0 && videoSize > 1048576) size = videoSize / 1073741824.0
+            // The video's own size, where the add-on gives it: the line's may be the whole pack's.
+            if (videoSize > 1048576 && (size == 0.0 || videoSize / 1073741824.0 < size)) size = videoSize / 1073741824.0
             val fileIdx = if (raw.has("fileIdx") && !raw.isNull("fileIdx")) raw.optInt("fileIdx")
             else if (hints.has("fileIdx")) hints.optInt("fileIdx") else null
 
