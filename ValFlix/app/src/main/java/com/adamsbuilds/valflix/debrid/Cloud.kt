@@ -156,6 +156,7 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
                 cachedOn = setOf(d.id),
                 pinned = d.id,
                 cloud = CloudRef(d.id, item.id, file.id, file.path, file.link, item.name),
+                packGb = if (videos.size > 1 && item.bytes >= file.bytes) item.bytes / 1_073_741_824.0 else 0.0,
             )
         }
         return out.distinctBy { it.hash }

@@ -163,12 +163,61 @@ class SourceEngine(
      */
     fun fitsAutoplay(s: Source, q: ScrapeQuery): Boolean =
         prefs.qualityEnabled(s.quality) &&
-        SortPriority.fitsAutoplay(s, prefs.autoplayMaxQuality, prefs.autoplaySizeGb(q.isMovie)) &&
+        // A pack whose size may be the whole pack's isn't left out for it: the episode's is checked before it plays ([sizeToCheck]).
+        SortPriority.fitsAutoplay(if (s.sizeUnsure) s.copy(sizeGb = 0.0) else s, prefs.autoplayMaxQuality, prefs.autoplaySizeGb(q.isMovie)) &&
+            !(s.exactSize && prefs.sizeLimitGb(q.isMovie).let { it > 0 && s.sizeGb > it }) &&
             unwantedRank(s, wantedLanguages(q.originalLanguage), AvoidWords.parse(prefs.avoidWords)) == 0
+
+    /**
+     * The biggest file Autoplay may play from this source, when that has to be checked against the debrid's own file
+     * list first: a pack that's over the limit by its stated size, which may be the whole pack's. 0: nothing to check.
+     */
+    fun sizeToCheck(s: Source, q: ScrapeQuery): Double {
+        if (!s.sizeUnsure) return 0.0
+        val max = listOf(prefs.autoplaySizeGb(q.isMovie), prefs.sizeLimitGb(q.isMovie)).filter { it > 0 }.minOrNull() ?: return 0.0
+        return if (s.sizeGb > max) max else 0.0
+    }
+
+    /** [s] with its episode's exact size and its pack's, when a debrid has said what's in it. Otherwise as it was. */
+    fun withSizes(s: Source, q: ScrapeQuery): Source {
+        if (q.isMovie || s.kind != SourceKind.TORRENT || s.directUrl != null || s.cloud != null || s.exactSize) return s
+        val files = com.adamsbuilds.valflix.debrid.TorrentFiles.get(s.hash) ?: return s
+        val (file, pack) = com.adamsbuilds.valflix.debrid.FilePick.packSizes(files, q, s.name) ?: return s
+        return s.copy(sizeGb = file / 1_073_741_824.0, packGb = pack / 1_073_741_824.0, exactSize = true)
+    }
+
+    /**
+     * Exact sizes for sources no service has told about yet, from ones that can list a cached torrent without adding it
+     * (Premiumize, Offcloud): the first 15, three at a time. Real-Debrid and AllDebrid took their lookup by hash away
+     * (instantAvailability, magnet/instant), so theirs come once a source is tried.
+     */
+    suspend fun learnSizes(sources: List<Source>, q: ScrapeQuery): List<Source> {
+        if (q.isMovie) return sources
+        val linked = linkedDebrids()
+        val ask = sources.filter { s -> s.kind == SourceKind.TORRENT && s.directUrl == null && s.cloud == null && !s.exactSize && com.adamsbuilds.valflix.debrid.TorrentFiles.get(s.hash) == null }
+            .distinctBy { it.hash }
+            .mapNotNull { s -> linked.firstOrNull { it.id in s.cachedOn && it.id in setOf("pm", "oc") }?.let { it to s } }.take(15)
+        if (ask.isNotEmpty()) {
+            val started = System.currentTimeMillis()
+            val gate = kotlinx.coroutines.sync.Semaphore(3)
+            val got = coroutineScope {
+                ask.map { (d, s) -> async {
+                    gate.acquire()
+                    try {
+                        val files = try { d.look(s) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
+                        files?.let { com.adamsbuilds.valflix.debrid.TorrentFiles.put(s.hash, it) }
+                        files != null
+                    } finally { gate.release() }
+                } }.map { it.await() }.count { it }
+            }
+            AppLog.i("search", "exact sizes asked for ${ask.size} on ${ask.map { it.first.name }.distinct().joinToString()}: $got answered (${System.currentTimeMillis() - started} ms)")
+        }
+        return sources.map { withSizes(it, q) }
+    }
 
     /** Left out of Autoplay for its size or quality limit, and nothing else. */
     fun overAutoplayLimit(s: Source, q: ScrapeQuery): Boolean =
-        prefs.qualityEnabled(s.quality) && !SortPriority.fitsAutoplay(s, prefs.autoplayMaxQuality, prefs.autoplaySizeGb(q.isMovie))
+        prefs.qualityEnabled(s.quality) && !s.sizeUnsure && !SortPriority.fitsAutoplay(s, prefs.autoplayMaxQuality, prefs.autoplaySizeGb(q.isMovie))
 
     /**
      * [everything]: "Choose source (show everything)" from a card's menu, for this one search: no
@@ -216,8 +265,9 @@ class SourceEngine(
             val on = if (s.kind == SourceKind.NZB) (if (s.hash in usenetReady) setOf(torbox.id) else emptySet())
             // The debrids' own checks, plus what the user's add-ons marked as cached on a linked debrid.
             else cacheMaps.filterValues { s.hash in it }.keys + s.cachedOn.filter { id -> linked.any { it.id == id } }
-            s.copy(cachedOn = on)
+            withSizes(s.copy(cachedOn = on), q)
         }
+        withCache.count { it.packGb > 0 }.let { n -> if (n > 0) AppLog.i("search", "exact episode and pack sizes for $n: " + withCache.filter { it.packGb > 0 }.take(3).joinToString(" · ") { "%.2f of %.2f GB".format(it.sizeGb, it.packGb) }) }
 
         // Torrents only play through a linked debrid, so without one only add-on links are usable.
         val playable = withCache.filter { s ->
@@ -231,7 +281,7 @@ class SourceEngine(
             }
         }
         val limit = if (everything) 0.0 else prefs.sizeLimitGb(q.isMovie)
-        val withinSize = playable.filter { s -> limit <= 0.0 || s.sizeGb <= 0.0 || s.sizeGb <= limit }
+        val withinSize = playable.filter { s -> limit <= 0.0 || s.sizeGb <= 0.0 || s.sizeGb <= limit || s.sizeUnsure }
         // Trailers and 3D releases (unless switched on) go under "Hidden by settings" with the rest.
         val titles = listOf(q.title) + q.aliases
         val extras = withinSize.mapNotNull { s ->
@@ -489,6 +539,8 @@ class SourceEngine(
             val tried = runCatching { d.resolve(source, q) }
             // You left the page: stop here, rather than asking the next debrids and logging it as their error.
             if (tried.exceptionOrNull() is kotlinx.coroutines.CancellationException) throw tried.exceptionOrNull()!!
+            // Found the episode, and it's over the limit: the same file on any other debrid.
+            if (com.adamsbuilds.valflix.debrid.FilePick.overLimit) return null
             val url = tried.getOrNull()
             if (!url.isNullOrBlank()) return url to d.name
             // Why this debrid gave no link: what it refused with, or that it answered without a playable file.

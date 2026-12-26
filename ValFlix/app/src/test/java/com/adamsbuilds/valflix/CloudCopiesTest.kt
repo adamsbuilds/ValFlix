@@ -6,6 +6,8 @@ import com.adamsbuilds.valflix.debrid.CloudItem
 import com.adamsbuilds.valflix.debrid.CloudNames
 import com.adamsbuilds.valflix.debrid.DebridCloud
 import com.adamsbuilds.valflix.debrid.DebridService
+import com.adamsbuilds.valflix.debrid.FilePick
+import com.adamsbuilds.valflix.debrid.TorrentFiles
 import com.adamsbuilds.valflix.scrape.ScrapeQuery
 import com.adamsbuilds.valflix.scrape.Source
 import kotlinx.coroutines.delay
@@ -87,5 +89,31 @@ class CloudCopiesTest {
         assertEquals(2 to 3, CloudNames.looseEpisode("Show/Season 2/Episode 03.mkv"))
         assertNull(CloudNames.looseEpisode("Berserk/S01E02 - Band of the Hawk.mkv"))
         assertNull(CloudNames.looseEpisode("Movie.2019.1080p.x264.mkv"))
+    }
+
+    /** The size shown for a pack is the episode that plays, exactly, with the whole pack's beside it. */
+    @Test fun anEpisodesOwnSizeAndItsPacks() {
+        val q = ScrapeQuery("tt1", isMovie = false, season = 1, episode = 2, title = "Berserk", year = 1997)
+        val files = listOf(CloudFile("1", "P/Berserk - 01x01 - A.mkv", 5_000), CloudFile("2", "P/Berserk - 01x02 - B.mkv", 6_123), CloudFile("3", "P/art.jpg", 7))
+        assertEquals(6_123L to 11_130L, FilePick.packSizes(files, q))
+        // Not in it: nothing made up. The only video: no pack size.
+        assertNull(FilePick.packSizes(files, q.copy(episode = 9)))
+        assertEquals(6_123L to 0L, FilePick.packSizes(files.drop(1), q))
+    }
+
+    /** A pack over the limit by its own size: the episode's decides when it's about to play, on any service. */
+    @Test fun aPacksEpisodeIsCheckedAgainstTheLimit() {
+        val gb = 1_073_741_824L
+        val q = ScrapeQuery("tt1", isMovie = false, season = 1, episode = 2, title = "Berserk", year = 1997)
+        val files = listOf(CloudFile("1", "P/Berserk - 01x01.mkv", 2 * gb), CloudFile("2", "P/Berserk - 01x02.mkv", 6 * gb))
+        val pack = Source("c".repeat(40), "Berserk S01 1080p", "Test", 50.0, 0, "1080p", emptyList(), pack = "season")
+        assertTrue(pack.sizeUnsure)
+        assertFalse(pack.copy(pack = "").sizeUnsure)
+        fun pick(max: Double, e: Int) = FilePick.run { forget(); pick(files, { it.path }, { it.bytes }, q.copy(episode = e), pack.copy(maxGb = max)) }
+        assertEquals("1", pick(5.0, 1)?.id); assertFalse(FilePick.overLimit)
+        assertNull(pick(5.0, 2)); assertTrue(FilePick.overLimit)
+        assertEquals("2", pick(0.0, 2)?.id)
+        // Remembered with exact sizes for the source list.
+        assertEquals(6 * gb to 8 * gb, FilePick.packSizes(TorrentFiles.get(pack.hash)!!, q))
     }
 }

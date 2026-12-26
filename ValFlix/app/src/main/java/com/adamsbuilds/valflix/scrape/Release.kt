@@ -165,7 +165,16 @@ data class Source(
     val fit: ShowTitle.Fit = ShowTitle.Fit(ShowTitle.OK),
     /** What the torrent's name and the add-on say besides [name] ("Dual Audio"), for telling dubs apart. */
     val about: String = "",
+    /** The whole torrent's size when it holds more than the one video that plays ([sizeGb] is that one's); 0 when it isn't known. */
+    val packGb: Double = 0.0,
+    /** [sizeGb] is the exact size of the file that plays, from a debrid's file list. */
+    val exactSize: Boolean = false,
+    /** Set for one try at playing it: a bigger file than this isn't played (its size wasn't sure beforehand). */
+    val maxGb: Double = 0.0,
 ) {
+    /** A season or show pack whose stated size may be the whole pack's, not the episode's. */
+    val sizeUnsure: Boolean get() = !exactSize && kind == SourceKind.TORRENT && directUrl == null && cloud == null && (pack == "season" || pack == "show")
+
     /** "DUAL", "DUB" or null, from the file's name, else its torrent's or the add-on's words. */
     val audioKind: String? get() = AnimeAudio.kind(name) ?: AnimeAudio.kind(about)
     /** Identifies the row: the same torrent can be one row per debrid when it's pinned. */
