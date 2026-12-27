@@ -308,8 +308,8 @@ class Prefs(context: Context) {
     var contentWarnings: Boolean
         get() = bool("play.content_warnings", true)
         set(v) = set("play.content_warnings", v)
-    /** How long they stay up, in milliseconds. */
-    val contentWarningsMs: Long get() = str("play.content_warnings_ms").toLongOrNull()?.coerceIn(3_000L, 20_000L) ?: 7_500L
+    /** How long they stay up, in milliseconds: 5 to 10 whole seconds. */
+    val contentWarningsMs: Long get() = (str("play.content_warnings_ms").toLongOrNull() ?: 7_000L).coerceIn(5_000L, 10_000L) / 1000 * 1000
     /** Words that put a release at the bottom and out of Autoplay's reach (comma-separated). */
     val avoidWords: String get() = str("sources.avoid_words", "")
     /** Full subtitles in this language whenever the audio playing isn't your language; blank = off. */

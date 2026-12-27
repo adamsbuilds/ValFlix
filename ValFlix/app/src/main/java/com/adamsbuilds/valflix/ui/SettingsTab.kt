@@ -834,9 +834,9 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                     ) { prefs.contentWarnings = !prefs.contentWarnings }
                 }
                 if (prefs.contentWarnings) item(key = "p:content_warnings_time") {
-                    val opts = listOf("5000" to "5 seconds", "6500" to "6.5 seconds", "7500" to "7.5 seconds", "10000" to "10 seconds", "12000" to "12 seconds", "15000" to "15 seconds")
+                    val opts = (5..10).map { "${it}000" to "$it seconds" }
                     val cur = prefs.contentWarningsMs.toString()
-                    SettingRow("   How long they stay up", opts.firstOrNull { it.first == cur }?.second ?: "7.5 seconds", detail = "Bringing up the controls still hides them straight away") {
+                    SettingRow("   How long they stay up", opts.firstOrNull { it.first == cur }?.second ?: "7 seconds", detail = "Bringing up the controls still hides them straight away") {
                         open(SettingsDialog.Choice("How long they stay up", opts, cur) { prefs.set("play.content_warnings_ms", it) })
                     }
                 }

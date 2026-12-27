@@ -1,5 +1,26 @@
 [
   {
+    "version": "0.1.141",
+    "date": "2026-12-27",
+    "notes": [
+      "Source list: an episode from a pack shows its own size, the whole pack's size and how many episodes are in it",
+      "Autoplay's size limit goes by the episode's own size, so big season packs aren't skipped for their total. If your cloud copy is over the limit, a message says so",
+      "Packs known not to have your episode are left out, and a file that's clearly a different episode won't play in its place",
+      "Results from a different show with a similar name are left out",
+      "Packs show their real quality and dub labels",
+      "Cloud rows: pressing a show opens its page, with the cloud icon on the episodes you have. Movies still play right away",
+      "Remove from cloud asks which copy when you have more than one, and cards show how many there are. Adds and removals show up right away",
+      "Autoplay says when it's playing from your cloud, and picks a copy in your language first",
+      "Add packs to cloud now catches every season pack, and Autoplay picks the fullest one when they're otherwise alike",
+      "Simkl: shows it keeps as one but TMDb splits, like Monster and The Haunting, now work for watched marks, Next Episode, resume points and your watchlist",
+      "New: How long they stay up (Playback, under Content warnings at the start). Choose 5 to 10 seconds; it's 7 unless you change it",
+      "Files your device can't play are remembered and listed lower",
+      "Changing source after the backup player goes back to the normal player",
+      "Backup player: subtitles for signs and foreign lines no longer start in another language",
+      "Movie pages: going back up from a collection works properly with the remote"
+    ]
+  },
+  {
     "version": "0.1.140",
     "date": "2026-12-25",
     "notes": [
