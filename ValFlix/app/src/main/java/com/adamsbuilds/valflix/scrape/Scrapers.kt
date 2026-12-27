@@ -71,7 +71,11 @@ private class Job(
     val directSizes: Boolean = false,
 )
 
-data class ScrapeStatus(val provider: String, val count: Int, val done: Boolean, val failed: Boolean = false)
+/** One add-on or search in the source list. [problem] says why it failed ("error 502", "no answer"); null when it didn't. */
+data class ScrapeStatus(val provider: String, val count: Int, val done: Boolean, val problem: String? = null)
+
+/** An add-on that couldn't be asked, with the reason in a few words for the source list and the log. */
+private class AddonFailed(val why: String) : Exception(why)
 
 class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Usenet, val torrents: TorrentIndexers) {
 
@@ -288,6 +292,9 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
             return RawHit(hash, name, size, parseSeeders(infoLine), fileIdx, cachedHint = marks, torrent = torrentName, label = label)
         }
 
+        /** What went wrong with an add-on's answer, in a few words. Never the address: it can hold the user's own keys. */
+        fun problem(code: Int): String = if (code <= 0) "no answer" else "error $code"
+
         /** The Stremio add-on stream path, as in Red Light's stremio_stream_url. */
         fun stremioUrl(base: String, q: ScrapeQuery): String =
             if (q.isMovie) "$base/stream/movie/${q.imdbId}.json"
@@ -295,17 +302,22 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
     }
 
     /**
-     * One add-on's streams; null when it couldn't be asked (logged as "failed", not "0 results"). A request
+     * One add-on's streams. Throws [AddonFailed] when it couldn't be asked (shown and logged as the error, not
+     * "0 results"); a 404 is how some add-ons say they have nothing, so it counts as none but is logged. A request
      * that never connected (the address couldn't be looked up, the network dropped for a moment) is tried
      * once more after a second and a half: those blips are brief, and otherwise the whole search comes up empty.
      */
-    private suspend fun searchStremio(base: String, q: ScrapeQuery, timeout: Int): List<RawHit>? {
+    private suspend fun searchStremio(label: String, base: String, q: ScrapeQuery, timeout: Int): List<RawHit> {
         var res = Http.get(stremioUrl(base, q), timeoutSec = timeout)
         if (res.code == -1) {
             kotlinx.coroutines.delay(1_500)
             res = Http.get(stremioUrl(base, q), timeoutSec = timeout)
         }
-        if (!res.ok) return if (res.code == 404) emptyList() else null
+        if (res.code == 404) {
+            AppLog.i("scraper", "$label: answered with error 404, counted as no results")
+            return emptyList()
+        }
+        if (!res.ok) throw AddonFailed(problem(res.code))
         return res.obj()?.optJSONArray("streams")?.objects()?.mapNotNull { parseStremioStream(it) }.orEmpty()
     }
 
@@ -406,9 +418,9 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
     /** True when nothing at all is set up to find sources. */
     fun nothingAdded(): Boolean = activeAddons().isEmpty() && torrents.active().isEmpty() && !easynews.active && usenet.active().isEmpty()
 
-    private fun update(provider: String, count: Int, done: Boolean, failed: Boolean = false) {
-        if (done) AppLog.add(if (failed) "W" else "I", "scraper", "$provider: ${if (failed) "failed" else "$count results"}")
-        _status.value = _status.value.map { if (it.provider == provider) ScrapeStatus(provider, count, done, failed) else it }
+    private fun update(provider: String, count: Int, done: Boolean, problem: String? = null) {
+        if (done) AppLog.add(if (problem != null) "W" else "I", "scraper", "$provider: ${if (problem != null) "failed ($problem)" else "$count results"}")
+        _status.value = _status.value.map { if (it.provider == provider) ScrapeStatus(provider, count, done, problem) else it }
     }
 
     /** Runs every add-on and search the user set up, in parallel and returns the merged, de-duplicated list. */
@@ -441,10 +453,11 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
         val labels = mutableListOf<String>()
         activeAddons().filter { !noId }.forEachIndexed { i, base ->
             // The add-on's own name ("Plexio"), not a piece of its address ("192" for a home server).
-            var label = addonName(base) ?: hostLabel(base) ?: "Add-on ${i + 1}"
-            if (label in labels) label = "$label ${labels.count { it == label || it.startsWith("$label ") } + 1}"
+            var name = addonName(base) ?: hostLabel(base) ?: "Add-on ${i + 1}"
+            if (name in labels) name = "$name ${labels.count { it == name || it.startsWith("$name ") } + 1}"
+            val label = name
             labels += label
-            jobs += Job(label, run = { searchStremio(base, q, timeout) }, directSizes = true)
+            jobs += Job(label, run = { searchStremio(label, base, q, timeout) }, directSizes = true)
         }
         _status.value = jobs.map { ScrapeStatus(it.name, 0, false) }
         val results = jobs.map { job ->
@@ -452,13 +465,22 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
                 val direct = job.direct
                 if (direct != null) {
                     val built = withTimeoutOrNull(timeout * 1000L + 4000L) { runCatching { direct() }.getOrNull() }
-                    update(job.name, built?.size ?: 0, true, built == null)
+                    update(job.name, built?.size ?: 0, true, if (built == null) "error" else null)
                     return@async built.orEmpty()
                 }
-                val hits = withTimeoutOrNull(timeout * 1000L + 2000L) { runCatching { job.run() }.getOrNull() }
+                var problem = "error"
+                val hits = withTimeoutOrNull(timeout * 1000L + 2000L) {
+                    runCatching { job.run() }.onFailure {
+                        problem = when (it) {
+                            is AddonFailed -> it.why
+                            is kotlinx.coroutines.CancellationException -> "no answer"
+                            else -> "error"
+                        }
+                    }.getOrNull()
+                }
                 var built = if (job.byName) buildByName(job.name, hits.orEmpty(), q) else build(job.name, hits.orEmpty(), q)
                 if (job.directSizes) built = withDirectSizes(built)
-                update(job.name, built.size, true, hits == null)
+                update(job.name, built.size, true, if (hits == null) problem else null)
                 built
             }
         }.map { it.await() }

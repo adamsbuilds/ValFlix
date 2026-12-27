@@ -65,6 +65,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.runtime.DisposableEffect
 import com.adamsbuilds.valflix.scrape.ScrapeQuery
 import com.adamsbuilds.valflix.scrape.ScrapeResult
+import com.adamsbuilds.valflix.scrape.ScrapeStatus
 import com.adamsbuilds.valflix.scrape.Source
 import com.adamsbuilds.valflix.scrape.SourceKind
 import com.adamsbuilds.valflix.tmdb.Details
@@ -505,7 +506,7 @@ fun SourcesScreen(
                 Text(item.title, color = VF.Text, fontSize = l.pageTitle * 0.8f, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(subtitle, color = VF.TextDim, fontSize = l.meta, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(18.dp))
-                ScrapeStatusList(statuses.map { Triple(it.provider, it.count, it.done) }, result, failed)
+                ScrapeStatusList(statuses, result, failed)
             }
         }
 
@@ -650,11 +651,11 @@ fun SourcesScreen(
 }
 
 @Composable
-private fun ScrapeStatusList(statuses: List<Triple<String, Int, Boolean>>, result: ScrapeResult?, failed: List<String>) {
+private fun ScrapeStatusList(statuses: List<ScrapeStatus>, result: ScrapeResult?, failed: List<String>) {
     val l = LocalLayout.current
     val shown = result?.sources?.filter { it.key !in failed }.orEmpty()
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        statuses.forEach { (name, count, done) ->
+        statuses.forEach { (name, count, done, problem) ->
             // "found · shown": duplicates, uncached and over-size results don't make the list.
             val shownHere = if (result == null) null else shown.count { name in it.providers }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -666,6 +667,7 @@ private fun ScrapeStatusList(statuses: List<Triple<String, Int, Boolean>>, resul
                 Text(
                     when {
                         !done -> ""
+                        problem != null -> problem
                         shownHere == null || count == 0 -> "$count"
                         else -> "$count · $shownHere shown"
                     },
@@ -675,8 +677,8 @@ private fun ScrapeStatusList(statuses: List<Triple<String, Int, Boolean>>, resul
         }
         if (result != null) {
             Spacer(Modifier.height(6.dp))
-            val debrids = if (result.linkedDebrids.isEmpty()) "No debrid linked" else "Checked on " + result.linkedDebrids.joinToString(", ")
-            Text("${result.totalFound} found · ${result.sources.size} shown\n$debrids", color = VF.TextFaint, fontSize = l.small, lineHeight = l.small * 1.4f)
+            val from = result.checkedLine(shown)?.let { "\n$it" }.orEmpty()
+            Text("${result.totalFound} found · ${result.sources.size} shown$from", color = VF.TextFaint, fontSize = l.small, lineHeight = l.small * 1.4f)
         }
     }
 }
@@ -765,7 +767,8 @@ internal fun SourceList(
                     when {
                         result.totalFound == 0 -> "None of your add-ons or indexers returned anything for this title."
                         result.hiddenBySize > 0 -> "${result.totalFound} were found; ${result.hiddenBySize} are over your size limit (Settings › Sources)."
-                        else -> "${result.totalFound} were found, but none are cached on " + result.linkedDebrids.joinToString(", ") + " or they're hidden by your filters."
+                        result.checkedOn.isEmpty() -> "${result.totalFound} were found, but they're hidden by your filters."
+                        else -> "${result.totalFound} were found, but none are cached on " + result.checkedOn.joinToString(", ") + " or they're hidden by your filters."
                     },
                     color = VF.TextDim, fontSize = l.body, textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = 480.dp),
                 )

@@ -28,7 +28,30 @@ data class ScrapeResult(
     val partial: Boolean = false,
     /** A movie only in theaters: its CAM, telesync and screener copies are in the list (never autoplayed). */
     val theaterOnly: Boolean = false,
-)
+    /** The debrids something was really looked up on: none when every result plays directly (Plex, Easynews…). */
+    val checkedOn: List<String> = linkedDebrids,
+) {
+    /**
+     * Where the results come from, under the counts in the source list; null when there's nothing to say.
+     * [shown] is what's in the list now. Direct links are never looked up on a debrid, so they don't claim one.
+     */
+    fun checkedLine(shown: List<Source>): String? {
+        val direct = shown.count { it.isDirect }
+        return listOfNotNull(
+            when {
+                checkedOn.isNotEmpty() -> "Checked on " + checkedOn.joinToString(", ")
+                // Something was found that only a debrid could play.
+                linkedDebrids.isEmpty() && totalFound > direct -> "No debrid linked"
+                else -> null
+            },
+            when {
+                direct == 0 -> null
+                direct == shown.size -> if (direct == 1) "Plays directly" else "All play directly"
+                else -> "$direct " + (if (direct == 1) "plays" else "play") + " directly"
+            },
+        ).joinToString("\n").ifBlank { null }
+    }
+}
 
 /** Scrape -> debrid cache check -> filter -> sort, the same order Red Light's sources.py uses. */
 class SourceEngine(
@@ -357,6 +380,12 @@ class SourceEngine(
             sources = shown,
             totalFound = found.size,
             linkedDebrids = linked.map { it.short },
+            // Torrents are looked up on every linked debrid, Usenet on TorBox only, direct links nowhere.
+            checkedOn = when {
+                hashes.isNotEmpty() -> linked.map { it.short }
+                nzbs.isNotEmpty() && torbox.linked -> listOf(torbox.short)
+                else -> emptyList()
+            },
             debridNames = debrids.associate { it.id to it.name },
             noDebrid = linked.isEmpty(),
             hiddenBySize = playable.size - withinSize.size,
@@ -487,7 +516,7 @@ class SourceEngine(
      */
     suspend fun resolve(source: Source, q: ScrapeQuery, allowUncached: Boolean = false, avoid: String? = null): Pair<String, String>? {
         com.adamsbuilds.valflix.debrid.FilePick.forget()
-        AppLog.i("resolve", "${source.provider} · ${source.kind} · ${source.name.take(120)} · cached on ${source.cachedOn}" +
+        AppLog.i("resolve", "${source.provider} · " + (if (source.directUrl != null) "DIRECT LINK · ${source.name.take(120)}" else "${source.kind} · ${source.name.take(120)} · cached on ${source.cachedOn}") +
             (source.pinned?.let { " · pinned to $it" } ?: "") + (avoid?.let { " · $it last" } ?: ""))
         val r = runCatching { resolveInner(source, q, allowUncached, avoid) }.onFailure {
             // You left the page: not an error, and the caller (autoplay) mustn't count it as a failed source.

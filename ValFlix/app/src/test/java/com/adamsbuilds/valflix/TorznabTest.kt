@@ -95,4 +95,28 @@ class TorznabTest {
         ))!!
         assertNull(plain.urlHash)
     }
+
+    /** An add-on that fails says so in the source list instead of "0". */
+    @Test
+    fun failedAddonShowsItsError() {
+        assertEquals("error 502", Scrapers.problem(502))
+        assertEquals("no answer", Scrapers.problem(-1))
+    }
+
+    /** The source list names a debrid only when something was looked up on it. */
+    @Test
+    fun directLinksDontClaimADebrid() {
+        fun src(h: String, direct: Boolean) = com.adamsbuilds.valflix.scrape.Source(
+            hash = h, name = h, provider = "Plexio", sizeGb = 1.0, seeders = 0, quality = "1080p", tags = emptyList(),
+            directUrl = if (direct) "https://example.com/$h" else null,
+        )
+        fun line(all: List<com.adamsbuilds.valflix.scrape.Source>, checked: List<String>, linked: List<String> = listOf("TB", "PM"), found: Int = all.size) =
+            com.adamsbuilds.valflix.scrape.ScrapeResult(all, found, linked, checkedOn = checked).checkedLine(all)
+        assertEquals("All play directly", line(listOf(src("a", true), src("b", true)), emptyList()))
+        assertEquals("All play directly", line(listOf(src("a", true), src("b", true)), emptyList(), linked = emptyList()))
+        assertEquals("Checked on TB, PM\n1 plays directly", line(listOf(src("a", true), src("b", false)), listOf("TB", "PM")))
+        assertEquals("Checked on TB, PM", line(listOf(src("b", false)), listOf("TB", "PM")))
+        assertEquals("No debrid linked", line(emptyList(), emptyList(), linked = emptyList(), found = 5))
+        assertEquals(null, line(emptyList(), emptyList()))
+    }
 }
