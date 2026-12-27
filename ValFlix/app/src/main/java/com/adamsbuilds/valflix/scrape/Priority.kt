@@ -33,6 +33,24 @@ object SortPriority {
     }
 
     /**
+     * [list] with a fuller season pack moved ahead of a pack it's as good as: [same] says two are equal in everything
+     * that matters more, and their episodes are about the same size (within 15%). Single files stay where they are.
+     */
+    fun fullerPacks(list: List<Source>, same: (Source, Source) -> Boolean): List<Source> {
+        val left = list.toMutableList()
+        val out = ArrayList<Source>(list.size)
+        while (left.isNotEmpty()) {
+            val head = left.first()
+            val best = if (head.packVideos < 2) head else left.filter {
+                it === head || it.packVideos > head.packVideos && it.sizeGb >= head.sizeGb * 0.85 && it.sizeGb <= head.sizeGb * 1.15 && same(head, it)
+            }.maxByOrNull { it.packVideos } ?: head
+            left.removeAt(left.indexOfFirst { it === best })
+            out += best
+        }
+        return out
+    }
+
+    /**
      * The best [n] releases of each quality (counted by torrent, so one shown as a row per debrid
      * counts once), in list order; the rest are returned second. Cloud files aren't counted or cut.
      */

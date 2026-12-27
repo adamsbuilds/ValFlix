@@ -266,6 +266,12 @@ class SourceEngine(
             // The debrids' own checks, plus what the user's add-ons marked as cached on a linked debrid.
             else cacheMaps.filterValues { s.hash in it }.keys + s.cachedOn.filter { id -> linked.any { it.id == id } }
             withSizes(s.copy(cachedOn = on), q)
+        }.let { all ->
+            // Season packs that don't have this episode (still being filled when they were made): they can't play it.
+            if (everything) all else all.partition { com.adamsbuilds.valflix.debrid.FilePick.lacks(it, q) }.let { (without, rest) ->
+                if (without.isNotEmpty()) AppLog.i("search", "left out ${without.size} without this episode (e.g. ${without.first().name.take(60)})")
+                rest
+            }
         }
         withCache.filter { it.exactSize }.takeIf { it.isNotEmpty() }?.let { known ->
             val packs = known.filter { it.packGb > 0 }
@@ -390,6 +396,49 @@ class SourceEngine(
      * (1,262 results) and held up autoplay by that much.
      */
     fun sort(list: List<Source>, anime: Boolean = false, originalLanguage: String = ""): List<Source> {
+        val preference = if (anime) prefs.animeAudio else ""
+        val keys = sortKeys(list, anime, originalLanguage)
+        val playable = compareBy<SortKey> { it.cloud }
+            .thenBy { it.cloudCopy }
+            .thenByDescending { it.playable }
+            .thenBy { it.doubt }
+            .thenBy { it.unwanted }
+            .thenBy { it.unsupported }
+        val cachedFirst = if (preference.isBlank()) playable else playable.thenBy { it.dub }
+        val priorities = compareBy<SortKey> { it.audio }.thenBy { it.codec }.thenBy { it.hdr }
+        val byMode = when (prefs.sortMode) {
+            1 -> cachedFirst.thenBy { it.collection }.thenByDescending { it.s.sizeGb }.thenBy { it.service }
+            2 -> cachedFirst.thenBy { it.collection }.thenByDescending { it.s.seeders }.thenBy { it.service }
+            else -> playable.thenBy { it.s.qualityRank }.thenBy { it.collection }.thenBy { it.dub }.then(priorities).thenBy { it.service }.thenByDescending { it.s.sizeGb }
+        }
+        // Files from your own debrid cloud always come first (the first key).
+        return keys.sortedWith(byMode).map { it.s }
+    }
+
+    /**
+     * Autoplay's order with Add packs to cloud on: of season packs that are otherwise as good, the one with the most
+     * episodes first, since it's the one that's kept (one made mid-season stops there). Everything your settings sort
+     * by still comes first, and the quality and HDR have to be the same.
+     */
+    fun fullerPacksFirst(list: List<Source>, q: ScrapeQuery): List<Source> {
+        if (q.isMovie || !prefs.cloudAddPacks || list.none { it.packVideos > 1 }) return list
+        val linked = linkedDebrids()
+        fun kept(s: Source) = s.directUrl == null && linked.any { it.id in s.cachedOn && it.hasCloud && com.adamsbuilds.valflix.debrid.DebridCloud.keeps(prefs, it.id, s, q) }
+        val keys = java.util.IdentityHashMap<Source, SortKey>()
+        sortKeys(list, q.isAnime, q.originalLanguage).forEach { keys[it.s] = it }
+        val hdrs = SortPriority.HDR.map { it.first }
+        val out = SortPriority.fullerPacks(list) { a, b ->
+            val x = keys.getValue(a); val y = keys.getValue(b)
+            a.quality == b.quality && SortPriority.hdr(a, hdrs) == SortPriority.hdr(b, hdrs) &&
+                x.cloud == y.cloud && x.cloudCopy == y.cloudCopy && x.playable == y.playable && x.doubt == y.doubt && x.unwanted == y.unwanted &&
+                x.unsupported == y.unsupported && x.dub == y.dub && x.audio == y.audio && x.codec == y.codec && x.hdr == y.hdr &&
+                x.service == y.service && x.collection == y.collection && kept(a) && kept(b)
+        }
+        if (out.first() !== list.first()) AppLog.i("search", "autoplay: a fuller pack first: ${out.first().name.take(60)} (${out.first().packVideos} episodes, not ${list.first().packVideos})")
+        return out
+    }
+
+    private fun sortKeys(list: List<Source>, anime: Boolean, originalLanguage: String): List<SortKey> {
         val wanted = wantedLanguages(originalLanguage)
         val avoid = AvoidWords.parse(prefs.avoidWords)
         // Anime with a dub/sub preference: those releases move up (nothing is hidden). Sorting by
@@ -400,7 +449,7 @@ class SourceEngine(
         val hdr = prefs.hdrOrder
         val order = prefs.servicePriority
         val cantPlay = Codecs.CantPlay.all(prefs)
-        val keys = list.map { s ->
+        return list.map { s ->
             SortKey(
                 s,
                 cloud = if (s.cloud != null) 0 else 1,
@@ -424,21 +473,6 @@ class SourceEngine(
                 doubt = if (s.sureTitle) 0 else 1,
             )
         }
-        val playable = compareBy<SortKey> { it.cloud }
-            .thenBy { it.cloudCopy }
-            .thenByDescending { it.playable }
-            .thenBy { it.doubt }
-            .thenBy { it.unwanted }
-            .thenBy { it.unsupported }
-        val cachedFirst = if (preference.isBlank()) playable else playable.thenBy { it.dub }
-        val priorities = compareBy<SortKey> { it.audio }.thenBy { it.codec }.thenBy { it.hdr }
-        val byMode = when (prefs.sortMode) {
-            1 -> cachedFirst.thenBy { it.collection }.thenByDescending { it.s.sizeGb }.thenBy { it.service }
-            2 -> cachedFirst.thenBy { it.collection }.thenByDescending { it.s.seeders }.thenBy { it.service }
-            else -> playable.thenBy { it.s.qualityRank }.thenBy { it.collection }.thenBy { it.dub }.then(priorities).thenBy { it.service }.thenByDescending { it.s.sizeGb }
-        }
-        // Files from your own debrid cloud always come first (the first key).
-        return keys.sortedWith(byMode).map { it.s }
     }
 
     /**

@@ -124,4 +124,20 @@ class SortPriorityTest {
         assertFalse(rl.foreignOnly("Some.Show.S01E01.1080p.WEB.KOR", setOf("en", "ko")))
         assertTrue(com.adamsbuilds.valflix.scrape.AvoidWords.matches("Show.S01E01.RuDub.tv", com.adamsbuilds.valflix.scrape.AvoidWords.parse("rudub, hdcam")))
     }
+
+    /** Season packs made while Marshals was airing: the one with every episode goes first when they're alike. */
+    @Test fun fullerPacksGoFirstWhenOtherwiseAlike() {
+        val ten = src("Marshals.S01.1080p.A", gb = 3.20).copy(packVideos = 10)
+        val twelve = src("Marshals.S01.1080p.B", gb = 3.12).copy(packVideos = 12)
+        val all = src("Marshals.S01.1080p.C", gb = 3.12).copy(packVideos = 13)
+        val small = src("Marshals.S01.1080p.D", gb = 1.10).copy(packVideos = 13)
+        val single = src("Marshals.S01E10.1080p.E", gb = 3.30)
+        val order = { l: List<Source>, same: (Source, Source) -> Boolean -> SortPriority.fullerPacks(l, same).map { it.name.last() }.joinToString("") }
+        assertEquals("CBAD", order(listOf(ten, twelve, all, small)) { _, _ -> true })
+        // Much smaller episodes aren't alike, and a single episode keeps its place.
+        assertEquals("AD", order(listOf(ten, small)) { _, _ -> true })
+        assertEquals("ECA", order(listOf(single, ten, all)) { _, _ -> true })
+        // Something your settings sort by differs: nothing moves.
+        assertEquals("ABC", order(listOf(ten, twelve, all)) { _, _ -> false })
+    }
 }

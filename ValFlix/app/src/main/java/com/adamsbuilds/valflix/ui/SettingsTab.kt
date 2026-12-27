@@ -755,7 +755,7 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                     item(key = "p:cloud_packs") {
                         SettingRow(
                             "   Add packs to cloud", if (prefs.cloudAddPacks) "On" else "Off",
-                            detail = "A season or show pack you play is kept in that debrid's cloud, so the next episodes come from there",
+                            detail = "A season or show pack you play is kept in that debrid's cloud, so the next episodes come from there. Autoplay picks the fullest one when packs are otherwise alike",
                         ) { prefs.cloudAddPacks = !prefs.cloudAddPacks }
                     }
                 }

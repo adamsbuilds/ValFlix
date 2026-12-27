@@ -215,7 +215,7 @@ fun SourcesScreen(
         // Autoplay's own limits (quality, size); the list keeps everything else.
         // One that might be another show isn't played by itself while there are sure ones.
         val sure = playable.any { !it.isDirect && it.sureTitle }
-        val candidates = playable.filter { engine.fitsAutoplay(it, q) && (!sure || it.sureTitle) }
+        val candidates = engine.fullerPacksFirst(playable.filter { engine.fitsAutoplay(it, q) && (!sure || it.sureTitle) }, q)
         if (candidates.isEmpty() && playable.isNotEmpty() && result?.partial != true) {
             autoIndex = -1
             tvStatic = false

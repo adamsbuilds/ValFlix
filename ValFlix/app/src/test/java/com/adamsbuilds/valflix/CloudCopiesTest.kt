@@ -132,4 +132,25 @@ class CloudCopiesTest {
         TorrentFiles.put(one.hash, listOf(CloudFile("1", "P/Berserk - 01x01.mkv", 2_000), CloudFile("2", "P/Berserk - 01x02.mkv", 2_100)))
         assertTrue(DebridCloud.isPack(one, q))
     }
+
+    /** A "season" torrent holding only episode 1 played as episode 11. */
+    @Test fun aLoneFileOfAnotherEpisodeIsntPlayed() {
+        val q = ScrapeQuery("tt1", isMovie = false, season = 1, episode = 11, title = "Marshals", year = 2026)
+        val first = listOf(CloudFile("1", "Marshals.S01.1080p/Marshals.S01E01.1080p.mkv", 3_000))
+        fun pick(files: List<CloudFile>, q: ScrapeQuery) = FilePick.choose(files, { it.path }, { it.bytes }, q)
+        assertNull(pick(first, q))
+        assertEquals("1", pick(first, q.copy(episode = 1))?.id)
+        // Its name doesn't say an episode: still taken, as before. Anime too, whatever number it has.
+        assertEquals("1", pick(listOf(CloudFile("1", "x/video.mkv", 3_000)), q)?.id)
+        assertEquals("1", pick(first, q.copy(isAnime = true))?.id)
+
+        val s = Source("e".repeat(40), "Marshals.S01.1080p", "Test", 3.0, 0, "1080p", emptyList(), pack = "season")
+        assertFalse("its files aren't known", FilePick.lacks(s, q))
+        assertTrue(DebridCloud.isPack(s, q))
+        TorrentFiles.put(s.hash, first)
+        assertTrue(FilePick.lacks(s, q))
+        assertFalse(FilePick.lacks(s, q.copy(episode = 1)))
+        // One episode isn't a pack, whatever it's called.
+        assertFalse(DebridCloud.isPack(s, q.copy(episode = 1)))
+    }
 }

@@ -142,6 +142,13 @@ object FilePick {
         return Triple(f.bytes, if (n > 1) files.sumOf { it.bytes } else 0L, if (n > 1) n else 0)
     }
 
+    /** The torrent's files are known, and this episode isn't one of them (a season pack that stops before it). */
+    fun lacks(source: Source, q: ScrapeQuery): Boolean {
+        if (q.isMovie || source.kind != com.adamsbuilds.valflix.scrape.SourceKind.TORRENT || source.directUrl != null || source.cloud != null) return false
+        val files = TorrentFiles.get(source.hash) ?: return false
+        return choose(files, { it.path }, { it.bytes }, q, source.name) == null
+    }
+
     /** Videos of about an episode's size, [f] included: an episode with a short clip or opening beside it isn't a pack. */
     fun episodesBeside(files: List<CloudFile>, f: CloudFile): Int = files.count { it == f || isVideo(it.path) && it.bytes >= f.bytes / 4 }
 
@@ -168,7 +175,11 @@ object FilePick {
                     com.adamsbuilds.valflix.scrape.NameSearch.absoluteMatch(path.substringAfterLast('/'), q) == ""
             }.maxByOrNull(size)?.let { return it }
         }
-        return if (videos.size == 1) videos.first() else null
+        // The only video, when its name doesn't say which episode it is. One that says another episode isn't played for
+        // this one (a "season" torrent holding just episode 1 so far). Anime keeps it: it's often numbered another way.
+        val only = videos.singleOrNull() ?: return null
+        val says = Release.hasEpisodeTag(name(only).substringAfterLast('/'))
+        return only.takeIf { !says || q.isAnime || q.absoluteEpisode != null }
     }
 
     /** A folder that's just a season ("Season 2", "S02"). */

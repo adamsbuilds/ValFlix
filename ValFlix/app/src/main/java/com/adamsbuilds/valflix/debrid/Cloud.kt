@@ -479,8 +479,10 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
          * episode asked for). Never a movie's: a collection isn't added on its own.
          */
         fun isPack(source: Source, q: ScrapeQuery): Boolean = !q.isMovie && (
-            source.pack == "season" || source.pack == "show" || source.packVideos > 1 ||
-                (TorrentFiles.get(source.hash)?.let { FilePick.packSizes(it, q, source.name)?.third } ?: 0) > 1
+            source.packVideos > 1 ||
+                // Its files settle it when they're known: a "season" with one episode in it isn't a pack.
+                TorrentFiles.get(source.hash)?.let { (FilePick.packSizes(it, q, source.name)?.third ?: 0) > 1 }
+                ?: (source.pack == "season" || source.pack == "show")
             )
     }
 }
