@@ -161,7 +161,7 @@ class PlayerActivity : ComponentActivity() {
             }
             if (!shown) { AppLog.i("player", "content guide not shown: the controls stayed up"); return@launch }
             osd.guide = ContentGuide(rating, lines.take(5))
-            kotlinx.coroutines.delay(6_500L)
+            kotlinx.coroutines.delay(graph.prefs.contentWarningsMs)
             osd.guide = null
         }
     }

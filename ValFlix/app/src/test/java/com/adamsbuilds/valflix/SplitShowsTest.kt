@@ -122,4 +122,21 @@ class SplitShowsTest {
         assertEquals(3 to 1, s.byTmdb(gein)!!.toSimkl(gein, 1, 1))
         assertEquals(2 to 1, s.byTmdb(menendez)!!.toSimkl(menendez, 1, 1))
     }
+
+    /** Bly Manor added to the watchlist put Hill House there too. */
+    @Test fun onlyTheStoryYouAddedIsOnTheWatchlist() {
+        val s = SplitShows()
+        s.picks = setOf(109958)
+        assertEquals(setOf(109958), s.byShow(item("plantowatch", null, emptyMap(), simkl = 832722, tmdb = 109958)).keys)
+        // Another show's pick changes nothing: added on Simkl itself, it's all of them.
+        assertEquals(4, s.byShow(item("plantowatch", null, emptyMap())).size)
+        // Dahmer started, Ed Gein put on the watchlist: each keeps its own status.
+        s.picks = setOf(gein)
+        val got = s.byShow(item("watching", "S01E03", mapOf(1 to 1..2)))
+        assertEquals(setOf(dahmer, gein), got.keys)
+        assertEquals("watching", got.getValue(dahmer).getString("status"))
+        assertEquals("plantowatch", got.getValue(gein).getString("status"))
+        // Once it's started, it isn't waiting any more.
+        assertEquals("watching", s.byShow(item("watching", "S03E02", mapOf(3 to 1..1))).getValue(gein).getString("status"))
+    }
 }

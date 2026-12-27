@@ -95,7 +95,16 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
 
     // ---- Shows that are one on Simkl and several on TMDb (Monster, The Haunting) ----
 
-    private val splits = SplitShows().also { it.load(prefs.str("simkl.split")) }
+    private val splits = SplitShows().also {
+        it.load(prefs.str("simkl.split"))
+        it.picks = prefs.str("simkl.picks").split(',').mapNotNull(String::toIntOrNull).toSet()
+    }
+
+    private fun setPicks(ids: Set<Int>) {
+        if (ids == splits.picks) return
+        splits.picks = ids
+        prefs.set("simkl.picks", ids.sorted().joinToString(","))
+    }
     /** TMDb shows whose Simkl record was looked at in this run. */
     private val lookedAt = java.util.Collections.synchronizedSet(HashSet<Int>())
 
@@ -695,15 +704,25 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
     }
 
     override suspend fun addToWatchlist(type: MediaType, tmdbId: Int): Boolean {
-        // Part of a show already started on Simkl: adding it would move all of that show to Plan to Watch.
-        if (type == MediaType.TV) splitFor(tmdbId)?.let { s ->
-            if (anyWatched(whole(s.simkl))) {
-                AppLog.i("simkl", "add show $tmdbId to Plan to Watch: left alone, it's part of Simkl's ${s.simkl}, which you've started")
-                return false
+        // Part of a bigger show on Simkl: that whole show goes on Plan to Watch there, and which story it was is kept here.
+        val split = if (type == MediaType.TV) splitFor(tmdbId) else null
+        if (split != null) {
+            val there = whole(split.simkl)
+            val status = there?.optString("status").orEmpty()
+            // On Plan to Watch for another story already, or started (adding it would take it off Watching): only kept here.
+            if (status == "plantowatch" || (anyWatched(there) && status != "dropped")) {
+                setPicks(splits.picks + tmdbId)
+                AppLog.i("simkl", "add show $tmdbId to Plan to Watch: kept on this device, it's part of Simkl's ${split.simkl} ($status)")
+                changed()
+                return true
             }
+            if (anyWatched(there)) return false
         }
         val (key, o) = item(type, tmdbId)
-        return took("add $key $tmdbId to Plan to Watch", post("sync/add-to-list", JSONObject().put(key, JSONArray().put(o.put("to", "plantowatch"))))).also { changed() }
+        return took("add $key $tmdbId to Plan to Watch", post("sync/add-to-list", JSONObject().put(key, JSONArray().put(o.put("to", "plantowatch"))))).also { ok ->
+            if (ok && split != null) setPicks(splits.picks - split.tmdbIds.toSet() + tmdbId)
+            changed()
+        }
     }
 
     // ---- Drop: Simkl's Dropped status for shows (anime too). Un-dropping a movie would have to pick
@@ -736,9 +755,20 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
     override suspend fun removeFromWatchlist(type: MediaType, tmdbId: Int): Boolean {
         if (inWatchlist(type, tmdbId) != true) return false
         val (key, o) = item(type, tmdbId)
-        // Taking a show off wipes its history: with other parts of it watched, it's moved to Watching instead.
         if (type == MediaType.TV) splitFor(tmdbId)?.let { s ->
-            if (anyWatched(whole(s.simkl))) {
+            val ids = s.tmdbIds.toSet()
+            val there = whole(s.simkl)
+            // Its other stories still on your watchlist stay, so Simkl's show does too. One that was only kept here just goes.
+            val others = lib()?.shows.orEmpty().filter { it.optString("status") == "plantowatch" }.mapNotNull(::showId).filter { it in ids && it != tmdbId }
+            if (others.isNotEmpty() || there?.optString("status") != "plantowatch") {
+                setPicks(splits.picks - ids + others)
+                AppLog.i("simkl", "take show $tmdbId off Plan to Watch: on this device, it's part of Simkl's ${s.simkl} (still there: $others)")
+                changed()
+                return true
+            }
+            setPicks(splits.picks - ids)
+            // Taking a show off wipes its history: with other parts of it watched, it's moved to Watching instead.
+            if (anyWatched(there)) {
                 return took("take show $tmdbId off Plan to Watch (part of ${s.simkl}, others watched)", post("sync/add-to-list", JSONObject().put(key, JSONArray().put(o.put("to", "watching")))))
                     .also { forceFull += "shows"; changed() }
             }
@@ -780,7 +810,11 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
         if (!linked) return false
         val eps = if (type == MediaType.MOVIE) null else episodesFor(tmdbId, season, episode).ifEmpty { return false }
         val what = "mark ${if (type == MediaType.MOVIE) "movie" else "show"} $tmdbId watched" + (eps?.let { " (${it.size} episode${if (it.size == 1) "" else "s"})" } ?: "")
-        return took(what, post("sync/history", historyBody(type, tmdbId, eps))).also { changed() }
+        return took(what, post("sync/history", historyBody(type, tmdbId, eps))).also { ok ->
+            // Started: off the watchlist, as Simkl does itself.
+            if (ok && type == MediaType.TV) setPicks(splits.picks - tmdbId)
+            changed()
+        }
     }
 
     override suspend fun markUnwatched(type: MediaType, tmdbId: Int, season: Int?, episode: Int?): Boolean {
@@ -829,6 +863,7 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
         val ok = if (event.progressPct >= 80) {
             val eps = if (event.type == MediaType.MOVIE) null else listOfNotNull(event.season?.let { s -> event.episode?.let { s to it } })
             took("watched ${if (event.type == MediaType.MOVIE) "movie" else "show"} ${event.tmdbId}", post("sync/history", historyBody(event.type, event.tmdbId, eps)))
+                .also { if (it && event.type == MediaType.TV) setPicks(splits.picks - event.tmdbId) }
         } else if (event.progressPct >= 2) {
             val body = JSONObject().put("progress", Math.round(event.progressPct * 100) / 100.0)
             if (event.type == MediaType.MOVIE) body.put("movie", JSONObject().put("ids", idsFor(event.type, event.tmdbId)))

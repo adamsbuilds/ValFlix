@@ -51,6 +51,12 @@ class SplitShows {
 
     private val learned = ConcurrentHashMap<Int, Show>()
 
+    /**
+     * TMDb shows put on the watchlist here. Simkl can only have the whole show on Plan to Watch, so this is what
+     * says which of its stories was meant. None of a show's: all of them (it was added on Simkl itself).
+     */
+    @Volatile var picks: Set<Int> = emptySet()
+
     fun of(simkl: Int): Show? = learned[simkl] ?: builtIn[simkl]
     fun byTmdb(tmdb: Int): Show? = learned.values.firstOrNull { tmdb in it.tmdbIds } ?: builtInByTmdb[tmdb]
 
@@ -96,7 +102,8 @@ class SplitShows {
     /**
      * A library item of one of these shows as TMDb has it: an item for each TMDb show, its episodes under its own
      * numbers. One you haven't started isn't there (finishing Dahmer doesn't put Menendez in Next Episode), unless
-     * the whole show is on Plan to Watch, dropped, or finished with no episodes listed. Anything else: itself.
+     * the whole show is on Plan to Watch (then the ones in [picks]), dropped, or finished with no episodes listed,
+     * or you picked it for your watchlist with another one already started. Any other show: itself.
      */
     fun split(item: JSONObject): List<JSONObject> {
         val block = item.optJSONObject("show") ?: return listOf(item)
@@ -117,17 +124,23 @@ class SplitShows {
             }
         }
         val next = parseSxE(item.optString("next_to_watch"))?.let { (s, e) -> show.toTmdb(s, e) }
-        val whole = status == "plantowatch" || status == "dropped" || (status == "completed" && watched.isEmpty())
+        val picked = show.tmdbIds.filter { it in picks }
+        fun unseen(tmdb: Int): String? = when {
+            status == "plantowatch" -> status.takeIf { picked.isEmpty() || tmdb in picked }
+            status == "dropped" || (status == "completed" && watched.isEmpty()) -> status
+            tmdb in picked -> "plantowatch"
+            else -> null
+        }
         return show.tmdbIds.mapNotNull { tmdb ->
             val seen = watched[tmdb]
-            if (seen == null && !whole) return@mapNotNull null
+            val waiting = if (seen == null) unseen(tmdb) ?: return@mapNotNull null else ""
             val out = JSONObject()
             item.keys().forEach { k -> if (k !in OWN) out.put(k, item.get(k)) }
             val name = JSONObject()
             block.keys().forEach { k -> if (k != "ids") name.put(k, block.get(k)) }
             // Only these two: the other ids (IMDb, TVDB) are the whole show's.
             out.put("show", name.put("ids", JSONObject().put("simkl", show.simkl).put("tmdb", tmdb)))
-            if (seen == null) return@mapNotNull out.put("status", status)
+            if (seen == null) return@mapNotNull out.put("status", waiting)
             out.put("seasons", JSONArray().apply {
                 seen.forEach { (s, eps) ->
                     put(JSONObject().put("number", s).put("episodes", JSONArray().apply {
