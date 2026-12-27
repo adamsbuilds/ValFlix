@@ -132,11 +132,18 @@ object FilePick {
         return f
     }
 
-    /** Exact sizes in bytes: the file that would play, and the whole torrent (0 when that's its only video). Null when no file fits. */
-    fun packSizes(files: List<CloudFile>, q: ScrapeQuery, named: String? = null): Pair<Long, Long>? {
+    /**
+     * Exact sizes in bytes: the file that would play, and the whole torrent when it's a pack (0 when it isn't), with
+     * how many episodes are in it. Null when no file fits.
+     */
+    fun packSizes(files: List<CloudFile>, q: ScrapeQuery, named: String? = null): Triple<Long, Long, Int>? {
         val f = choose(files, { it.path }, { it.bytes }, q, named)?.takeIf { it.bytes > 0 } ?: return null
-        return f.bytes to if (files.count { isVideo(it.path) } > 1) files.sumOf { it.bytes } else 0L
+        val n = episodesBeside(files, f)
+        return Triple(f.bytes, if (n > 1) files.sumOf { it.bytes } else 0L, if (n > 1) n else 0)
     }
+
+    /** Videos of about an episode's size, [f] included: an episode with a short clip or opening beside it isn't a pack. */
+    fun episodesBeside(files: List<CloudFile>, f: CloudFile): Int = files.count { it == f || isVideo(it.path) && it.bytes >= f.bytes / 4 }
 
     /** [pick] without the log line (the cloud search tries many). */
     fun <T> choose(files: List<T>, name: (T) -> String, size: (T) -> Long, q: ScrapeQuery, named: String? = null, collection: Boolean = false): T? {

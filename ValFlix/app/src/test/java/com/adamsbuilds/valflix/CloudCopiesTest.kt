@@ -95,10 +95,13 @@ class CloudCopiesTest {
     @Test fun anEpisodesOwnSizeAndItsPacks() {
         val q = ScrapeQuery("tt1", isMovie = false, season = 1, episode = 2, title = "Berserk", year = 1997)
         val files = listOf(CloudFile("1", "P/Berserk - 01x01 - A.mkv", 5_000), CloudFile("2", "P/Berserk - 01x02 - B.mkv", 6_123), CloudFile("3", "P/art.jpg", 7))
-        assertEquals(6_123L to 11_130L, FilePick.packSizes(files, q))
+        assertEquals(Triple(6_123L, 11_130L, 2), FilePick.packSizes(files, q))
         // Not in it: nothing made up. The only video: no pack size.
         assertNull(FilePick.packSizes(files, q.copy(episode = 9)))
-        assertEquals(6_123L to 0L, FilePick.packSizes(files.drop(1), q))
+        assertEquals(Triple(6_123L, 0L, 0), FilePick.packSizes(files.drop(1), q))
+        // One episode with a short clip beside it isn't a pack.
+        val clip = CloudFile("4", "P/Berserk - Opening.mkv", 300)
+        assertEquals(Triple(6_123L, 0L, 0), FilePick.packSizes(files.drop(1) + clip, q))
     }
 
     /** A pack over the limit by its own size: the episode's decides when it's about to play, on any service. */
@@ -114,6 +117,6 @@ class CloudCopiesTest {
         assertNull(pick(5.0, 2)); assertTrue(FilePick.overLimit)
         assertEquals("2", pick(0.0, 2)?.id)
         // Remembered with exact sizes for the source list.
-        assertEquals(6 * gb to 8 * gb, FilePick.packSizes(TorrentFiles.get(pack.hash)!!, q))
+        assertEquals(Triple(6 * gb, 8 * gb, 2), FilePick.packSizes(TorrentFiles.get(pack.hash)!!, q))
     }
 }

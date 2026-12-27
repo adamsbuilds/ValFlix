@@ -142,6 +142,7 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
             else videos.filter { NameSearch.releaseMatch(it.path.substringAfterLast('/'), q) == "" }.maxByOrNull { it.bytes }
             file ?: continue
             val base = file.path.substringAfterLast('/')
+            val episodes = FilePick.episodesBeside(videos, file)
             learn(d.id, item.id, item.hash, q, listOfNotNull(q.season?.let { s -> q.episode?.let { "$s:$it" } }))
             // The quality is in the file's name or its pack's.
             val quality = Release.quality(base).let { if (it == "SD") Release.quality(item.name) else it }
@@ -156,7 +157,8 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
                 cachedOn = setOf(d.id),
                 pinned = d.id,
                 cloud = CloudRef(d.id, item.id, file.id, file.path, file.link, item.name),
-                packGb = if (videos.size > 1 && item.bytes >= file.bytes) item.bytes / 1_073_741_824.0 else 0.0,
+                packGb = if (episodes > 1 && item.bytes >= file.bytes) item.bytes / 1_073_741_824.0 else 0.0,
+                packVideos = if (episodes > 1 && !q.isMovie) episodes else 0,
             )
         }
         return out.distinctBy { it.hash }

@@ -167,6 +167,8 @@ data class Source(
     val about: String = "",
     /** The whole torrent's size when it holds more than the one video that plays ([sizeGb] is that one's); 0 when it isn't known. */
     val packGb: Double = 0.0,
+    /** How many episodes that torrent holds, by its files (0: not a pack, or not known). [name] may name just one of them. */
+    val packVideos: Int = 0,
     /** [sizeGb] is the exact size of the file that plays, from a debrid's file list. */
     val exactSize: Boolean = false,
     /** Set for one try at playing it: a bigger file than this isn't played (its size wasn't sure beforehand). */

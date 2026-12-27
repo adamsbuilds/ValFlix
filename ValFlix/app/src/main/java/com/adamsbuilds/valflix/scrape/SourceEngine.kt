@@ -182,8 +182,8 @@ class SourceEngine(
     fun withSizes(s: Source, q: ScrapeQuery): Source {
         if (q.isMovie || s.kind != SourceKind.TORRENT || s.directUrl != null || s.cloud != null || s.exactSize) return s
         val files = com.adamsbuilds.valflix.debrid.TorrentFiles.get(s.hash) ?: return s
-        val (file, pack) = com.adamsbuilds.valflix.debrid.FilePick.packSizes(files, q, s.name) ?: return s
-        return s.copy(sizeGb = file / 1_073_741_824.0, packGb = pack / 1_073_741_824.0, exactSize = true)
+        val (file, pack, episodes) = com.adamsbuilds.valflix.debrid.FilePick.packSizes(files, q, s.name) ?: return s
+        return s.copy(sizeGb = file / 1_073_741_824.0, packGb = pack / 1_073_741_824.0, packVideos = episodes, exactSize = true)
     }
 
     /**
@@ -267,7 +267,11 @@ class SourceEngine(
             else cacheMaps.filterValues { s.hash in it }.keys + s.cachedOn.filter { id -> linked.any { it.id == id } }
             withSizes(s.copy(cachedOn = on), q)
         }
-        withCache.count { it.packGb > 0 }.let { n -> if (n > 0) AppLog.i("search", "exact episode and pack sizes for $n: " + withCache.filter { it.packGb > 0 }.take(3).joinToString(" · ") { "%.2f of %.2f GB".format(it.sizeGb, it.packGb) }) }
+        withCache.filter { it.exactSize }.takeIf { it.isNotEmpty() }?.let { known ->
+            val packs = known.filter { it.packGb > 0 }
+            AppLog.i("search", "exact sizes for ${known.size}: ${packs.size} in packs, ${known.size - packs.size} single" +
+                packs.take(20).joinToString("") { "\n    " + it.name.take(60) + ": %.2f of %.2f GB, %d episodes".format(it.sizeGb, it.packGb, it.packVideos) })
+        }
 
         // Torrents only play through a linked debrid, so without one only add-on links are usable.
         val playable = withCache.filter { s ->

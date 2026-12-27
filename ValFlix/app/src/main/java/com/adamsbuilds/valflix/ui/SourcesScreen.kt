@@ -855,8 +855,11 @@ private fun SourceRow(
                     if (showAudioKind) s.audioKind?.let { Badge(it, VF.Accent, Color.Black) }
                     (com.adamsbuilds.valflix.player.Codecs.unsupportedReason(s.name) ?: cantPlay[s.hash.lowercase()])?.let { Badge("$it · NOT SUPPORTED HERE", VF.Warn, Color.Black) }
                     if (s.cloud != null) Badge("IN YOUR CLOUD", VF.Accent, Color.Black)
-                    if (s.pack == "season") Badge("SEASON PACK")
-                    if (s.pack == "show") Badge("SHOW PACK")
+                    // Named after one episode, but its torrent is a pack by its files: said too, or the pack size makes no sense.
+                    val count = if (s.packVideos > 1) " · ${s.packVideos} EPISODES" else ""
+                    if (s.pack == "season") Badge("SEASON PACK$count")
+                    else if (s.pack == "show") Badge("SHOW PACK$count")
+                    else if (count.isNotEmpty()) Badge("FROM A PACK$count")
                     if (s.pack == com.adamsbuilds.valflix.scrape.Collections.PACK) Badge("COLLECTION")
                     s.tags.take(6).forEach { Badge(it) }
                 }
