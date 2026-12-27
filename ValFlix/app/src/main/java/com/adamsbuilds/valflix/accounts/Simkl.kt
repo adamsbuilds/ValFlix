@@ -93,6 +93,39 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
         return id
     }
 
+    // ---- Shows that are one on Simkl and several on TMDb (Monster, The Haunting) ----
+
+    private val splits = SplitShows().also { it.load(prefs.str("simkl.split")) }
+    /** TMDb shows whose Simkl record was looked at in this run. */
+    private val lookedAt = java.util.Collections.synchronizedSet(HashSet<Int>())
+
+    /**
+     * The Simkl show a TMDb one is only part of, or null (nearly every show). Before sending something about a
+     * show, its Simkl record is read once per run for Simkl's own list of these.
+     */
+    private suspend fun splitFor(tmdbId: Int): SplitShows.Show? {
+        splits.byTmdb(tmdbId)?.let { return it }
+        if (!lookedAt.add(tmdbId)) return null
+        runCatching {
+            val sid = simklIdFor(false, tmdbId) ?: return@runCatching
+            val o = Http.get(url("tv/$sid"), headers(false)).obj() ?: return@runCatching
+            if (splits.learn(sid, tmdbIdOf(o.optJSONObject("ids")), o.optJSONObject("ext_ids"))) {
+                prefs.set("simkl.split", splits.save())
+                AppLog.i("simkl", "show $tmdbId: Simkl's $sid is several shows on TMDb: ${splits.of(sid)?.tmdbIds}")
+            }
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+        return splits.byTmdb(tmdbId)
+    }
+
+    /** The library item of a Simkl show as Simkl has it, not split. */
+    private suspend fun whole(simkl: Int): JSONObject? {
+        lib() ?: return null
+        return saved?.items?.get("shows")?.firstOrNull { simklIdOf(it) == simkl.toString() }
+    }
+
+    private fun anyWatched(o: JSONObject?): Boolean = o?.optJSONArray("seasons")?.objects().orEmpty()
+        .any { s -> s.optJSONArray("episodes")?.objects().orEmpty().any { it.has("watched_at") && !it.isNull("watched_at") } }
+
     /** The IMDb id Simkl has for a TMDb title (from its cached title record). Needs no sign-in. */
     suspend fun imdbFor(isMovie: Boolean, tmdbId: Int): String? {
         val sid = simklIdFor(isMovie, tmdbId) ?: return null
@@ -373,7 +406,7 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
         }
     }
 
-    private fun asLibrary(sv: Saved) = Library(sv.items["movies"].orEmpty(), sv.items["shows"].orEmpty() + sv.items["anime"].orEmpty())
+    private fun asLibrary(sv: Saved) = Library(sv.items["movies"].orEmpty(), sv.items["shows"].orEmpty().flatMap(splits::split) + sv.items["anime"].orEmpty())
 
     /**
      * Resume points: read again only when Simkl's playback times changed. The stamp is taken from the
@@ -389,7 +422,7 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
 
     private suspend fun paused(): List<JSONObject> = if (!linked) emptyList() else playback.get {
         get("sync/playback").arr()?.objects()
-    }.orEmpty()
+    }.orEmpty().mapNotNull(splits::resume)
 
     /**
      * Something changed on Simkl (ValFlix just wrote to it): ask its activities again next time, and let
@@ -479,7 +512,7 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
         }
         val episodes = HashMap<Int, Map<String, Long>>()
         val anime = HashSet<Int>()
-        (sv.items["shows"].orEmpty().map { it to false } + sv.items["anime"].orEmpty().map { it to true }).forEach { (show, isAnime) ->
+        (sv.items["shows"].orEmpty().flatMap(splits::split).map { it to false } + sv.items["anime"].orEmpty().map { it to true }).forEach { (show, isAnime) ->
             val id = showId(show) ?: tmdbIdOf(show.optJSONObject("anime")?.optJSONObject("ids")) ?: return@forEach
             if (isAnime) {
                 anime += id
@@ -517,9 +550,14 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
     override suspend fun syncAdd(movies: Map<Int, Long>, episodes: Map<Int, Map<String, Long>>, done: (Int) -> Unit): Boolean {
         if (!linked) return false
         var sent = 0
-        val batches = historyBatches(movies, episodes, 500, { o, at -> if (at > 0) o.put("watched_at", msToIso(at)) }) {
+        // Shows that are part of one on Simkl go in under that one's numbers, on their own.
+        val parts = episodes.mapNotNull { (id, eps) -> splits.byTmdb(id)?.let { Triple(it, id, eps) } }
+        val batches = historyBatches(movies, episodes - parts.map { it.second }.toSet(), 500, { o, at -> if (at > 0) o.put("watched_at", msToIso(at)) }) {
             // Our season/episode numbers are TMDb's (TV-style): Simkl maps them for anime.
             it.put("use_tvdb_anime_seasons", true)
+        } + parts.mapNotNull { (show, id, eps) ->
+            val times = eps.entries.associate { (k, at) -> k.split(':').let { (it[0].toIntOrNull() ?: 0) to (it.getOrNull(1)?.toIntOrNull() ?: 0) } to (if (at > 0) msToIso(at) else null) }
+            splits.body(show, id, times)?.let { JSONObject().put("shows", JSONArray().put(it)) to eps.size }
         }
         try {
             for ((body, n) in batches) {
@@ -535,7 +573,10 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
         return true
     }
 
-    override fun syncRequests(movies: Int, episodes: Map<Int, Map<String, Long>>): Int = (movies + episodes.values.sumOf { it.size } + 499) / 500
+    override fun syncRequests(movies: Int, episodes: Map<Int, Map<String, Long>>): Int {
+        val (parts, rest) = episodes.entries.partition { splits.byTmdb(it.key) != null }
+        return (movies + rest.sumOf { it.value.size } + 499) / 500 + parts.size
+    }
 
     override suspend fun showWatchedEpisodes(tmdbId: Int, imdbId: String?): Set<String>? {
         val show = lib()?.shows?.firstOrNull { showId(it) == tmdbId && !isAnimeFilm(it) } ?: return if (linked) emptySet() else null
@@ -621,6 +662,7 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
      * doesn't count against the daily allowance.
      */
     private suspend fun idsFor(type: MediaType, tmdbId: Int): JSONObject {
+        if (type == MediaType.TV) splitFor(tmdbId)?.let { return JSONObject().put("simkl", it.simkl) }
         val ids = JSONObject().put("tmdb", tmdbId)
         runCatching { simklIdFor(type == MediaType.MOVIE, tmdbId) }.getOrNull()?.let { ids.put("simkl", it) }
         return ids
@@ -653,6 +695,13 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
     }
 
     override suspend fun addToWatchlist(type: MediaType, tmdbId: Int): Boolean {
+        // Part of a show already started on Simkl: adding it would move all of that show to Plan to Watch.
+        if (type == MediaType.TV) splitFor(tmdbId)?.let { s ->
+            if (anyWatched(whole(s.simkl))) {
+                AppLog.i("simkl", "add show $tmdbId to Plan to Watch: left alone, it's part of Simkl's ${s.simkl}, which you've started")
+                return false
+            }
+        }
         val (key, o) = item(type, tmdbId)
         return took("add $key $tmdbId to Plan to Watch", post("sync/add-to-list", JSONObject().put(key, JSONArray().put(o.put("to", "plantowatch"))))).also { changed() }
     }
@@ -673,6 +722,9 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
         if (!linked) return false
         val (key, o) = item(type, tmdbId)
         val to = if (dropped) "dropped" else "watching"
+        // Part of a bigger show on Simkl: dropping it there would drop the others too, so it's kept on this device.
+        // One that was dropped on Simkl as a whole is picked up again as a whole.
+        splitFor(tmdbId)?.let { s -> if (dropped || whole(s.simkl)?.optString("status") != "dropped") return null }
         return took("move $key $tmdbId to ${if (dropped) "Dropped" else "Watching"}", post("sync/add-to-list", JSONObject().put(key, JSONArray().put(o.put("to", to)))))
             .also { forceFull += listOf("shows", "anime"); changed() }
     }
@@ -684,6 +736,13 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
     override suspend fun removeFromWatchlist(type: MediaType, tmdbId: Int): Boolean {
         if (inWatchlist(type, tmdbId) != true) return false
         val (key, o) = item(type, tmdbId)
+        // Taking a show off wipes its history: with other parts of it watched, it's moved to Watching instead.
+        if (type == MediaType.TV) splitFor(tmdbId)?.let { s ->
+            if (anyWatched(whole(s.simkl))) {
+                return took("take show $tmdbId off Plan to Watch (part of ${s.simkl}, others watched)", post("sync/add-to-list", JSONObject().put(key, JSONArray().put(o.put("to", "watching")))))
+                    .also { forceFull += "shows"; changed() }
+            }
+        }
         return took("take $key $tmdbId off Plan to Watch", post("sync/history/remove", JSONObject().put(key, JSONArray().put(o))), removing = true).also {
             if (it) forceFull += if (key == "movies") listOf("movies") else listOf("shows", "anime")
             changed()
@@ -694,6 +753,11 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
 
     /** A movie, or a show with the episodes given (season by season). */
     private suspend fun historyBody(type: MediaType, tmdbId: Int, episodes: List<Pair<Int, Int>>?): JSONObject {
+        if (type == MediaType.TV && episodes != null) splitFor(tmdbId)?.let { s ->
+            // Never without episodes: named alone, the whole show would be meant.
+            val show = splits.body(s, tmdbId, episodes.associateWith { null }) ?: error("no episode of show $tmdbId is in Simkl's ${s.simkl}")
+            return JSONObject().put("shows", JSONArray().put(show))
+        }
         val ids = idsFor(type, tmdbId)
         if (type == MediaType.MOVIE) return JSONObject().put("movies", JSONArray().put(JSONObject().put("ids", ids)))
         // Simkl numbers anime by AniDB; this tells it our season/episode numbers are TV-style and to map them.
@@ -722,7 +786,10 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
     override suspend fun markUnwatched(type: MediaType, tmdbId: Int, season: Int?, episode: Int?): Boolean {
         if (!linked) return false
         // A whole show with no episodes listed takes it off Simkl entirely, which is what "unwatched" means there.
-        val eps = if (type == MediaType.MOVIE || season == null) null else episodesFor(tmdbId, season, episode)
+        // (Except one that's only part of a show there: its own episodes, or the others would go too.)
+        val part = type == MediaType.TV && splitFor(tmdbId) != null
+        val eps = if (type == MediaType.MOVIE || (season == null && !part)) null else episodesFor(tmdbId, season, episode)
+        if (part && eps.isNullOrEmpty()) return false
         val what = "mark ${if (type == MediaType.MOVIE) "movie" else "show"} $tmdbId unwatched" + (eps?.let { " (${it.size} episode${if (it.size == 1) "" else "s"})" } ?: "")
         // An anime film is kept with the anime: it's taken off by the ids Simkl filed it under (sent as a film,
         // Simkl may not find it there).
@@ -766,8 +833,15 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
             val body = JSONObject().put("progress", Math.round(event.progressPct * 100) / 100.0)
             if (event.type == MediaType.MOVIE) body.put("movie", JSONObject().put("ids", idsFor(event.type, event.tmdbId)))
             else {
-                body.put("show", JSONObject().put("ids", idsFor(event.type, event.tmdbId)).put("use_tvdb_anime_seasons", true))
-                body.put("episode", JSONObject().put("season", event.season).put("number", event.episode))
+                val split = splitFor(event.tmdbId)
+                if (split != null) {
+                    val (s, e) = split.toSimkl(event.tmdbId, event.season ?: return false, event.episode ?: return false) ?: return false
+                    body.put("show", JSONObject().put("ids", JSONObject().put("simkl", split.simkl)))
+                    body.put("episode", JSONObject().put("season", s).put("number", e))
+                } else {
+                    body.put("show", JSONObject().put("ids", idsFor(event.type, event.tmdbId)).put("use_tvdb_anime_seasons", true))
+                    body.put("episode", JSONObject().put("season", event.season).put("number", event.episode))
+                }
             }
             post("scrobble/pause", body).ok
         } else true

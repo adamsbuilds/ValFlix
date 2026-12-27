@@ -464,7 +464,7 @@ class SourceEngine(
         if (r != null) {
             lastVia = r.second
             // Add packs to cloud: a pack that's playing is kept in the debrid that played it.
-            if (source.cloud == null && source.pack.isNotEmpty() && source.pack != Collections.PACK) debrids.firstOrNull { it.name == r.second }?.let { cloud.keepPack(it, source, q) }
+            if (source.cloud == null && com.adamsbuilds.valflix.debrid.DebridCloud.isPack(source, q)) debrids.firstOrNull { it.name == r.second }?.let { cloud.keepPack(it, source, q) }
         }
         return r
     }

@@ -171,7 +171,7 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
 
     /** Add packs to cloud: keep a pack that's playing in the debrid that played it (in the background). */
     fun keepPack(d: DebridService, source: Source, q: ScrapeQuery) {
-        if (!keeps(prefs, d.id, source) || !d.hasCloud) return
+        if (!keeps(prefs, d.id, source, q) || !d.hasCloud) return
         scope.launch { keep(d, source, "pack", q) }
     }
 
@@ -470,9 +470,18 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
         /** Waits between looks for something just added. */
         private val ADD_CHECKS = listOf(0L, 1_500L, 3_000L, 6_000L, 15_000L, 30_000L)
 
-        /** Add packs to cloud applies to this pack on this debrid. */
-        fun keeps(prefs: Prefs, debrid: String, source: Source): Boolean =
-            prefs.cloudScrape && prefs.cloudAddPacks && prefs.cloudOn(debrid) && source.pack in setOf("season", "show") && source.cloud == null
+        /** Add packs to cloud applies to this source on this debrid. */
+        fun keeps(prefs: Prefs, debrid: String, source: Source, q: ScrapeQuery): Boolean =
+            prefs.cloudScrape && prefs.cloudAddPacks && prefs.cloudOn(debrid) && isPack(source, q) && source.cloud == null
+
+        /**
+         * A season or show pack: by its name, or by its files (add-ons often name a pack's row after the one
+         * episode asked for). Never a movie's: a collection isn't added on its own.
+         */
+        fun isPack(source: Source, q: ScrapeQuery): Boolean = !q.isMovie && (
+            source.pack == "season" || source.pack == "show" || source.packVideos > 1 ||
+                (TorrentFiles.get(source.hash)?.let { FilePick.packSizes(it, q, source.name)?.third } ?: 0) > 1
+            )
     }
 }
 

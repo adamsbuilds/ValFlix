@@ -79,6 +79,13 @@ object ProviderSync {
 
     private fun refused(t: WatchTracker): Set<String> {
         val p = prefs ?: return emptySet()
+        // Turned down before ValFlix knew these are part of one show on Simkl: worth offering again, once.
+        if (t.id == "simkl" && !p.bool("sync.split_retry", false)) {
+            val ids = SplitShows.builtIn.values.flatMap { it.tmdbIds }.toSet()
+            val kept = p.str(refusedKey(t)).split('\n').filter { l -> !(l.startsWith("e:") && l.split(':').getOrNull(1)?.toIntOrNull() in ids) }
+            p.set(refusedKey(t), kept.joinToString("\n"))
+            p.set("sync.split_retry", true)
+        }
         val cutoff = System.currentTimeMillis() - REFUSED_DAYS * 24 * 3600_000L
         return p.str(refusedKey(t)).split('\n').mapNotNull { line ->
             val (k, at) = line.split('@').takeIf { it.size == 2 } ?: return@mapNotNull null

@@ -119,4 +119,17 @@ class CloudCopiesTest {
         // Remembered with exact sizes for the source list.
         assertEquals(Triple(6 * gb, 8 * gb, 2), FilePick.packSizes(TorrentFiles.get(pack.hash)!!, q))
     }
+
+    /** Add packs to cloud goes by what's in the torrent, not only by its name, and never takes a movie collection. */
+    @Test fun aPackNamedAfterOneEpisodeIsStillAPack() {
+        val q = ScrapeQuery("tt1", isMovie = false, season = 1, episode = 2, title = "Berserk", year = 1997)
+        val one = Source("d".repeat(40), "Berserk - 01x02.mkv", "Test", 2.0, 0, "1080p", emptyList())
+        assertFalse(DebridCloud.isPack(one, q))
+        assertTrue(DebridCloud.isPack(one.copy(packVideos = 25), q))
+        assertTrue(DebridCloud.isPack(one.copy(pack = "season"), q))
+        assertFalse(DebridCloud.isPack(one.copy(packVideos = 3), ScrapeQuery("tt2", isMovie = true, title = "Film", year = 2000)))
+        // Its files only known once a link was made (Real-Debrid, AllDebrid).
+        TorrentFiles.put(one.hash, listOf(CloudFile("1", "P/Berserk - 01x01.mkv", 2_000), CloudFile("2", "P/Berserk - 01x02.mkv", 2_100)))
+        assertTrue(DebridCloud.isPack(one, q))
+    }
 }

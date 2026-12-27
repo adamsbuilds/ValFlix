@@ -820,7 +820,7 @@ class Offcloud(private val prefs: Prefs) : DebridService(), DeviceLinkable, KeyL
         if (ours) {
             if (link == null) runCatching { removeFromCloud(requestId!!) }
             // Add packs to cloud keeps a pack; anything else is taken off when the player closes.
-            else if (!DebridCloud.keeps(prefs, id, source)) PlaybackCleanup.add("Offcloud item") { removeFromCloud(requestId!!) }
+            else if (!DebridCloud.keeps(prefs, id, source, q)) PlaybackCleanup.add("Offcloud item") { removeFromCloud(requestId!!) }
         }
         return link
     }
