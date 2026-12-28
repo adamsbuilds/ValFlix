@@ -57,7 +57,7 @@ import com.adamsbuilds.valflix.player.SoundMode
 import com.adamsbuilds.valflix.player.SoundSystem
 import com.adamsbuilds.valflix.scrape.SortPriority
 
-private val SECTIONS = listOf("Accounts", "Debrid", "Add-ons", "Sources", "Playback", "TV & Sound", "Appearance", "About")
+private val SECTIONS = listOf("Accounts", "Debrid", "Add-ons", "My servers", "Sources", "Playback", "TV & Sound", "Appearance", "About")
 
 /** One open dialog at a time, described as data so the list can stay simple. */
 private sealed interface SettingsDialog {
@@ -77,6 +77,10 @@ private sealed interface SettingsDialog {
     data object Hidden : SettingsDialog
     data class Choice(val title: String, val options: List<Pair<String, String>>, val current: String, val pick: (String) -> Unit) : SettingsDialog
     data object SyncProviders : SettingsDialog
+    /** A code to enter somewhere else (Plex, Jellyfin's Quick Connect). */
+    data class Code(val name: String, val start: suspend () -> com.adamsbuilds.valflix.accounts.DeviceCode?) : SettingsDialog
+    data class ServerTest(val id: String) : SettingsDialog
+    data class ServerLibraries(val id: String) : SettingsDialog
 }
 
 /** Lets one text-entry step open the next (username, then password…) once it's accepted. */
@@ -242,6 +246,9 @@ fun SettingsTab(start: Int = 0) {
         is SettingsDialog.Hidden -> HiddenTitlesDialog(onDismiss = { dialog = null })
         is SettingsDialog.Choice -> ChoiceDialog(d.title, d.options, d.current, onPick = d.pick, onDismiss = { dialog = DialogChain.next; DialogChain.next = null })
         is SettingsDialog.SyncProviders -> SyncProvidersDialog(onDismiss = { dialog = null })
+        is SettingsDialog.Code -> LinkDialog(serviceName = d.name, start = d.start, missingSetupHint = null, onLinked = {}, onDismiss = { dialog = null })
+        is SettingsDialog.ServerTest -> ServerTestDialog(d.id, onDismiss = { dialog = null })
+        is SettingsDialog.ServerLibraries -> ServerLibrariesDialog(d.id, onDismiss = { dialog = null })
     }
 }
 
@@ -307,6 +314,85 @@ private fun LazyListScope.header(text: String) {
 private val accountStatuses = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, String>>()
 
 private fun mask(s: String) = if (s.isBlank()) "Not set" else if (s.length <= 8) "••••" else s.take(4) + "••••" + s.takeLast(4)
+
+/** My servers: Plex, Jellyfin and Emby. */
+private fun serversSection(list: LazyListScope, graph: AppGraph, context: android.content.Context, open: (SettingsDialog) -> Unit) = with(list) {
+    val servers = graph.servers
+    header("My servers")
+    note("servers", "Play from your own Plex, Jellyfin or Emby server, or one shared with you. What's on it gets a mark on its artwork, and its files show up with your other sources. Nothing is changed on the server.")
+    servers.all().forEach { s ->
+        item(key = "srv:${s.id}") {
+            // (Read here, so the row changes as its library is read.)
+            val status = if (servers.version >= 0) servers.status(s) else ""
+            val insecure = servers.problem(s.id)?.contains("isn't secure") == true
+            SettingRow(
+                servers.label(s), status, below = true, dimmed = !s.on,
+                detail = s.kind.label + (if (s.kind == com.adamsbuilds.valflix.servers.ServerKind.PLEX && !s.owned) " · shared with you" else "") +
+                    if (insecure) " · turn on \"Allow addresses that aren't secure\" below to use it" else "",
+            ) {
+                open(SettingsDialog.Choice(
+                    servers.label(s),
+                    listOf("test" to "Test this server", "read" to "Read its library again", "libs" to "Choose libraries", if (s.on) "off" to "Turn off" else "on" to "Turn on") +
+                        // A Plex server comes with its account: it can be turned off, and goes when you sign out.
+                        (if (s.kind == com.adamsbuilds.valflix.servers.ServerKind.PLEX) emptyList() else listOf("remove" to "Remove")), "",
+                ) { pick ->
+                    when (pick) {
+                        "test" -> DialogChain.next = SettingsDialog.ServerTest(s.id)
+                        "read" -> servers.refresh(force = true)
+                        "libs" -> DialogChain.next = SettingsDialog.ServerLibraries(s.id)
+                        "on", "off" -> servers.setOn(s.id, pick == "on")
+                        "remove" -> DialogChain.next = SettingsDialog.Confirm("Remove ${s.name}?", "ValFlix will sign out of it and forget its library. Nothing on the server changes.", "Remove") { servers.remove(s.id) }
+                    }
+                })
+            }
+        }
+    }
+    header("Plex account")
+    item(key = "srv:plex") {
+        val linked = servers.version >= 0 && servers.plexLinked
+        if (!linked) SettingRow("Link Plex", "", detail = "Scan the QR code or enter the code shown at plex.tv/link. Your servers, and ones shared with you, are added by themselves") {
+            open(SettingsDialog.Code("Plex") { servers.startPlex() })
+        } else SettingRow("Plex", if (servers.plexRefused) "Sign-in expired" else "Linked", detail = "Look for new servers, or sign out") {
+            open(SettingsDialog.Choice("Plex", listOf("find" to "Find my Plex servers again", "out" to "Sign out of Plex"), "") { pick ->
+                if (pick == "find") servers.findPlex { found ->
+                    android.widget.Toast.makeText(context, if (found < 0) "Plex couldn't be asked just now." else if (found == 1) "1 Plex server" else "$found Plex servers", android.widget.Toast.LENGTH_SHORT).show()
+                } else DialogChain.next = SettingsDialog.Confirm("Sign out of Plex?", "ValFlix will forget the account and its servers on this device.", "Sign out") { servers.signOutPlex() }
+            })
+        }
+    }
+    header("Jellyfin and Emby")
+    listOf(com.adamsbuilds.valflix.servers.ServerKind.JELLYFIN, com.adamsbuilds.valflix.servers.ServerKind.EMBY).forEach { kind ->
+        item(key = "srv:add:${kind.id}") {
+            SettingRow("Add ${if (kind == com.adamsbuilds.valflix.servers.ServerKind.EMBY) "an" else "a"} ${kind.label} server", "", detail = "Enter its address, then sign in" + if (kind == com.adamsbuilds.valflix.servers.ServerKind.JELLYFIN) " with a code or your name and password" else "") {
+                open(SettingsDialog.Input("${kind.label} server address", "The address you open ${kind.label} at, e.g. http://192.168.1.10:8096", "") { typed ->
+                    val (found, why) = servers.look(kind, typed)
+                    if (found == null) why else {
+                        val login = SettingsDialog.Input("${found.name}: name", "Your user name on ${found.name}.", "") { user ->
+                            if (user.isBlank()) "Enter your user name." else {
+                                DialogChain.next = SettingsDialog.Input("${found.name}: password", "The password for $user (leave it empty if there isn't one). It's sent to your server and not kept.", "") { pass -> servers.signIn(found, user, pass) }
+                                null
+                            }
+                        }
+                        DialogChain.next = if (!found.quickConnect) login else SettingsDialog.Choice("Sign in to ${found.name}", listOf("code" to "With a code (Quick Connect)", "login" to "With my name and password"), "") { pick ->
+                            DialogChain.next = if (pick == "code") SettingsDialog.Code(found.name) { servers.startQuickConnect(found) } else login
+                        }
+                        null
+                    }
+                })
+            }
+        }
+    }
+    header("Options")
+    item(key = "srv:first") {
+        SettingRow("Server copies first", if (graph.prefs.serversFirst) "On" else "Off", detail = "Lists your servers' files above other sources (your debrid cloud stays on top). Autoplay goes by the same order") { graph.prefs.serversFirst = !graph.prefs.serversFirst }
+    }
+    item(key = "srv:http") {
+        SettingRow("Allow addresses that aren't secure", if (servers.allowHttp) "On" else "Off", detail = "Some servers can only be reached over plain http. Others on the way could then see your sign-in for that server. Secure addresses are always tried first") {
+            if (servers.allowHttp) servers.allowHttp = false
+            else open(SettingsDialog.Confirm("Allow addresses that aren't secure?", "On a network you don't trust, someone could read what's sent to that server, your sign-in for it included. Only turn this on if your server can't be reached any other way.", "Allow") { servers.allowHttp = true })
+        }
+    }
+}
 
 @Composable
 private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetting: FirstSetting? = null, open: (SettingsDialog) -> Unit) {
@@ -627,7 +713,8 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                     }
                 }
             }
-            3 -> {
+            3 -> serversSection(this, graph, context, open)
+            4 -> {
                 header("Order")
                 item(key = "p:sort") {
                     val names = listOf("Quality, then size", "Size", "Seeders")
@@ -771,7 +858,7 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                     }
                 }
             }
-            4 -> {
+            5 -> {
                 header("Player")
                 item(key = "p:player") {
                     val names = listOf("ValFlix Player", "Another app", "Ask every time")
@@ -863,7 +950,7 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                     }
                 }
             }
-            5 -> {
+            6 -> {
                 header("Your sound")
                 item(key = "s:listening") {
                     val cur = Listening.of(prefs.listeningOn)
@@ -961,7 +1048,7 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                     }
                 }
             }
-            6 -> {
+            7 -> {
                 header("Layout")
                 item(key = "ui:style") {
                     val style = prefs.visualStyle

@@ -874,10 +874,11 @@ class ScreenshotTest {
         Box(Modifier.fillMaxSize()) { SettingsTab(start = i); TopTabs(6) {} }
     }
     @Config(sdk = [34], qualifiers = "w960dp-h1500dp-xhdpi") @Test fun settingsAccounts() = page(0, "accounts")
-    @Config(sdk = [34], qualifiers = "w960dp-h1500dp-xhdpi") @Test fun settingsSources() = page(3, "sources")
-    @Config(sdk = [34], qualifiers = "w960dp-h1500dp-xhdpi") @Test fun settingsPlayback() = page(4, "playback")
-    @Config(sdk = [34], qualifiers = "w960dp-h1500dp-xhdpi") @Test fun settingsTvSound() = page(5, "tv_sound")
-    @Config(sdk = [34], qualifiers = "w960dp-h1500dp-xhdpi") @Test fun settingsAppearance() = page(6, "appearance")
+    @Config(sdk = [34], qualifiers = "w960dp-h1500dp-xhdpi") @Test fun settingsSources() = page(4, "sources")
+    @Config(sdk = [34], qualifiers = "w960dp-h1500dp-xhdpi") @Test fun settingsServers() = page(3, "servers")
+    @Config(sdk = [34], qualifiers = "w960dp-h1500dp-xhdpi") @Test fun settingsPlayback() = page(5, "playback")
+    @Config(sdk = [34], qualifiers = "w960dp-h1500dp-xhdpi") @Test fun settingsTvSound() = page(6, "tv_sound")
+    @Config(sdk = [34], qualifiers = "w960dp-h1500dp-xhdpi") @Test fun settingsAppearance() = page(7, "appearance")
     @Test fun settingsAbout() = page(7, "about")
 
     @Test fun clockOnTabs() = shot("05_clock") {

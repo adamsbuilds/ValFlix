@@ -361,6 +361,7 @@ object Rows {
         serviceRow(graph, id)?.let { (t, row) -> return "${t.name} · ${title(graph, row, section)}" }
         if (id.startsWith("lists:")) return "My ${graph.listService(id.removePrefix("lists:"))?.name ?: ""} lists".replace("  ", " ")
         if (id.startsWith("cloud:")) return "${graph.sources.cloud.service(id.removePrefix("cloud:"))?.name ?: "Debrid"} Cloud"
+        if (id.startsWith("server:")) return "New on ${graph.servers.get(id.removePrefix("server:"))?.let { graph.servers.label(it) } ?: "your server"}"
         return baseTitle(graph, id, section)
     }
 
@@ -417,6 +418,7 @@ object Rows {
             id.startsWith("tl:") -> "Your Trakt list"
             id.startsWith("svc:") -> "Your collection on this service, newest first"
             id.startsWith("lists:") -> "All your lists from this service in one row; pick one to open it"
+            id.startsWith("server:") -> "The latest added to your own server (Settings › My servers)"
             id.startsWith("cloud:") -> "Videos in this debrid's cloud (Scrape debrid cloud), matched to titles where they can be"
             else -> null
         }
@@ -433,7 +435,7 @@ object Rows {
         ids += serviceRowIds(graph, section)
         ids += listRowIds(graph, section)
         // Your debrid clouds (Library only), while Scrape debrid cloud is on.
-        if (section == Section.LIBRARY) ids += graph.sources.cloud.active().map { "cloud:${it.id}" }
+        if (section == Section.LIBRARY) ids += graph.sources.cloud.active().map { "cloud:${it.id}" } + graph.servers.active().map { "server:${it.id}" }
         return ids.distinct()
     }
 
@@ -480,7 +482,7 @@ object Rows {
                 off("tx:anime_action", "tx:anime_comedy", "tx:anime_crime", "tx:anime_dark_fantasy", "tx:anime_drama", "tx:anime_epic_fantasy",
                     "tx:anime_family", "tx:anime_fantasy_movies", "tx:anime_horror_movies", "tx:anime_kids", "tx:anime_mystery",
                     "tx:anime_romance_movies", "tx:anime_scifi", "mdblist", "svc:*")
-            Section.LIBRARY -> on("fav_movies", "fav_shows", "fav_anime", "fav_collections", "cloud:*", "continue", "watchlist_movies", "watchlist_shows") +
+            Section.LIBRARY -> on("fav_movies", "fav_shows", "fav_anime", "fav_collections", "cloud:*", "server:*", "continue", "watchlist_movies", "watchlist_shows") +
                 off("shows_next", "shows_recent", "movies_progress", "movies_recent", "recs_movies", "recs_shows",
                     "svc:*", "trakt_lists", "trakt_liked", "tl:*", "mdblist", "lists:mdblist", "lists:punchplay", "lists:wetrakr")
         }
@@ -518,7 +520,7 @@ object Rows {
             .distinctBy { it.first }
         if (saved.isEmpty()) return defaults
         // Favorites and your debrid clouds keep their default (shown), since they only appear once there's something to show.
-        return saved + defaults.filter { d -> saved.none { it.first == d.first } }.map { (id, on) -> id to (on && (id in favoriteRows || id.startsWith("cloud:"))) }
+        return saved + defaults.filter { d -> saved.none { it.first == d.first } }.map { (id, on) -> id to (on && (id in favoriteRows || id.startsWith("cloud:") || id.startsWith("server:"))) }
     }
 
     fun save(prefs: Prefs, section: Section, rows: List<Pair<String, Boolean>>) {
@@ -781,6 +783,10 @@ object Rows {
             val d = graph.sources.cloud.active().firstOrNull { it.id == id.removePrefix("cloud:") } ?: return emptyList()
             val cards = graph.sources.cloud.catalog(graph.tmdb, d).let { sortItemsBy(sortOf(graph.prefs, id), it) { c -> c } }
             return if (cards.isEmpty()) emptyList() else listOf(Shelf(title, cards, cloud = d.id, sortKey = id))
+        }
+        if (id.startsWith("server:")) {
+            val cards = graph.servers.latest(graph.tmdb, id.removePrefix("server:"))
+            return if (cards.isEmpty()) emptyList() else listOf(Shelf(title, cards))
         }
         if (id == "fav_collections") {
             val ids = graph.collectionFavorites.all()

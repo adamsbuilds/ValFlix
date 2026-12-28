@@ -69,6 +69,9 @@ fun CloudDownloadsHost() {
     // A cloud's cards changed (a download finished, something was added or removed): the cloud rows reload.
     val cloudRows = graph.sources.cloud.rows
     LaunchedEffect(cloudRows) { if (cloudRows > 0) Rows.reload() }
+    // The same for your own servers' libraries.
+    val serverRows = graph.servers.rows
+    LaunchedEffect(serverRows) { if (serverRows > 0) Rows.reload() }
     val done = CloudWatch.done.toList()
     // The window takes over: a long-press menu that was open closes.
     LaunchedEffect(done.isNotEmpty()) { if (done.isNotEmpty()) CardMenu.close() }

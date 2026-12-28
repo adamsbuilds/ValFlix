@@ -88,6 +88,8 @@ class Updater(private val prefs: com.adamsbuilds.valflix.core.Prefs) {
 
     /** Looks for a newer published version. With [force] it checks again even if it already did. */
     suspend fun check(force: Boolean = false): UpdateInfo? {
+        // A side build (the servers test) is another app: ValFlix's updates aren't for it.
+        if (BuildConfig.SIDE.isNotBlank()) return null
         if (checkedThisRun && !force) return available
         checkedThisRun = true
         lastCheck = System.currentTimeMillis()

@@ -333,6 +333,11 @@ class Prefs(context: Context) {
     /** Trailer quality cap: "auto", "1080", "720", "480" or "360". */
     val trailerQuality: String get() = str("play.trailer_q", "auto")
 
+    /** Your own servers' copies above everything but your debrid cloud's (Settings › My servers). */
+    var serversFirst: Boolean
+        get() = bool("servers.first", true)
+        set(v) = set("servers.first", v)
+
     // ---- Debrid cloud (Settings › Sources › Scrape debrid cloud) ----
     /** Look in your own debrid accounts first, before the scrapers (off until switched on). */
     var cloudScrape: Boolean

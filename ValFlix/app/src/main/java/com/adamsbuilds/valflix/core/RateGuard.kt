@@ -75,6 +75,9 @@ object RateGuard {
         "premiumize.me" to Lane("Premiumize", 3, 120, 120),
         "api.alldebrid.com" to Lane("AllDebrid", 3, 120, 120),
         "offcloud.com" to Lane("Offcloud", 3, 120, 120),
+        // Plex's own site (signing in, the list of servers), a few requests a day; no limits are published. The
+        // servers themselves aren't on it.
+        "plex.tv" to Lane("Plex", 2, 250, 250),
         // OpenSubtitles: about 5 a second per IP; downloads have a daily allowance of their own.
         "api.opensubtitles.com" to Lane("OpenSubtitles", 2, 220, 220),
         // TVmaze: 20 calls every 10 seconds per IP; kept to about 18.

@@ -39,7 +39,7 @@
         android:largeHeap="true"
         android:banner="@drawable/banner"
         android:icon="@mipmap/ic_launcher"
-        android:label="@string/app_name"
+        android:label="${appLabel}"
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
         android:theme="@style/Theme.ValFlix">
@@ -76,13 +76,13 @@
 
         <provider
             android:name=".tv.SearchProvider"
-            android:authorities="com.adamsbuilds.valflix.search"
+            android:authorities="${applicationId}.search"
             android:exported="true" />
 
         <!-- ValFlix's Home rows for Adam's Launcher (the provider only answers that app). -->
         <provider
             android:name=".tv.LauncherRowsProvider"
-            android:authorities="com.adamsbuilds.valflix.launcherrows"
+            android:authorities="${applicationId}.launcherrows"
             android:exported="true">
             <intent-filter>
                 <action android:name="com.adamsbuilds.launcher.ROWS" />

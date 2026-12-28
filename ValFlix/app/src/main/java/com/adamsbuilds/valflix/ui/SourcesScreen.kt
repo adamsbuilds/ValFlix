@@ -323,16 +323,18 @@ fun SourcesScreen(
                 }
                 // The debrid said cached but couldn't serve it: drop it so it isn't picked again.
                 failed += src.key
-                val who = (src.pinned?.let { setOf(it) } ?: src.cachedOn).mapNotNull { result?.debridNames?.get(it) }.joinToString(" / ").ifBlank { "Your debrid" }
+                val who = (src.pinned?.let { setOf(it) } ?: src.cachedOn).mapNotNull { result?.debridNames?.get(it) }.joinToString(" / ").ifBlank { src.server?.let { src.provider } ?: "Your debrid" }
+                // Why a server wouldn't send it: it says (a missing file, Plex's pass for watching away from home).
+                val why = if (src.server != null) graph.servers.lastRefusal else null
                 val from = list.orEmpty()
                 val next = from.drop(from.indexOfFirst { it.key == src.key } + 1)
                     .firstOrNull { it.key !in failed && (it.isDirect || it.cachedOn.isNotEmpty()) }
                 if (list == null || next == null) {
                     tvStatic = false
-                    Toast.makeText(context, "$who couldn't play that one after all, so it's been removed. Try the next source.", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, why ?: "$who couldn't play that one after all, so it's been removed. Try the next source.", Toast.LENGTH_LONG).show()
                     return@launch
                 }
-                Toast.makeText(context, "$who couldn't play that one, so the next one is being tried.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, why?.let { "$it Trying the next one…" } ?: "$who couldn't play that one, so the next one is being tried.", Toast.LENGTH_SHORT).show()
                 src = next
             }
         }
@@ -611,7 +613,7 @@ fun SourcesScreen(
                                 }
                             })
                         }
-                        if (targets.isEmpty() && src.cloud == null && clouds.isEmpty()) Text(
+                        if (targets.isEmpty() && src.cloud == null && src.server == null && clouds.isEmpty()) Text(
                             "Turn on Scrape debrid cloud (Settings › Sources) to add sources to your cloud.",
                             color = VF.TextFaint, fontSize = 13.sp,
                         )
@@ -736,7 +738,7 @@ internal fun SourceList(
                     Text("No sources added yet", color = VF.Text, fontSize = l.pageTitle, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "ValFlix doesn't come with any sources. Add a Stremio-compatible add-on, your own torrent indexer, Easynews or Usenet in Settings › Add-ons.",
+                        "ValFlix doesn't come with any sources. Add a Stremio-compatible add-on, your own torrent indexer, Easynews or Usenet in Settings › Add-ons, or your own Plex, Jellyfin or Emby server in Settings › My servers.",
                         color = VF.TextDim, fontSize = l.body, textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = 480.dp),
                     )
                 }
@@ -858,6 +860,7 @@ private fun SourceRow(
                     if (showAudioKind) s.audioKind?.let { Badge(it, VF.Accent, Color.Black) }
                     (com.adamsbuilds.valflix.player.Codecs.unsupportedReason(s.name) ?: cantPlay[s.hash.lowercase()])?.let { Badge("$it · NOT SUPPORTED HERE", VF.Warn, Color.Black) }
                     if (s.cloud != null) Badge("IN YOUR CLOUD", VF.Accent, Color.Black)
+                    if (s.server != null) Badge("YOUR SERVER", VF.Accent, Color.Black)
                     // Named after one episode, but its torrent is a pack by its files: said too, or the pack size makes no sense.
                     val count = if (s.packVideos > 1) " · ${s.packVideos} EPISODES" else ""
                     if (s.pack == "season") Badge("SEASON PACK$count")

@@ -353,6 +353,7 @@ private fun yourLines(d: Details, graph: com.adamsbuilds.valflix.AppGraph): List
         "Watched" to "$watched · ${provider.name}",
         "Favorite" to if (graph.favorites.has(item.type, item.id)) "In your favorites" else "Not a favorite",
         "In your cloud" to if (graph.sources.cloud.version >= 0 && graph.sources.cloud.has(item)) "Yes" else "No",
+        if (graph.servers.any) "On your servers" to (if (graph.servers.version >= 0) graph.servers.where(item) else emptyList()).joinToString().ifBlank { "No" } else null,
     )
 }
 

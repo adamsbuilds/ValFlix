@@ -222,6 +222,8 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList(), ini
             runCatching { graph.watch.loadShow(item.id, d.imdbId, force = true) }
         }
     }
+    // Which of this season's episodes your own servers have, for their marks.
+    LaunchedEffect(item.id, seasonNo) { if (item.type == MediaType.TV) runCatching { graph.servers.loadSeason(item.id, seasonNo) } }
     LaunchedEffect(seasonNo, earlyFound) {
         if (item.type == MediaType.TV) graph.tmdb.season(item.id, seasonNo).takeIf { it.isNotEmpty() }?.let { episodes = it }
     }
@@ -662,6 +664,7 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList(), ini
                                 ep, graph.watch.episode(item.id, ep.season, ep.number),
                                 upcoming = upcomingFor(ep, airTimes, d.lastAired),
                                 inCloud = graph.prefs.cloudScrape && graph.sources.cloud.version >= 0 && graph.sources.cloud.hasEpisode(item.id, ep.season, ep.number),
+                                onServer = graph.servers.version >= 0 && graph.servers.hasEpisode(item.id, ep.season, ep.number),
                                 onLongClick = { CardMenu.open(item, ep) },
                                 focusRequester = fr,
                                 onFocus = { lastEpisode[ep.season] = ep.number; if (epAtTop) focusedEp = ep },
@@ -852,6 +855,8 @@ private fun EpisodeCard(
     upcoming: Upcoming? = null,
     /** In your debrid cloud: a cloud in the corner. */
     inCloud: Boolean = false,
+    /** On one of your own servers. */
+    onServer: Boolean = false,
     onLongClick: (() -> Unit)? = null,
     focusRequester: FocusRequester? = null,
     onFocus: (() -> Unit)? = null,
@@ -869,6 +874,7 @@ private fun EpisodeCard(
                 if (url != null) AsyncImage(url, ep.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 if (upcoming != null) UpcomingOverlay(upcoming, dim = url != null) else WatchOverlay(mark)
                 CloudBadge(inCloud)
+                ServerBadge(onServer, place = if (inCloud) 1 else 0)
             }
         }
         Spacer(Modifier.height(8.dp))

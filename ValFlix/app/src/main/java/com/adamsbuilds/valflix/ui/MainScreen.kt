@@ -146,7 +146,7 @@ fun MainScreen() {
     }
 
     // Scrape debrid cloud: read your clouds once, so what's in them gets its cloud mark.
-    LaunchedEffect(Unit) { graph.sources.cloud.refreshMarks(graph.tmdb) }
+    LaunchedEffect(Unit) { graph.sources.cloud.refreshMarks(graph.tmdb); graph.servers.refresh() }
 
     // A service ended its sign-in, so it was unlinked: say so once, then it's done with.
     LaunchedEffect(Unit) {
@@ -308,11 +308,13 @@ private fun BrowseTab(key: String, grabFocus: Boolean = false, onGrabbed: () -> 
             try {
                 if (leftAt > 0 && System.currentTimeMillis() - leftAt >= 60_000L) {
                     graph.sources.cloud.refreshMarks(graph.tmdb)
+                    graph.servers.refresh()
                     if (graph.watch.changedElsewhere()) Rows.invalidatePersonal()
                 }
                 while (true) {
                     delay(5 * 60_000L)
                     graph.sources.cloud.refreshMarks(graph.tmdb)
+                    graph.servers.refresh()
                     if (graph.watch.changedElsewhere()) Rows.invalidatePersonal()
                 }
             } finally {

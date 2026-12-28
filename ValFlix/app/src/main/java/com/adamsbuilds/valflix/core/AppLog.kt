@@ -108,12 +108,23 @@ object AppLog {
     private val userInfo = Regex("""//[^/\s:@]+:[^/\s@]+@""")
     private val jsonSecrets = Regex("""(?i)"([a-z_]*(?:token|apikey|api_key|secret|password))"\s*:\s*"[^"]*"""")
 
+    private val headerToken = Regex("""(?i)token="[^"]*"""")
+    private val plexDirect = Regex("""(?i)\b(\d+)-(\d+)-\d+-\d+\.[0-9a-z]+\.plex\.direct""")
+    /** Addresses of your own servers, and what a log shows instead ([shorten]). */
+    private val shortened = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** From now on [address] is logged as [short]. */
+    fun shorten(address: String, short: String) { if (address.length > 3 && address != short) shortened[address] = short }
+
     /** Strips sign-in tokens, passwords and keys from anything that goes in a log. */
     fun redact(s: String): String = s
         .replace(secretParams) { "${it.groupValues[1]}=***" }
         .replace(bearer) { "${it.groupValues[1]} ***" }
         .replace(userInfo, "//***:***@")
         .replace(jsonSecrets) { "\"${it.groupValues[1]}\":\"***\"" }
+        .replace(headerToken, "token=\"***\"")
+        .replace(plexDirect) { "${it.groupValues[1]}-${it.groupValues[2]}-x-x.plex.direct" }
+        .let { line -> shortened.entries.fold(line) { l, (address, short) -> if (address in l) l.replace(address, short) else l } }
 
     /** The full report: device, settings summary, ValFlix's own log, last crash and system log. */
     fun report(context: Context, graph: AppGraph): String {
@@ -138,6 +149,7 @@ object AppLog {
                 val off = if (graph.scrapers.isAddonOn(base)) "" else " (turned off)"
                 sb.appendLine("  ${i + 1}. ${graph.scrapers.knownAddonName(base) ?: "Add-on"}$off · ${com.adamsbuilds.valflix.scrape.AddonLinks.forLog(base)}")
             }
+            graph.servers.forLog().forEach { sb.appendLine(it) }
             val p = graph.prefs
             sb.appendLine("Player mode ${p.playerMode} · autoplay ${p.autoplay} · remember source ${p.rememberSource} · match frame rate ${p.matchFrameRate}")
             sb.appendLine(

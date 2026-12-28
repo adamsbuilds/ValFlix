@@ -151,7 +151,12 @@ class AppGraph(context: Context) {
     val torrentIndexers = com.adamsbuilds.valflix.scrape.TorrentIndexers(prefs)
     val scrapers = Scrapers(prefs, easynews, usenet, torrentIndexers)
     val subtitles = com.adamsbuilds.valflix.subs.OpenSubtitles(prefs)
-    val sources = SourceEngine(prefs, scrapers, debrids, torbox, showsNamed = { name, year ->
+    /** Your own Plex, Jellyfin and Emby servers. */
+    val servers = com.adamsbuilds.valflix.servers.MediaServers(prefs).also { s ->
+        scrapers.servers = s::searches
+        scrapers.hasServers = { s.any }
+    }
+    val sources = SourceEngine(prefs, scrapers, debrids, torbox, servers = servers, showsNamed = { name, year ->
         tmdb.searchTyped(name, com.adamsbuilds.valflix.tmdb.MediaType.TV, year)?.map { it.id to it.title }
     }) { id ->
         com.adamsbuilds.valflix.ui.Watchable.outAtHome(tmdb, prefs.filesDir, id)

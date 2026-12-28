@@ -1942,7 +1942,9 @@ class PlayerActivity : ComponentActivity() {
      * Only ones whose format can be told from the name or link are added.
      */
     private fun streamSubtitles(url: String): List<MediaItem.SubtitleConfiguration> {
-        val src = PlaybackSession.sources.firstOrNull { it.directUrl == url } ?: return emptyList()
+        val src = PlaybackSession.sources.firstOrNull { it.directUrl == url }
+            // A server's link can be to another of its addresses by the time it plays.
+            ?: PlaybackSession.sources.firstOrNull { it.server != null && it.key == PlaybackSession.playingHash } ?: return emptyList()
         return src.subtitles.mapNotNull { st ->
             val hint = (st.label + " " + android.net.Uri.parse(st.url).path.orEmpty()).lowercase()
             val mime = when {
@@ -1956,7 +1958,7 @@ class PlayerActivity : ComponentActivity() {
                 ?: word.takeIf { it.length in 2..3 }?.lowercase()
             MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(st.url))
                 .setMimeType(mime).setLabel(st.label).setLanguage(lang).build()
-        }.also { if (it.isNotEmpty()) AppLog.i("player", "${it.size} subtitle file(s) from the add-on") }
+        }.also { if (it.isNotEmpty()) AppLog.i("player", "${it.size} subtitle file(s) from ${if (src.server != null) "your server" else "the add-on"}") }
     }
 
     // ---------------------------------------------------------------- episodes

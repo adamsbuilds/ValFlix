@@ -171,6 +171,8 @@ data class Source(
     val packVideos: Int = 0,
     /** [sizeGb] is the exact size of the file that plays, from a debrid's file list. */
     val exactSize: Boolean = false,
+    /** A file on your own Plex, Jellyfin or Emby server ([directUrl] is its link there). */
+    val server: com.adamsbuilds.valflix.servers.ServerRef? = null,
     /** Set for one try at playing it: a bigger file than this isn't played (its size wasn't sure beforehand). */
     val maxGb: Double = 0.0,
 ) {

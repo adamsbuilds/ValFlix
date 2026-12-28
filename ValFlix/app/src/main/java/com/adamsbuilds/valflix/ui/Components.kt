@@ -410,6 +410,42 @@ fun BoxScope.CloudBadge(show: Boolean, afterHeart: Boolean = false) {
     }
 }
 
+/** A media server: two units, one above the other. Drawn for ValFlix (it stands for Plex, Jellyfin and Emby alike). */
+val ServerIcon: androidx.compose.ui.graphics.vector.ImageVector by lazy {
+    androidx.compose.ui.graphics.vector.ImageVector.Builder("Server", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = androidx.compose.ui.graphics.vector.PathParser()
+            .parsePathString("M4,3h16c1.1,0 2,0.9 2,2v4c0,1.1 -0.9,2 -2,2H4c-1.1,0 -2,-0.9 -2,-2V5C2,3.9 2.9,3 4,3zM5,6v2h2V6H5zM4,13h16c1.1,0 2,0.9 2,2v4c0,1.1 -0.9,2 -2,2H4c-1.1,0 -2,-0.9 -2,-2v-4C2,13.9 2.9,13 4,13zM5,16v2h2v-2H5z")
+            .toNodes(),
+        pathFillType = androidx.compose.ui.graphics.PathFillType.EvenOdd,
+        fill = androidx.compose.ui.graphics.SolidColor(Color.White),
+    ).build()
+}
+
+/** A small server in the top-left corner of anything on your own servers, after the heart and the cloud ([place] of them). */
+@Composable
+fun BoxScope.ServerBadge(show: Boolean, place: Int = 0) {
+    if (!show) return
+    Box(
+        Modifier.align(Alignment.TopStart).padding(start = (6 + 28 * place).dp, top = 6.dp).size(24.dp)
+            .clip(CircleShape).background(Color.Black.copy(alpha = 0.65f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(ServerIcon, contentDescription = "On your server", tint = Color(0xFF9BE28A), modifier = Modifier.size(14.dp))
+    }
+}
+
+/** The server mark on a card: a movie or show on one of your servers. */
+@Composable
+fun BoxScope.ServerMark(item: MediaItem) {
+    val graph = LocalContext.current.graph
+    @Suppress("UNUSED_VARIABLE") val changed = graph.servers.version
+    if (!graph.servers.has(item)) return
+    val cloud = graph.sources.cloud
+    val ep = episodeOfCard(item)
+    val inCloud = graph.prefs.cloudScrape && cloud.version >= 0 && if (ep != null) cloud.hasEpisode(item.id, ep.first, ep.second) else cloud.has(item)
+    ServerBadge(true, place = (if (graph.favorites.has(item.type, item.id)) 1 else 0) + (if (inCloud) 1 else 0))
+}
+
 /** The cloud mark on a card: a movie or show in your debrid cloud, an episode card's own episode. */
 @Composable
 fun BoxScope.CloudMark(item: MediaItem) {
@@ -496,6 +532,7 @@ fun LandscapeCard(
                 WatchOverlay(if (p != null && p > 0f) WatchMark(false, p) else if (item.subtitle.isNotBlank()) null else watchMarkFor(item))
                 FavoriteMark(item)
                 CloudMark(item)
+                ServerMark(item)
                 EpisodesLeft(item)
             }
         }
@@ -522,6 +559,7 @@ fun PosterCard(item: MediaItem, width: Dp, onClick: () -> Unit, onFocus: () -> U
                 WatchOverlay(if (p != null && p > 0f) WatchMark(false, p) else if (item.subtitle.isNotBlank()) null else watchMarkFor(item))
                 FavoriteMark(item)
                 CloudMark(item)
+                ServerMark(item)
                 EpisodesLeft(item)
             }
         }

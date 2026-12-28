@@ -59,6 +59,7 @@ class SourceEngine(
     val scrapers: Scrapers,
     private val debrids: List<DebridService>,
     private val torbox: TorBox,
+    private val servers: com.adamsbuilds.valflix.servers.MediaServers? = null,
     /** Shows TMDb finds for a name (from a year when it's not 0), by any name they have; null when it couldn't be asked. */
     private val showsNamed: suspend (String, Int) -> List<Pair<Int, String>>? = { _, _ -> null },
     /** Whether a movie (TMDb id) is out at home yet; null when not known ([com.adamsbuilds.valflix.ui.Watchable]). */
@@ -324,7 +325,7 @@ class SourceEngine(
                 otherTitle(s, q) -> "another title or year"
                 s.fit.level == ShowTitle.OTHER -> "another show"
                 !prefs.show3d && "3D" in s.tags -> "3D"
-                !prefs.showTrailers -> Extras.trailerReason(s.name, titles, s.sizeGb, q.isMovie)?.let { "trailer ($it)" }
+                !prefs.showTrailers && s.server == null -> Extras.trailerReason(s.name, titles, s.sizeGb, q.isMovie)?.let { "trailer ($it)" }
                 else -> null
             } ?: return@mapNotNull null
             s.hash to why
@@ -440,7 +441,7 @@ class SourceEngine(
             2 -> cachedFirst.thenBy { it.collection }.thenByDescending { it.s.seeders }.thenBy { it.service }
             else -> playable.thenBy { it.s.qualityRank }.thenBy { it.collection }.thenBy { it.dub }.then(priorities).thenBy { it.service }.thenByDescending { it.s.sizeGb }
         }
-        // Files from your own debrid cloud always come first (the first key).
+        // Files from your own debrid cloud always come first, then your own servers' (the first key).
         return keys.sortedWith(byMode).map { it.s }
     }
 
@@ -481,7 +482,7 @@ class SourceEngine(
         return list.map { s ->
             SortKey(
                 s,
-                cloud = if (s.cloud != null) 0 else 1,
+                cloud = if (s.cloud != null) 0 else if (s.server != null && prefs.serversFirst) 1 else 2,
                 // Several copies in your cloud: ones only in other languages (or with a word you avoid) after the rest.
                 cloudCopy = if (s.cloud != null) unwantedRank(s.copy(cloud = null), wanted, avoid) else 0,
                 playable = s.isDirect || s.cachedOn.isNotEmpty(),
@@ -516,7 +517,7 @@ class SourceEngine(
      */
     suspend fun resolve(source: Source, q: ScrapeQuery, allowUncached: Boolean = false, avoid: String? = null): Pair<String, String>? {
         com.adamsbuilds.valflix.debrid.FilePick.forget()
-        AppLog.i("resolve", "${source.provider} · " + (if (source.directUrl != null) "DIRECT LINK · ${source.name.take(120)}" else "${source.kind} · ${source.name.take(120)} · cached on ${source.cachedOn}") +
+        AppLog.i("resolve", "${source.provider} · " + (if (source.server != null) "${source.server.kind.label.uppercase()} SERVER · ${source.name.take(120)}" else if (source.directUrl != null) "DIRECT LINK · ${source.name.take(120)}" else "${source.kind} · ${source.name.take(120)} · cached on ${source.cachedOn}") +
             (source.pinned?.let { " · pinned to $it" } ?: "") + (avoid?.let { " · $it last" } ?: ""))
         val r = runCatching { resolveInner(source, q, allowUncached, avoid) }.onFailure {
             // You left the page: not an error, and the caller (autoplay) mustn't count it as a failed source.
@@ -572,6 +573,8 @@ class SourceEngine(
     @Volatile var lastVia: String? = null
 
     private suspend fun resolveInner(source: Source, q: ScrapeQuery, allowUncached: Boolean, avoid: String?): Pair<String, String>? {
+        // On your own server: its best address now, and only once it says it'll send the file.
+        source.server?.let { ref -> return servers?.play(ref)?.let { it to source.provider } }
         source.directUrl?.let { return it to source.provider }
         // Already in your debrid cloud: a link straight to that file.
         source.cloud?.let { ref ->

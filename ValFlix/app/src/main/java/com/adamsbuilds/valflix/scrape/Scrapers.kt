@@ -74,8 +74,8 @@ private class Job(
 /** One add-on or search in the source list. [problem] says why it failed ("error 502", "no answer"); null when it didn't. */
 data class ScrapeStatus(val provider: String, val count: Int, val done: Boolean, val problem: String? = null)
 
-/** An add-on that couldn't be asked, with the reason in a few words for the source list and the log. */
-private class AddonFailed(val why: String) : Exception(why)
+/** An add-on or server that couldn't be asked, with the reason in a few words for the source list and the log. */
+open class AddonFailed(val why: String) : Exception(why)
 
 class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Usenet, val torrents: TorrentIndexers) {
 
@@ -385,6 +385,10 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
         }
     }
 
+    /** Your media servers (Plex, Jellyfin, Emby), each with its search for a title. */
+    var servers: (ScrapeQuery) -> List<Pair<String, suspend () -> List<Source>?>> = { emptyList() }
+    var hasServers: () -> Boolean = { false }
+
     /** Usenet only plays through TorBox, so it only searches when TorBox is linked. */
     var nzbPlayable: () -> Boolean = { false }
 
@@ -416,7 +420,7 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
         )
 
     /** True when nothing at all is set up to find sources. */
-    fun nothingAdded(): Boolean = activeAddons().isEmpty() && torrents.active().isEmpty() && !easynews.active && usenet.active().isEmpty()
+    fun nothingAdded(): Boolean = activeAddons().isEmpty() && torrents.active().isEmpty() && !easynews.active && usenet.active().isEmpty() && !hasServers()
 
     private fun update(provider: String, count: Int, done: Boolean, problem: String? = null) {
         if (done) AppLog.add(if (problem != null) "W" else "I", "scraper", "$provider: ${if (problem != null) "failed ($problem)" else "$count results"}")
@@ -459,13 +463,20 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
             labels += label
             jobs += Job(label, run = { searchStremio(label, base, q, timeout) }, directSizes = true)
         }
+        // Your own servers (Settings › My servers) head the list: they know what they have, so they're quick.
+        jobs.addAll(0, servers(q).map { (name, find) -> Job(name, direct = find) })
         _status.value = jobs.map { ScrapeStatus(it.name, 0, false) }
         val results = jobs.map { job ->
             async {
                 val direct = job.direct
                 if (direct != null) {
-                    val built = withTimeoutOrNull(timeout * 1000L + 4000L) { runCatching { direct() }.getOrNull() }
-                    update(job.name, built?.size ?: 0, true, if (built == null) "error" else null)
+                    var why = "error"
+                    val built = withTimeoutOrNull(timeout * 1000L + 4000L) {
+                        runCatching { direct() }.onFailure {
+                            why = when (it) { is AddonFailed -> it.why; is kotlinx.coroutines.CancellationException -> "no answer"; else -> "error" }
+                        }.getOrNull()
+                    }
+                    update(job.name, built?.size ?: 0, true, if (built == null) why else null)
                     return@async built.orEmpty()
                 }
                 var problem = "error"

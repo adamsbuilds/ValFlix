@@ -27,7 +27,12 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.adamsbuilds.valflix"
+        // A side build (VF_SIDE, set by its own workflow) is an app of its own that installs next to ValFlix,
+        // so a tester's ValFlix stays as it is. Everything else is built without it.
+        val side = System.getenv("VF_SIDE").orEmpty()
+        applicationId = "com.adamsbuilds.valflix" + if (side.isBlank()) "" else ".$side"
+        manifestPlaceholders["appLabel"] = if (side.isBlank()) "ValFlix" else "ValFlix Servers Test"
+        buildConfigField("String", "SIDE", "\"$side\"")
         minSdk = 23
         targetSdk = 35
         // versionCode is the CI run number plus 240, so it always goes up (Android never installs a lower one).
@@ -38,7 +43,7 @@ android {
         val channel = ver.getProperty("channel", "test")
         val baseName = ver.getProperty("name", "0.1.$run")
         versionCode = run
-        versionName = if (channel == "test") "$baseName-test$run" else baseName
+        versionName = if (side.isNotBlank()) "$baseName-$side$run" else if (channel == "test") "$baseName-test$run" else baseName
         buildConfigField("String", "CHANNEL", "\"$channel\"")
         buildConfigField("String", "TMDB_API_KEY", "\"${secret("TMDB_API_KEY")}\"")
         buildConfigField("String", "TRAKT_CLIENT_ID", "\"${secret("TRAKT_CLIENT_ID")}\"")
