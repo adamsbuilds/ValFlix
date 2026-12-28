@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.1.142",
+    "date": "2026-12-28",
+    "notes": [
+      "Source list: an add-on that fails now shows its error, like \"error 502\" or \"no answer\", instead of 0",
+      "Source list: your debrids are only named when something was checked on them. Links that don't need one, like Plex or Easynews, say they play directly",
+      "Clearer message when results were found but your filters hide them all"
+    ]
+  },
+  {
     "version": "0.1.141",
     "date": "2026-12-27",
     "notes": [
