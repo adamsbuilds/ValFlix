@@ -194,6 +194,18 @@ class ServersTest {
         assertTrue(m2.lastRefusal!!, "isn't there any more" in m2.lastRefusal!!)
     }
 
+    /** A file that takes long to open isn't a refusal: the player gets it, over the same address. */
+    @Test fun aSlowFileIsLeftToThePlayer() {
+        val f = fake { w, h -> if ("/library/parts/" in w) Thread.sleep(3_000); plexAnswer(w, h) }
+        plexSetup(f.url)
+        val m = MediaServers(prefs).apply { fileWaitMs = 400 }
+        val s = search(m, movie).single()
+        val started = System.currentTimeMillis()
+        assertEquals(s.directUrl, runBlocking { m.play(s.server!!) })
+        assertNull(m.lastRefusal)
+        assertTrue(System.currentTimeMillis() - started < 2_500)
+    }
+
     @Test fun libraryIsReadAndMarked() {
         val f = fake { w, h -> plexAnswer(w, h) }
         plexSetup(f.url)

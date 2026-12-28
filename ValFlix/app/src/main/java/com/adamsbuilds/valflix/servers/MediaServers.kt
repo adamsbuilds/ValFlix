@@ -360,9 +360,9 @@ class MediaServers(private val prefs: Prefs) {
         best[s.id]?.takeIf { it.address != not && System.currentTimeMillis() - it.at < 30 * 60_000L }?.let { return Conn(s, it.address, token) }
         return locks.getOrPut(s.id) { Mutex() }.withLock {
             best[s.id]?.takeIf { it.address != not && System.currentTimeMillis() - it.at < 30 * 60_000L }?.let { return@withLock Conn(s, it.address, token) }
-            val tried = probeAll(s)
+            val tried = probeAll(s, hurry = true)
             val working = tried.filter { it.ok }
-            val pick = working.filter { usable(s, it.address) }.let { l -> l.filter { it.address != not }.ifEmpty { l } }.minByOrNull { it.address.rank }
+            val pick = working.filter { usable(s, it.address) }.let { l -> l.filter { it.address != not }.ifEmpty { l } }.minWithOrNull(compareBy({ it.address.rank }, { it.ms }))
             if (pick == null) throw fail(s, if (working.isNotEmpty()) "only answers on an address that isn't secure" else tried.map { it.why }.distinct().singleOrNull() ?: "can't be reached")
             best[s.id] = Reached(pick.address, System.currentTimeMillis())
             problems.remove(s.id)
@@ -371,8 +371,23 @@ class MediaServers(private val prefs: Prefs) {
         }
     }
 
-    private suspend fun probeAll(s: Server): List<Probe> {
-        val tried = coroutineScope { s.addresses.sortedBy { it.rank }.map { a -> async { probe(s, a) } }.map { it.await() } }
+    /**
+     * Every address at once. [hurry]: once a good one has answered, the rest get a moment more and aren't waited for
+     * (a shared server's home addresses never answer from outside, and took 6 seconds to say so each time).
+     */
+    private suspend fun probeAll(s: Server, hurry: Boolean = false): List<Probe> {
+        // Not children of the caller: a request that's waiting can't be cut short, and would hold it up.
+        val asked = s.addresses.sortedBy { it.rank }.map { a -> a to scope.async { probe(s, a) } }
+        var goodAt = 0L
+        while (asked.any { !it.second.isCompleted }) {
+            val good = hurry && asked.any { (a, p) -> a.secure && !a.relay && p.isCompleted && runCatching { p.await() }.getOrNull()?.ok == true }
+            if (good && goodAt == 0L) goodAt = System.currentTimeMillis()
+            if (good && System.currentTimeMillis() - goodAt > 700) break
+            delay(40)
+        }
+        val tried = asked.map { (a, p) ->
+            if (p.isCompleted) runCatching { p.await() }.getOrElse { Probe(a, false, 0, "couldn't be asked") } else Probe(a, false, System.currentTimeMillis() - goodAt, "not waited for")
+        }
         AppLog.i("servers", "${s.name} addresses: " + tried.joinToString(" · ") { p ->
             "${p.address.label} ${ServerAddress.forLog(p.address.url)} ${p.why} in ${p.ms} ms" + if (p.ok && !usable(s, p.address)) " (not used: not secure)" else ""
         }.ifBlank { "none" })
@@ -418,6 +433,7 @@ class MediaServers(private val prefs: Prefs) {
     /** The libraries a server has (for choosing), as last listed. */
     private val found = ConcurrentHashMap<String, List<Library>>()
     private val reading: MutableSet<String> = java.util.Collections.newSetFromMap(ConcurrentHashMap())
+    private val retries = ConcurrentHashMap<String, Int>()
     private val again: MutableSet<String> = java.util.Collections.newSetFromMap(ConcurrentHashMap())
 
     private fun file(s: Server) = File(File(prefs.filesDir, "servers").apply { mkdirs() }, "${s.id}.txt")
@@ -511,7 +527,13 @@ class MediaServers(private val prefs: Prefs) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: ServerProblem) {
-            AppLog.w("servers", "${s.name}: its library couldn't be read ($why): ${e.why}" + if (kept(s) != null) ", so the one from before is used" else "")
+            val before = kept(s) != null
+            AppLog.w("servers", "${s.name}: its library couldn't be read ($why): ${e.why}" + if (before) ", so the one from before is used" else "")
+            // The first time, there's nothing to show without it: again in a minute, a few times (the network may just have dropped).
+            if (!before && e.code <= 0 && (retries.merge(s.id, 1, Int::plus) ?: 0) <= 5) scope.launch {
+                delay(60_000L)
+                get(s.id)?.takeIf { it.on && kept(it) == null }?.let { read(it, full = true, why = "trying again") }
+            }
         } catch (e: Exception) {
             AppLog.e("servers", "${s.name}: reading its library", e)
         } finally {
@@ -665,6 +687,14 @@ class MediaServers(private val prefs: Prefs) {
             on(s) { c ->
                 val url = api(s).link(c, ref.file.path)
                 val (code, said, bytes) = firstByte(url)
+                if (code == SLOW) {
+                    // Nothing yet, but no refusal: big shared servers can keep files elsewhere and take a while to
+                    // open one. If the server itself answers, the player does the waiting.
+                    val alive = probe(s, c.address)
+                    if (!alive.ok) { AppLog.w("servers", "${s.name}: neither the file nor the server answers over ${c.address.label}"); throw ServerProblem("no answer in time") }
+                    AppLog.w("servers", "${s.name}: the server answers (${alive.ms} ms) but the file hasn't started after ${fileWaitMs / 1000.0} s, so the player waits for it")
+                    return@on url
+                }
                 val where = "over ${c.address.label} ${ServerAddress.forLog(c.address.url)}"
                 if (code in 200..299) { AppLog.i("servers", "${s.name}: file ready ($code, ${"%.2f".format(java.util.Locale.US, bytes / 1_073_741_824.0)} GB) $where"); url }
                 else {
@@ -692,13 +722,17 @@ class MediaServers(private val prefs: Prefs) {
         }
     }
 
+    /** How long a file gets to start before the player is left to wait for it. */
+    internal var fileWaitMs = 8_000L
+
     private suspend fun firstByte(url: String): Triple<Int, String, Long> = withContext(Dispatchers.IO) {
         try {
             val req = okhttp3.Request.Builder().url(url).header("Range", "bytes=0-0").header("User-Agent", Http.USER_AGENT).build()
-            Http.client.newBuilder().callTimeout(20, java.util.concurrent.TimeUnit.SECONDS).build().newCall(req).execute().use { r ->
+            Http.client.newBuilder().callTimeout(fileWaitMs, java.util.concurrent.TimeUnit.MILLISECONDS).build().newCall(req).execute().use { r ->
                 val size = r.header("Content-Range")?.substringAfter('/')?.toLongOrNull() ?: r.header("Content-Length")?.toLongOrNull() ?: 0L
                 Triple(r.code, if (r.isSuccessful) "" else ServerApi.words(r.peekBody(2_000).string()), size)
             }
+        } catch (e: java.io.InterruptedIOException) { Triple(SLOW, "", 0L)
         } catch (e: java.io.IOException) { Triple(-1, e.javaClass.simpleName, 0L) }
     }
 
@@ -771,5 +805,6 @@ class MediaServers(private val prefs: Prefs) {
     private companion object {
         /** Titles asked for at a time. */
         const val PAGE = 200
+        const val SLOW = -2
     }
 }
