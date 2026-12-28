@@ -249,6 +249,8 @@ fun SourcesScreen(
                 val r = engine.resolve(if (max > 0) src.copy(maxGb = max) else src, q)
                 if (r == null && max > 0 && com.adamsbuilds.valflix.debrid.FilePick.overLimit) { tooBig++; continue }
                 if (r == null) {
+                    // A server that says why (Plex's pass for watching away from home, a missing file): shown, or it'd just skip on.
+                    if (src.server != null) graph.servers.lastRefusal?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
                     failed += src.key
                     autoFailures++
                     if (autoplayGivesUp()) return@launch

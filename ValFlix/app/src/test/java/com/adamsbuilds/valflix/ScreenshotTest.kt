@@ -879,7 +879,7 @@ class ScreenshotTest {
     @Config(sdk = [34], qualifiers = "w960dp-h1500dp-xhdpi") @Test fun settingsPlayback() = page(5, "playback")
     @Config(sdk = [34], qualifiers = "w960dp-h1500dp-xhdpi") @Test fun settingsTvSound() = page(6, "tv_sound")
     @Config(sdk = [34], qualifiers = "w960dp-h1500dp-xhdpi") @Test fun settingsAppearance() = page(7, "appearance")
-    @Test fun settingsAbout() = page(7, "about")
+    @Test fun settingsAbout() = page(8, "about")
 
     @Test fun clockOnTabs() = shot("05_clock") {
         Box(Modifier.fillMaxSize()) { SettingsTab(start = 1); TopTabs(6) {}; TabClock() }

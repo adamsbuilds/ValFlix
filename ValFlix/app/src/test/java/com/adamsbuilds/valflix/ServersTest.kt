@@ -99,6 +99,9 @@ class ServersTest {
         if (path == "/identity") return 200 to """{"MediaContainer":{"machineIdentifier":"machine1","version":"1"}}"""
         if (headers["x-plex-token"] != "made-up" && "X-Plex-Token=made-up" !in path) return 401 to "{}"
         return when {
+            path == "/" -> 200 to """{"MediaContainer":{"friendlyName":"Test Plex","myPlexSubscription":true}}"""
+            path.startsWith("/library/metadata/201/children") -> 200 to box(plexEpisode(1).replace("\"parentIndex\":2", "\"parentIndex\":1"))
+            path.startsWith("/library/metadata/221") -> 200 to box(plexEpisode(1))
             path == "/library/sections" -> 200 to """{"MediaContainer":{"Directory":[{"key":"1","type":"movie","title":"Movies"},{"key":"2","type":"show","title":"TV"},{"key":"3","type":"artist","title":"Music"}]}}"""
             path.startsWith("/library/sections/1/all") -> 200 to box(plexMovie)
             path.startsWith("/library/sections/2/all") -> 200 to box(plexShow)
