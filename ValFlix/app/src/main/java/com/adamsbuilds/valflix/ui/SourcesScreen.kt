@@ -329,20 +329,25 @@ fun SourcesScreen(
                     startPlayer(r.first, src = src)
                     return@launch
                 }
+                // Your own server wouldn't send it: said, and the list is yours again. It stays there to try later, and nothing
+                // else is played in its place.
+                if (src.server != null) {
+                    tvStatic = false
+                    Toast.makeText(context, graph.servers.lastRefusal ?: "${src.provider} wouldn't send that one. Try it again, or pick another.", Toast.LENGTH_LONG).show()
+                    return@launch
+                }
                 // The debrid said cached but couldn't serve it: drop it so it isn't picked again.
                 failed += src.key
-                val who = (src.pinned?.let { setOf(it) } ?: src.cachedOn).mapNotNull { result?.debridNames?.get(it) }.joinToString(" / ").ifBlank { src.server?.let { src.provider } ?: "Your debrid" }
-                // Why a server wouldn't send it: it says (a missing file, Plex's pass for watching away from home).
-                val why = if (src.server != null) graph.servers.lastRefusal else null
+                val who = (src.pinned?.let { setOf(it) } ?: src.cachedOn).mapNotNull { result?.debridNames?.get(it) }.joinToString(" / ").ifBlank { "Your debrid" }
                 val from = list.orEmpty()
                 val next = from.drop(from.indexOfFirst { it.key == src.key } + 1)
                     .firstOrNull { it.key !in failed && (it.isDirect || it.cachedOn.isNotEmpty()) }
                 if (list == null || next == null) {
                     tvStatic = false
-                    Toast.makeText(context, why ?: "$who couldn't play that one after all, so it's been removed. Try the next source.", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, "$who couldn't play that one after all, so it's been removed. Try the next source.", Toast.LENGTH_LONG).show()
                     return@launch
                 }
-                Toast.makeText(context, why?.let { "$it Trying the next one…" } ?: "$who couldn't play that one, so the next one is being tried.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "$who couldn't play that one, so the next one is being tried.", Toast.LENGTH_SHORT).show()
                 src = next
             }
         }

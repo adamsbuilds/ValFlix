@@ -70,6 +70,8 @@ private const val SKIP_SHOW_MS = 10_000L
 
 /** How long a picked source gets to start before ValFlix stops waiting for it. */
 private const val SWITCH_WAIT_MS = 45_000L
+/** Seconds between tries when your own server stops answering partway. */
+private val SERVER_WAITS = listOf(3, 7, 12, 20, 30)
 /** How many copies are tried in a row, when the one playing stops working, before it's left to you. */
 private const val MOVES = 5
 
@@ -110,6 +112,9 @@ class PlayerActivity : ComponentActivity() {
     private var recoveries = 0
     private var recoveredAt = 0L
     private var recovering = false
+    private var recoverJob: kotlinx.coroutines.Job? = null
+    /** Your own server stopped answering, and it's being asked again now and then. */
+    private var serverWait = false
     /**
      * The last point and length known while a file was loaded. Leaving while a new link is still
      * starting (or never starts) saves and reports this, so the spot isn't lost.
@@ -331,6 +336,7 @@ class PlayerActivity : ComponentActivity() {
         AppLog.i("player", "in the background: let go of the video at ${formatMs(lastPos)} ($why)")
         // In case ValFlix is closed while away.
         reportNow()
+        checkOut()
         exo.stop()
     }
 
@@ -987,6 +993,35 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
+    // Your own server: told what's playing, on every change and every 10 seconds.
+    private var checkedIn = ""
+    private var checkedInAt = 0L
+
+    private fun checkIn(p: Player, now: Long) {
+        if (trailer || superseded || stoppedHere || !graph.servers.checksIn(playUrl)) return
+        val (pos, dur, state) = when {
+            castTarget != null -> if (!castSeenPlaying || osd.castDur <= 0) return else Triple(osd.castPos, osd.castDur, if (osd.castPlaying) "playing" else "paused")
+            !wasReady || p.duration <= 0 -> return
+            // A drop being reconnected is still someone watching.
+            !p.playWhenReady || p.playbackState == Player.STATE_ENDED -> Triple(p.currentPosition, p.duration, "paused")
+            else -> Triple(p.currentPosition, p.duration, if (p.playbackState == Player.STATE_READY) "playing" else "buffering")
+        }
+        // A change that's only a blink (a skip, a moment's wait) doesn't need telling.
+        val wait = if (checkedIn.isEmpty()) 0L else if (state != checkedIn) 1_000L else 10_000L
+        if (now - checkedInAt < wait) return
+        checkedIn = state
+        checkedInAt = now
+        graph.servers.checkIn(playUrl, state, pos, dur)
+    }
+
+    /** This play of the file is over: the server can let go of it. */
+    private fun checkOut() {
+        if (checkedIn.isEmpty()) return
+        checkedIn = ""
+        val (pos, dur) = if (castTarget != null && osd.castDur > 0) osd.castPos to osd.castDur else lastPos to lastDur
+        graph.servers.checkIn(playUrl, "stopped", kept(pos, dur), dur)
+    }
+
     /** Runs four times a second: time/bar, Skip intro, the next-episode card, prefetching, auto-hide. */
     private fun tick() {
         val p = player ?: return
@@ -997,6 +1032,7 @@ class PlayerActivity : ComponentActivity() {
         osd.duration = p.duration.coerceAtLeast(0)
         if (p.duration > 0 && wasReady) { lastPos = p.currentPosition; lastDur = p.duration }
         if (p.isPlaying) playedMs += elapsed.coerceIn(0L, 1_000L)
+        checkIn(p, now)
         osd.buffered = p.bufferedPosition
         osd.playing = p.isPlaying
         // A minute of smooth playback after reconnecting: the next drop gets its two tries again.
@@ -1673,6 +1709,8 @@ class PlayerActivity : ComponentActivity() {
         val src = PlaybackSession.sources.getOrNull(i) ?: return
         val q = PlaybackSession.query ?: return
         if (src.key == PlaybackSession.playingHash) { osd.sourcesOpen = false; return }
+        // Waiting for your own server to come back: another pick ends the wait.
+        if (serverWait) { recoverJob?.cancel(); serverWait = false; recovering = false }
         if (osd.srcBusy >= 0 || switchBack != null || recovering) return
         osd.srcBusy = i
         // Offcloud items made for the source playing now stay until the new one has started.
@@ -1683,7 +1721,7 @@ class PlayerActivity : ComponentActivity() {
             val exo = player
             if (exo == null || r == null) {
                 com.adamsbuilds.valflix.debrid.PlaybackCleanup.restore(before)
-                if (exo != null) Toast.makeText(this@PlayerActivity, "That source wouldn't play. Pick another.", Toast.LENGTH_LONG).show()
+                if (exo != null) Toast.makeText(this@PlayerActivity, (if (src.server != null) graph.servers.lastRefusal else null) ?: "That source wouldn't play. Pick another.", Toast.LENGTH_LONG).show()
                 return@launch
             }
             // One that stopped (or never got going) can't say where it was: the last point known can.
@@ -1770,11 +1808,16 @@ class PlayerActivity : ComponentActivity() {
         movingTo = null
         wasReady = false
         reportNow()
-        if (PlaybackSession.auto && moves < MOVES) { nextCopy(hash); return true }
+        checkOut()
+        // (Not when a server ended it on purpose: what happens next is up to you.)
+        if (PlaybackSession.auto && moves < MOVES && graph.servers.ended(playUrl) == null) { nextCopy(hash); return true }
         return offerSources(stoppedWords(hash), lastPos)
     }
 
-    private fun stoppedWords(hash: String?): String = "This copy stopped working. Your place is saved, so pick another to carry on."
+    private fun stoppedWords(hash: String?): String = PlaybackSession.sources.firstOrNull { it.key == hash }?.server?.let { ref ->
+        val said = graph.servers.ended(playUrl)
+        "${graph.servers.nameOf(ref)} stopped sending this video" + (if (said.isNullOrBlank()) "" else " ($said)") + ". Your place is saved, so pick a copy to carry on."
+    } ?: "This copy stopped working. Your place is saved, so pick another to carry on."
 
     /** The next copy Autoplay would pick, from the same point. */
     private fun nextCopy(after: String?) {
@@ -1894,6 +1937,9 @@ class PlayerActivity : ComponentActivity() {
         if (code !in 2000..2999) return false // network/file errors only, not decoding ones
         val exo = player ?: return false
         val pos = exo.currentPosition
+        val onServer = PlaybackSession.sources.firstOrNull { it.key == PlaybackSession.playingHash }?.server
+        // The server ended this play itself, and says so: that's its owner's choice, so it isn't started again behind their back.
+        if (onServer != null && graph.servers.ended(playUrl) != null) return false
         // An expired or refused link won't come back by reconnecting: go straight to a fresh one.
         val unreachable = ConnectPolicy.isConnectFailure(error)
         val deadLink = code == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
@@ -1918,10 +1964,22 @@ class PlayerActivity : ComponentActivity() {
         recovering = true
         osd.buffering = true
         val avoid = playingVia.takeIf { unreachable }
-        scope.launch {
-            val r = graph.sources.resolve(src, q, avoid = avoid)
+        recoverJob = scope.launch {
+            var r = graph.sources.resolve(src, q, avoid = avoid)
+            // Your own server is one place, and often back in a moment: asked again for a minute or two.
+            if (r == null && onServer != null) for (wait in SERVER_WAITS) {
+                if (!graph.servers.maybeLater) break
+                serverWait = true
+                AppLog.i("player", "asking the server again in $wait s")
+                if (wait == SERVER_WAITS.first()) Toast.makeText(this@PlayerActivity, "${graph.servers.nameOf(onServer)} isn't answering. Trying again…", Toast.LENGTH_LONG).show()
+                kotlinx.coroutines.delay(wait * 1000L)
+                r = graph.sources.resolve(src, q)
+                if (r != null) break
+            }
+            serverWait = false
             recovering = false
             if (r != null) playingVia = r.second
+            if (away) stayPaused = true
             val p = player ?: return@launch
             if (r == null) {
                 giveUp(error.errorCodeName)
@@ -2025,6 +2083,7 @@ class PlayerActivity : ComponentActivity() {
         // Another file gets its own try through another debrid.
         if (fresh) startRetried = false
         stoppedHere = false
+        if (playUrl != url) checkOut()
         audioInits = 0
         firstReadyAt = 0L
         lastLoadAt = System.currentTimeMillis()
@@ -3282,6 +3341,9 @@ class PlayerActivity : ComponentActivity() {
         // Casting carries on without the player.
         if (player == null || castTarget != null) return
         away = true
+        // Paused by now: told right away, as the ticking stops here.
+        checkedInAt = 0L
+        player?.let { checkIn(it, System.currentTimeMillis()) }
         handler.removeCallbacks(saver)
         handler.removeCallbacks(ticker)
         handler.postDelayed(letGo, 60_000)
@@ -3314,6 +3376,7 @@ class PlayerActivity : ComponentActivity() {
         scope.cancel()
         saveProgress()
         reportWatch()
+        checkOut()
         if (!trailer) runCatching {
             // TV home screen row: what's in progress, and the next episode after one was finished.
             val p = player

@@ -187,6 +187,7 @@ class ServersTest {
         val s = search(m, movie).single()
         assertNull(runBlocking { m.play(s.server!!) })
         assertTrue(m.lastRefusal!!, m.lastRefusal!!.startsWith("Plex says watching away from home needs"))
+        assertFalse(m.maybeLater)
         val gone = fake { w, h -> if ("/library/parts/" in w) 404 to "" else plexAnswer(w, h) }
         plexSetup(gone.url)
         val m2 = MediaServers(prefs)
@@ -201,9 +202,58 @@ class ServersTest {
         val m = MediaServers(prefs).apply { fileWaitMs = 400 }
         val s = search(m, movie).single()
         val started = System.currentTimeMillis()
-        assertEquals(s.directUrl, runBlocking { m.play(s.server!!) })
+        val url = runBlocking { m.play(s.server!!) }!!
+        assertTrue(url.startsWith(s.directUrl!!))
         assertNull(m.lastRefusal)
         assertTrue(System.currentTimeMillis() - started < 2_500)
+    }
+
+    private fun waitFor(what: String, test: () -> Boolean) { repeat(100) { if (test()) return; Thread.sleep(50) }; throw AssertionError(what) }
+
+    /** The file and the check-ins carry the same session, so Plex counts them as one play that's being watched. */
+    @Test fun plexIsToldWhatsPlaying() {
+        val told = CopyOnWriteArrayList<Pair<String, String?>>()
+        val f = fake { w, h ->
+            if ("/:/timeline" in w) { told += w to h["x-plex-session-identifier"]; 200 to if ("time=90000" in w) """{"MediaContainer":{"size":0,"terminationCode":2006,"terminationText":"Made-up reason"}}""" else """{"MediaContainer":{"size":0}}""" }
+            else plexAnswer(w, h)
+        }
+        plexSetup(f.url)
+        val m = MediaServers(prefs)
+        val s = search(m, movie).single()
+        val url = runBlocking { m.play(s.server!!) }!!
+        val session = Regex("X-Plex-Session-Identifier=([^&]+)").find(url)!!.groupValues[1]
+        assertTrue("X-Plex-Client-Identifier=" in url)
+        assertTrue(m.checksIn(url))
+        assertFalse(m.checksIn("https://example.com/file.mkv"))
+        m.checkIn(url, "playing", 60_000, 600_000)
+        waitFor("told playing") { told.size == 1 }
+        val (asked, id) = told.single()
+        assertEquals(session, id)
+        assertTrue(asked, "ratingKey=100&key=%2Flibrary%2Fmetadata%2F100&state=playing&time=60000&duration=600000" in asked)
+        assertFalse("made-up" in asked)
+        assertNull(m.ended(url))
+        m.checkIn(url, "paused", 90_000, 600_000)
+        waitFor("ended") { m.ended(url) != null }
+        assertEquals("Made-up reason", m.ended(url))
+        // Another play of the same file is another session.
+        assertFalse(session in runBlocking { m.play(s.server!!) }!!)
+    }
+
+    /** Busy on one address: another one of the same server gets a try; busy everywhere is worth trying again later. */
+    @Test fun aBusyServerIsTriedOnItsOtherAddress() {
+        val busy = fake { w, h -> if ("/library/parts/" in w) 503 to "" else plexAnswer(w, h) }
+        val fine = fake { w, h -> plexAnswer(w, h) }
+        plexSetup(fine.url)
+        val both = Server("p1", ServerKind.PLEX, "Test Plex", "machine1", addresses = listOf(Address(busy.url, local = true), Address(fine.url)))
+        prefs.set("servers.list", JSONArray(listOf(both.json())).toString())
+        val m = MediaServers(prefs)
+        val ref = search(m, movie).single().server!!
+        assertTrue(runBlocking { m.play(ref) }!!.startsWith(fine.url))
+        fine.socket.close()
+        val alone = MediaServers(prefs)
+        assertNull(runBlocking { alone.play(ref) })
+        assertTrue(alone.maybeLater)
+        assertTrue(alone.lastRefusal!!, "too busy" in alone.lastRefusal!!)
     }
 
     @Test fun libraryIsReadAndMarked() {

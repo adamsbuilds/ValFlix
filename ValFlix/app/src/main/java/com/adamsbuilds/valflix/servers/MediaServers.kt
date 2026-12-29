@@ -42,7 +42,9 @@ import java.util.concurrent.ConcurrentHashMap
  * - Picking a movie or episode asks them alongside the add-ons, and their files play straight from them.
  * - A server with several addresses is reached on the best one that answers: secure ones first, plain http only
  *   if you allow it. An address has to say it's that server before the sign-in is sent to it.
- * Nothing is written to a server: no watched marks, no progress.
+ * Plex is told what's playing and where it's at, as it expects of every player: a play it hears nothing about counts
+ *   as paused, and one that's paused too long is ended ([checkIn]). With that, Plex keeps your place there too.
+ *   Nothing else is written to a server.
  */
 class MediaServers(private val prefs: Prefs) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -677,15 +679,84 @@ class MediaServers(private val prefs: Prefs) {
     /** Why the last file couldn't be played, for the user. */
     @Volatile var lastRefusal: String? = null
         private set
+    /** The last one may well work in a moment: the server was busy or couldn't be reached, rather than saying no. */
+    @Volatile var maybeLater = false
+        private set
+
+    /** One play of a Plex file: what Plex knows it by, from the link and the check-ins alike. */
+    private class Watching(val server: String, val base: String, val item: String, val session: String) {
+        /** One check-in at a time, in order. */
+        val lock = Mutex()
+        @Volatile var newest = 0L
+        var told = ""
+        var failed = 0
+        @Volatile var ended: String? = null
+    }
+    /** By link: the last few. */
+    private val watching = object : LinkedHashMap<String, Watching>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Watching>?) = size > 12
+    }
+    private fun watchingOf(url: String): Watching? = synchronized(watching) { watching[url] }
+
+    /** A Plex link that says who's playing, and which play it is, so Plex counts the file and the check-ins as one. */
+    private fun plexLink(s: Server, base: String, item: String, link: String): String {
+        val w = Watching(s.id, base, item, java.util.UUID.randomUUID().toString())
+        val who = plexHeaders("").filterKeys { it.startsWith("X-Plex-") } + ("X-Plex-Session-Identifier" to w.session)
+        return (link + who.entries.joinToString("") { "&${it.key}=${enc(it.value)}" }).also { synchronized(watching) { watching[it] = w } }
+    }
+
+    /** Does the player have to check in while [url] plays? */
+    fun checksIn(url: String): Boolean = watchingOf(url) != null
+    /** The server's own words when it ended this play itself ("Playback has been paused for too long"), else null. */
+    fun ended(url: String): String? = watchingOf(url)?.ended
+    /** The name of the server a source is on. */
+    fun nameOf(ref: ServerRef): String = get(ref.server)?.name ?: ref.kind.label
+
+    /**
+     * Tells Plex how this play is doing ([state]: playing, paused, buffering or stopped), on every change and about
+     * every 10 seconds, as its docs ask. Never holds the player up.
+     */
+    fun checkIn(url: String, state: String, pos: Long, dur: Long) {
+        val w = watchingOf(url) ?: return
+        val s = get(w.server) ?: return
+        val turn = synchronized(w) { ++w.newest }
+        scope.launch {
+            w.lock.withLock {
+                // A later one is waiting: that's the one that counts.
+                if (turn < w.newest) return@withLock
+                val token = prefs.str(s.tokenKey)
+                val base = best[s.id]?.address?.url ?: w.base
+                if (token.isBlank()) return@withLock
+                val started = System.currentTimeMillis()
+                val r = Http.get(
+                    "$base/:/timeline?ratingKey=${enc(w.item)}&key=${enc("/library/metadata/" + w.item)}&state=$state&time=${pos.coerceAtLeast(0)}&duration=$dur",
+                    plexHeaders(token) + ("X-Plex-Session-Identifier" to w.session), timeoutSec = 8,
+                )
+                val ms = System.currentTimeMillis() - started
+                if (!r.ok) {
+                    // The first few, then now and then: a server that's away would fill the log.
+                    if (w.failed++ < 3 || w.failed % 30 == 0) AppLog.w("servers", "${s.name}: check-in ($state) not taken: ${ServerApi.why(r)} after $ms ms · ${ServerApi.words(r.body)}")
+                    return@withLock
+                }
+                if (w.failed > 0) { AppLog.i("servers", "${s.name}: check-ins work again after ${w.failed} that didn't"); w.failed = 0 }
+                val o = r.obj()?.optJSONObject("MediaContainer")
+                val over = o?.str("terminationText") ?: o?.str("terminationCode")?.let { "code $it" }
+                if (over != null && w.ended == null) { w.ended = over; AppLog.w("servers", "${s.name}: ended this play: $over") }
+                if (state != w.told) { w.told = state; AppLog.i("servers", "${s.name}: told $state at ${pos / 1000} s ($ms ms)") }
+            }
+        }
+    }
 
     /** A link to a source's file, checked: the server is asked for its first byte, so a refusal is known before the player opens. */
     suspend fun play(ref: ServerRef): String? {
         lastRefusal = null
+        maybeLater = false
         val s = get(ref.server)
         if (s == null) { lastRefusal = "That server isn't set up any more."; return null }
         return try {
             on(s) { c ->
-                val url = api(s).link(c, ref.file.path)
+                fun link(to: Conn) = api(s).link(to, ref.file.path).let { if (s.kind == ServerKind.PLEX) plexLink(s, to.base, ref.file.item, it) else it }
+                val url = link(c)
                 val (code, said, bytes) = firstByte(url)
                 if (code == SLOW) {
                     // Nothing yet, but no refusal: big shared servers can keep files elsewhere and take a while to
@@ -699,11 +770,23 @@ class MediaServers(private val prefs: Prefs) {
                 if (code in 200..299) { AppLog.i("servers", "${s.name}: file ready ($code, ${"%.2f".format(java.util.Locale.US, bytes / 1_073_741_824.0)} GB) $where"); url }
                 else {
                     AppLog.w("servers", "${s.name}: file refused ($code) $where" + if (said.isBlank()) "" else " · said: $said")
+                    // Busy: the way there may be what's in trouble, so another address gets a try (not Plex's slow relay).
+                    if (code in 500..599) {
+                        val other = try { connect(s, not = c.address) } catch (e: ServerProblem) { null }
+                        if (other != null && other.address != c.address && !other.address.relay) {
+                            val second = link(other)
+                            val again = firstByte(second).first
+                            AppLog.i("servers", "${s.name}: over ${other.address.label} ${ServerAddress.forLog(other.address.url)} instead: $again")
+                            if (again in 200..299) return@on second
+                        }
+                        best[s.id] = Reached(c.address, System.currentTimeMillis())
+                    }
                     throw ServerProblem(refusal(s, code, said), code)
                 }
             }
         } catch (e: ServerProblem) {
             // The server's own words (one file it won't send) are whole sentences; the rest say it couldn't be reached.
+            maybeLater = e.code <= 0 || e.code == 429 || e.code in 500..599
             lastRefusal = if (e.code > 0) e.why else "${s.name}: ${e.why}."
             if (e.code > 0) problems.remove(s.id)
             null
@@ -718,6 +801,7 @@ class MediaServers(private val prefs: Prefs) {
                 "Plex says watching away from home needs Plex Pass (yours or the server owner's) or a Remote Watch Pass."
             code == 404 -> "${s.name} lists that file, but it isn't there any more. Try another one."
             code == 401 || code == 403 -> "${s.name} won't let this account play that file ($code)."
+            code == 503 || code == 429 -> "${s.name} is too busy to send that file right now. Try again in a minute."
             else -> "${s.name} couldn't send that file (error $code)."
         }
     }
