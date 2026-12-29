@@ -84,6 +84,22 @@ class ShowTitleTest {
         assertEquals(ShowTitle.UNKNOWN, ShowTitle.look("24.S01E02.mkv", "", q.copy(episodeName = "Episode 2")).level)
     }
 
+    /** Two shows with exactly the same name: only the episode title tells them apart. */
+    @Test fun showsWithTheSameName() {
+        val mine = listOf("Night Shift", "The Long Way Home", "Pilot", "Heartbreak")
+        val theirs = listOf("All Alone, Or...", "Master of Puppets", "Long Way", "Pilot", "Episode 4", "The Web of Lies")
+        fun other(name: String) = ShowTitle.namesakes(name, mine, theirs)
+        assertTrue(other("Crash.S02E12.All.Alone.Or.1080p.AMZN.WEB-DL.DDP5.1.H.264.mkv"))
+        assertTrue(other("Crash.S02E10.Master.of.Puppets.1080p.WEBRip.x265.mkv"))
+        assertTrue(other("Crash S02E06 The Web of Lies 720p"))
+        // This show's own, no title, or one any show could have.
+        listOf("Crash.S02E01.Night.Shift.1080p.WEB.mkv", "Crash.S02E02.The.Long.Way.Home.2160p.mkv", "Crash.S02E12.1080p.WEB-DL.mkv", "Crash.S02.1080p.WEB-DL",
+            "Crash.S02E01.Pilot.1080p.mkv", "Crash.S02E04.Episode.4.1080p.mkv", "Crash.S02E05.Something.Unlisted.1080p.mkv", "Crash.S02E04.Heartbreak.REPACK.1080p.mkv", "S02E12.mkv")
+            .forEach { assertTrue(it, !other(it)) }
+        // A title both have is no reason to leave a file out.
+        assertTrue(!ShowTitle.namesakes("Crash.S01E03.Fallout.Boy.1080p.mkv", listOf("Fallout Boy"), listOf("Fallout Boy")))
+    }
+
     @Test fun nothingToGoBy() {
         check(ShowTitle.UNSAID, berserk, "S01E01.mkv", "Episode 1 - The Black Swordsman.mkv", "01 - The Black Swordsman.mkv", "Берсерк.mkv", "")
         assertEquals(ShowTitle.OK, ShowTitle.look("The Black Swordsman S01E01.mkv", "Berserk (1997) Complete Series 1080p", berserk).level)

@@ -70,6 +70,38 @@ object ShowTitle {
         return listOf(file, torrent).mapNotNull { one(it, q) }.minByOrNull { it.level } ?: Fit(UNSAID)
     }
 
+    /** What a file calls its episode: the words after "S02E12", up to the quality or source. Null when it doesn't say. */
+    fun episodeWords(file: String): String? {
+        val after = afterEpisode(file) ?: return null
+        return after.substring(0, stop.find(after)?.range?.first ?: after.length).trim().ifBlank { null }
+    }
+
+    private fun afterEpisode(file: String): String? {
+        val name = clean(file.replace(fileType, ""))
+        return name.substring((hasEpisode.find(name) ?: return null).range.last + 1).trim()
+    }
+
+    /** Titles any show could have, which tell nothing. */
+    private val anyShows = Regex("""(?:(?:the|series|season) )?(?:pilot|finale|premiere)|(?:episode|ep|part|chapter|day|week)(?: \w+)?|[\d ]+""")
+
+    /**
+     * Two shows with exactly the same name: a file that gives an episode title is the other one's when that's one of
+     * [theirs] (its episode titles, that season) and none of [mine]. One without an episode title can't be told apart.
+     */
+    fun namesakes(file: String, mine: List<String>, theirs: List<String>): Boolean {
+        val said = episodeWords(file) ?: return false
+        if (anyShows.matches(said)) return false
+        // Everything after it too: a title can have a word in it that looks like a source ("The Web of Lies").
+        val all = afterEpisode(file).orEmpty()
+        fun fits(title: String): Boolean {
+            val t = clean(title)
+            if (t.isBlank() || anyShows.matches(t)) return false
+            // Release names often cut a title short, or put more words after it.
+            return said == t || ((' ' in t || t.length >= 6) && "$all ".startsWith("$t ")) || (' ' in said && t.startsWith("$said "))
+        }
+        return mine.none(::fits) && theirs.any(::fits)
+    }
+
     private fun names(q: ScrapeQuery) = (listOf(q.title) + q.aliases + q.names).filter { it.isNotBlank() }.distinct()
 
     private fun one(raw: String, q: ScrapeQuery): Fit? {

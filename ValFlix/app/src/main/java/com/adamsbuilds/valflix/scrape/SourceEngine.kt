@@ -62,6 +62,8 @@ class SourceEngine(
     private val servers: com.adamsbuilds.valflix.servers.MediaServers? = null,
     /** Shows TMDb finds for a name (from a year when it's not 0), by any name they have; null when it couldn't be asked. */
     private val showsNamed: suspend (String, Int) -> List<Pair<Int, String>>? = { _, _ -> null },
+    /** A show's episode titles in a season (TMDb id, season number). */
+    private val episodeTitles: suspend (Int, Int) -> List<String> = { _, _ -> emptyList() },
     /** Whether a movie (TMDb id) is out at home yet; null when not known ([com.adamsbuilds.valflix.ui.Watchable]). */
     private val outAtHome: suspend (Int) -> Boolean? = { null },
 ) {
@@ -172,6 +174,33 @@ class SourceEngine(
     }
     private val showLock = Any()
 
+    /**
+     * Files of another show with exactly the same name ("Crash" 2008 for the later "Crash"), told by the episode title
+     * they give ([ShowTitle.namesakes]). TMDb is asked only when there's something to compare, and gets 2.5 seconds.
+     */
+    private suspend fun namesakes(found: List<Source>, q: ScrapeQuery): Set<String> {
+        val season = q.season ?: return emptySet()
+        if (q.isMovie || q.tmdbId <= 0) return emptySet()
+        val look = found.filter { (it.directUrl == null || it.urlHash != null) && it.cloud == null && it.sureTitle && ShowTitle.episodeWords(it.name) != null }
+        if (look.isEmpty()) return emptySet()
+        // Its own job, so an answer that comes too late is still there for the next search.
+        val asking = background.async {
+            runCatching {
+                val name = ShowTitle.clean(q.title)
+                val others = showsNamed(q.title, 0).orEmpty().filter { (id, title) -> id != q.tmdbId && ShowTitle.clean(title) == name }.map { it.first }.distinct().take(4)
+                if (others.isEmpty()) return@runCatching null
+                val mine = async { episodeTitles(q.tmdbId, season) }
+                val theirs = others.map { id -> async { episodeTitles(id, season) } }.flatMap { it.await() }
+                (mine.await() + q.episodeName) to theirs
+            }.getOrNull()
+        }
+        val (mine, theirs) = withTimeoutOrNull(2_500L) { asking.await() } ?: return emptySet()
+        val out = look.filter { ShowTitle.namesakes(it.name, mine, theirs) }
+        AppLog.i("search", "another show is also called ${q.title}: ${out.size} of ${look.size} with an episode title are that one's" +
+            if (out.isEmpty()) "" else " (e.g. ${out.first().name.take(70)})")
+        return out.mapTo(HashSet()) { it.hash }
+    }
+
     private val collectionName = Regex("""(?i)(?<![a-z])(collection|trilogy|duology|quadrilogy|pentalogy|saga|anthology|complete|boxset|box set|\d+\s?(movies|films))(?![a-z])""")
 
     /** A movie release whose name starts with a different title, or has a year more than one off (collections aside). */
@@ -273,6 +302,7 @@ class SourceEngine(
         }
         // Alongside the cache checks, so it holds nothing up.
         val named = async { whichShows(found, q) }
+        val sameName = async { namesakes(found, q) }
         val hashes = found.filter { !it.isDirect && it.kind == SourceKind.TORRENT }.map { it.hash }
         val nzbs = found.filter { it.kind == SourceKind.NZB }.map { it.hash }
         val nzbCached = async {
@@ -285,7 +315,9 @@ class SourceEngine(
         val usenetReady = nzbCached.await()
 
         val shows = named.await()
-        val withCache = found.map { shows[it.fit]?.let { level -> it.copy(fit = it.fit.copy(level = level)) } ?: it }.map { s ->
+        val others = sameName.await()
+        val withCache = found.map { shows[it.fit]?.let { level -> it.copy(fit = it.fit.copy(level = level)) } ?: it }
+            .map { if (it.hash in others) it.copy(fit = it.fit.copy(level = ShowTitle.OTHER)) else it }.map { s ->
             val on = if (s.kind == SourceKind.NZB) (if (s.hash in usenetReady) setOf(torbox.id) else emptySet())
             // The debrids' own checks, plus what the user's add-ons marked as cached on a linked debrid.
             else cacheMaps.filterValues { s.hash in it }.keys + s.cachedOn.filter { id -> linked.any { it.id == id } }

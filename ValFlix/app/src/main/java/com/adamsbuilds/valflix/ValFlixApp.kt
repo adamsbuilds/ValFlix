@@ -158,7 +158,7 @@ class AppGraph(context: Context) {
     }
     val sources = SourceEngine(prefs, scrapers, debrids, torbox, servers = servers, showsNamed = { name, year ->
         tmdb.searchTyped(name, com.adamsbuilds.valflix.tmdb.MediaType.TV, year)?.map { it.id to it.title }
-    }) { id ->
+    }, episodeTitles = { id, season -> tmdb.seasonAsDated(id, season).map { it.name } }) { id ->
         com.adamsbuilds.valflix.ui.Watchable.outAtHome(tmdb, prefs.filesDir, id)
     }
 }
