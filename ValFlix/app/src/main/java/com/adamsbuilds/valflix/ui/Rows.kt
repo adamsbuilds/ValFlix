@@ -206,6 +206,7 @@ object Rows {
     init {
         // The weekly check of older shows (Trakt) found next episodes: Continue Watching / Next Episode reload.
         com.adamsbuilds.valflix.accounts.Trakt.onNextFound = { invalidatePersonal() }
+        com.adamsbuilds.valflix.accounts.WeTrakr.onNextFound = { invalidatePersonal() }
     }
 
     private val personal = linkedMapOf(

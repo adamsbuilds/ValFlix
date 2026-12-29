@@ -173,4 +173,23 @@ class NextUpTest {
         assertEquals(Position.After(2, 4), NextUp.position(listOf(entry(0, 1, 100, 9), entry(2, 4, 100, 5)), emptySet(), 1))
         assertEquals(Position.After(3, 1), NextUp.position(listOf(entry(0, 1, 100, 9)), setOf("3:1"), 1))
     }
+
+    /** WeTrakr: a show you're caught up on comes back when its next episode is out, not before. */
+    @Test fun weTrakrCaughtUpShowComesBack() {
+        fun at(day: LocalDate, hour: Int) = day.atTime(hour, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val lastWeek = AirMark(1, 4, today.minusDays(8).toString())
+        val yesterday = AirMark(1, 5, today.minusDays(1).toString())
+        fun back(last: AirMark?, next: AirMark?, watched: Long) =
+            com.adamsbuilds.valflix.accounts.WeTrakr.run { outSince(newestDay(last, next, today), watched) }
+        // Out last night, last watched a week ago; also when TMDb still calls it the next one.
+        assertTrue(back(yesterday, null, at(today.minusDays(7), 21)))
+        assertTrue(back(lastWeek, yesterday, at(today.minusDays(7), 21)))
+        // Still to come: not yet.
+        assertFalse(back(lastWeek, AirMark(1, 5, today.plusDays(1).toString()), at(today.minusDays(7), 0)))
+        // Last night's already watched.
+        assertFalse(back(yesterday, null, at(today, 9)))
+        // Watched one at noon, another came out that evening.
+        assertTrue(back(yesterday, null, at(today.minusDays(1), 12)))
+        assertFalse(back(null, null, 0L))
+    }
 }

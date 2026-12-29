@@ -1,6 +1,5 @@
 package com.adamsbuilds.valflix.accounts
 
-import kotlinx.coroutines.sync.withPermit
 import com.adamsbuilds.valflix.core.AppLog
 import com.adamsbuilds.valflix.core.Http
 import com.adamsbuilds.valflix.core.HttpResult
@@ -13,7 +12,9 @@ import com.adamsbuilds.valflix.tmdb.MediaType
 import com.adamsbuilds.valflix.tmdb.Tmdb
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -23,7 +24,7 @@ import org.json.JSONObject
  * Watchlist ("Planning"), ratings and lists, all by TMDb id. (WeTrakr's recommendations aren't part of its
  * public API: they answer 403 NOT_PUBLIC, so ValFlix doesn't offer a WeTrakr Recommended row.)
  *
- * Built to WeTrakr's API docs (changelog 1.0.7):
+ * Built to WeTrakr's API docs (https://api.wetrakr.com/#/sync, changelog 1.0.7):
  * - Every request carries wetrakr-api-version: 1 and the app's client id (wetrakr-api-key). ValFlix is an
  *   app people install, so it never sends a client secret (WeTrakr's docs: only from a server).
  * - Access tokens last 7 days, refresh tokens 180 and rotate on every use; the old one stops working a
@@ -334,6 +335,8 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         /** "m:<tmdb>" or "t:<tmdb>" -> the Watchlist entry, in WeTrakr's order. */
         val planning: LinkedHashMap<String, RowEntry> = LinkedHashMap(),
         val watching: LinkedHashSet<Int> = LinkedHashSet(),
+        /** Shows put on pause at WeTrakr: a new episode doesn't bring them back. Null: not read yet. */
+        var paused: Set<Int>? = null,
         /** The journal is read from here (ISO time of the last entry applied). */
         var mark: String = "",
         /** Last activities as last applied (only the parts that matter here). */
@@ -356,6 +359,7 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         o.put("episodes", JSONObject().apply { st.episodes.forEach { (show, eps) -> put(show.toString(), JSONObject().apply { eps.forEach { (k, v) -> put(k, v) } }) } })
         o.put("planning", JSONArray().apply { st.planning.values.forEach { e -> put(JSONArray().put(if (e.type == MediaType.MOVIE) "m" else "t").put(e.tmdbId).put(e.at)) } })
         o.put("watching", JSONArray().apply { st.watching.forEach { put(it) } })
+        st.paused?.let { p -> o.put("paused", JSONArray().apply { p.forEach { put(it) } }) }
         storeFile.writeText(o.toString())
     }
 
@@ -373,6 +377,7 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
             st.planning["${p.optString(0)}:${p.optInt(1)}"] = RowEntry(t, p.optInt(1), at = p.optLong(2))
         } }
         o.optJSONArray("watching")?.let { a -> (0 until a.length()).forEach { st.watching += a.optInt(it) } }
+        o.optJSONArray("paused")?.let { a -> st.paused = (0 until a.length()).map { a.optInt(it) }.toSet() }
         if (st.mark.isBlank()) null else st
     }.getOrNull()
 
@@ -441,7 +446,7 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
 
     /** A copy to read from (the kept one changes under a reader as the journal is applied). */
     private fun Store.snapshot() = Store(
-        HashMap(movies), HashMap(episodes.mapValues { HashMap(it.value) }), LinkedHashMap(planning), LinkedHashSet(watching), mark, stamp, version,
+        HashMap(movies), HashMap(episodes.mapValues { HashMap(it.value) }), LinkedHashMap(planning), LinkedHashSet(watching), paused, mark, stamp, version,
     )
 
     /** The library as it is now (read in full only the first time), or null when WeTrakr can't be reached and nothing is kept. */
@@ -677,9 +682,15 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
                 val key = (if (kind == MediaType.MOVIE) "m:" else "t:") + id
                 if (added) st.planning[key] = RowEntry(kind, id, at = at) else st.planning.remove(key)
             }
-            "watching" -> if (type == "show") { if (id == null) return false; if (added) st.watching += id else st.watching -= id }
+            "watching" -> if (type == "show") {
+                if (id == null) return false
+                if (added) { st.watching += id; st.paused = st.paused?.minus(id) } else st.watching -= id
+            }
             // Caught up, dropped or paused: no longer "watching".
-            "waiting", "dropped", "paused" -> if (type == "show" && added && id != null) st.watching -= id
+            "waiting", "dropped", "paused" -> if (type == "show" && id != null) {
+                if (added) st.watching -= id
+                st.paused = st.paused?.let { if (category == "paused" && added) it + id else it - id }
+            }
         }
         return true
     }
@@ -702,7 +713,8 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
 
     override fun freshen() { sectionsAt = 0L }
 
-    override suspend fun activityStamp(): String? = if (linked) synced()?.let { "wetrakr:${it.version}" } else null
+    /** With the day: episodes come out overnight with nothing changed at WeTrakr, and the rows are due a look. */
+    override suspend fun activityStamp(): String? = if (linked) synced()?.let { "wetrakr:${it.version}:${java.time.LocalDate.now()}" } else null
 
     override suspend fun watchedMovieIds(): Set<Int>? = synced()?.movies?.keys?.toSet()
 
@@ -787,48 +799,89 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
 
     /**
      * The next episode of each show you're watching: the next aired one after the furthest you've seen
-     * (WeTrakr's "watching" list says which shows; the episode is worked out like everywhere else in ValFlix).
+     * (worked out like everywhere else in ValFlix). Which shows: WeTrakr's "watching" list, and any other show
+     * you've seen some of with an episode out since you last watched it. Those matter because WeTrakr takes a
+     * show off "watching" once you're caught up ("waiting": caught up, still airing; "watched" if it has ended),
+     * and its docs name no move back when an episode airs, only when you watch one. Paused and dropped shows are left alone.
      */
     private suspend fun nextEpisodes(): List<RowEntry> = coroutineScope {
         val st = synced() ?: return@coroutineScope emptyList()
         val eps = st.episodes.mapValues { HashMap(it.value) }
-        val watchingNow = st.watching.toList()
-        val shows = watchingNow.ifEmpty { eps.entries.sortedByDescending { it.value.values.maxOrNull() ?: 0L }.map { it.key } }
-            .sortedByDescending { eps[it]?.values?.maxOrNull() ?: 0L }
-        // Your 40 most recently watched shows, and any older one whose newest episode (TMDb) came out after
-        // you last watched it: a new season of a show you'd caught up on long ago.
+        fun lastOf(show: Int) = eps[show]?.values?.maxOrNull() ?: 0L
+        val watchingNow = st.watching.toSet()
+        val resting = pausedShows(st) + droppedKeys().orEmpty().mapNotNull { it.removePrefix("t:").toIntOrNull() }
+        val rest = eps.keys.filter { it !in watchingNow && it !in resting }.sortedByDescending { lastOf(it) }
         val gate = kotlinx.coroutines.sync.Semaphore(6)
-        val older = shows.drop(40).map { show ->
-            async {
-                val last = eps[show]?.values?.maxOrNull() ?: return@async null
-                val aired = lastAiredOf(show) { gate.withPermit { runCatching { tmdb.details(MediaType.TV, show) }.getOrNull() } } ?: return@async null
-                show.takeIf { aired > last }
-            }
-        }.mapNotNull { it.await() }
-        (shows.take(40) + older).map { show ->
+        // The most recent ones now; the long tail of a big history without holding the row up.
+        val back = rest.take(60).map { show -> async { if (outSince(newestOutOf(show, gate), lastOf(show))) show else null } }.mapNotNull { it.await() }
+        val tail = rest.drop(60)
+        val backOlder = tail.filter { show -> newestOut[show]?.let { (_, day) -> outSince(day, lastOf(show)) } == true }
+        checkOlder(tail.filter { (newestOut[it]?.first ?: 0L) < System.currentTimeMillis() }.associateWith { lastOf(it) })
+        val out = (watchingNow.sortedByDescending { lastOf(it) } + back + backOlder).map { show ->
             async {
                 val seen = eps[show].orEmpty()
                 val furthest = seen.keys.mapNotNull { k -> k.split(":").let { p -> p.getOrNull(0)?.toIntOrNull()?.let { s -> p.getOrNull(1)?.toIntOrNull()?.let { e -> s to e } } } }
                     .filter { it.first > 0 }.maxWithOrNull(compareBy<Pair<Int, Int>>({ it.first }, { it.second })) ?: return@async null
-                val d = runCatching { tmdb.details(MediaType.TV, show) }.getOrNull() ?: return@async null
-                val next = runCatching { NextUp.nextAired(d, { n -> tmdb.season(show, n) }, furthest.first, furthest.second) }.getOrNull() ?: return@async null
-                if ("${next.season}:${next.number}" in seen) return@async null
-                RowEntry(MediaType.TV, show, next.season, next.number, null, seen.values.maxOrNull() ?: 0L)
+                gate.withPermit {
+                    val d = runCatching { tmdb.details(MediaType.TV, show) }.getOrNull() ?: return@withPermit null
+                    val next = runCatching { NextUp.nextAired(d, { n -> tmdb.season(show, n) }, furthest.first, furthest.second) }.getOrNull() ?: return@withPermit null
+                    if ("${next.season}:${next.number}" in seen) return@withPermit null
+                    RowEntry(MediaType.TV, show, next.season, next.number, null, lastOf(show))
+                }
             }
         }.mapNotNull { it.await() }
+        val line = "next episodes: ${out.size} · ${watchingNow.size} watching, ${back.size + backOlder.size} of ${rest.size} others with an episode out since, ${resting.size} paused or dropped"
+        if (line != loggedNext) { loggedNext = line; AppLog.i("wetrakr", line) }
+        out
     }
 
-    /** Each older show's newest aired episode (as ms, start of its air day), worked out at most every 12 hours. */
-    private val lastAired = java.util.concurrent.ConcurrentHashMap<Int, Pair<Long, Long?>>()
+    @Volatile private var loggedNext = ""
+    @Volatile private var pausedTriedAt = 0L
 
-    private suspend fun lastAiredOf(show: Int, details: suspend () -> com.adamsbuilds.valflix.tmdb.Details?): Long? {
-        lastAired[show]?.let { (at, v) -> if (System.currentTimeMillis() - at < 12 * 3_600_000L) return v }
-        val d = details() ?: return null
-        val v = d.lastAired?.airDate?.takeIf { it.isNotBlank() }?.let {
-            runCatching { java.time.LocalDate.parse(it).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli() }.getOrNull()
+    /** Your paused shows ("on hold", a list only you change): read once (the journal keeps them current after that). */
+    private suspend fun pausedShows(st: Store): Set<Int> {
+        st.paused?.let { return it }
+        if (System.currentTimeMillis() - pausedTriedAt < 12 * 3_600_000L) return emptySet()
+        pausedTriedAt = System.currentTimeMillis()
+        val rows = compact("sync/tracking/paused/shows")
+        if (rows == null) { AppLog.w("wetrakr", "your paused shows couldn't be read: a new episode may bring one back"); return emptySet() }
+        val ids = rows.mapNotNull { tmdbOf(it) }.toSet()
+        AppLog.i("wetrakr", "paused shows read: ${ids.size}")
+        storeLock.withLock { store?.let { it.paused = ids; saveStore(it) } }
+        return ids
+    }
+
+    /** Each show's newest episode out (its day), and until when that's good: 12 hours, or its next episode's day. */
+    private val newestOut = java.util.concurrent.ConcurrentHashMap<Int, Pair<Long, java.time.LocalDate?>>()
+
+    private suspend fun newestOutOf(show: Int, gate: kotlinx.coroutines.sync.Semaphore): java.time.LocalDate? {
+        val now = System.currentTimeMillis()
+        newestOut[show]?.let { (until, day) -> if (now < until) return day }
+        val d = gate.withPermit { runCatching { tmdb.details(MediaType.TV, show) }.getOrNull() } ?: return null
+        val day = newestDay(d.lastAired, d.nextAiring, java.time.LocalDate.now())
+        val nextAt = dayOf(d.nextAiring)?.let { startOf(it) } ?: Long.MAX_VALUE
+        newestOut[show] = (if (nextAt > now) minOf(now + 12 * 3_600_000L, nextAt) else now + 3_600_000L) to day
+        return day
+    }
+
+    private val olderScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+    private val olderBusy = java.util.concurrent.atomic.AtomicBoolean()
+
+    /** Shows watched longer ago ([last]: when), looked up quietly; the rows are drawn again if one has something new. */
+    private fun checkOlder(last: Map<Int, Long>) {
+        if (last.isEmpty() || !olderBusy.compareAndSet(false, true)) return
+        olderScope.launch {
+            try {
+                val gate = kotlinx.coroutines.sync.Semaphore(3)
+                var found = 0
+                for (some in last.entries.chunked(12)) {
+                    val new: List<Boolean> = coroutineScope { some.map { e -> async { outSince(newestOutOf(e.key, gate), e.value) } }.map { it.await() } }
+                    found += new.count { it }
+                }
+                AppLog.i("wetrakr", "older shows looked up: ${last.size}, $found with an episode out since")
+                if (found > 0) onNextFound?.let { cb -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { runCatching { cb() } } }
+            } finally { olderBusy.set(false) }
         }
-        lastAired[show] = System.currentTimeMillis() to v
-        return v
     }
 
     /** The Watchlist: WeTrakr's "Planning" list, in WeTrakr's order. */
@@ -1286,6 +1339,24 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
     }
 
     companion object {
+        /** Told when the quiet look at older shows found one with a new episode: the rows are due again. */
+        @Volatile var onNextFound: (() -> Unit)? = null
+
+        private fun dayOf(m: com.adamsbuilds.valflix.tmdb.AirMark?) =
+            m?.airDate?.takeIf { it.isNotBlank() }?.let { runCatching { java.time.LocalDate.parse(it.take(10)) }.getOrNull() }
+
+        private fun startOf(day: java.time.LocalDate) = day.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+        /** The day of the newest episode out: TMDb's "next" one counts from its own day (TMDb can be slow to move it over). */
+        internal fun newestDay(last: com.adamsbuilds.valflix.tmdb.AirMark?, next: com.adamsbuilds.valflix.tmdb.AirMark?, today: java.time.LocalDate): java.time.LocalDate? =
+            dayOf(next)?.takeIf { !it.isAfter(today) } ?: dayOf(last)
+
+        /**
+         * Could an episode of [day] have come out after you last watched ([last])? The whole day counts: watching
+         * one at noon doesn't rule out that evening's.
+         */
+        internal fun outSince(day: java.time.LocalDate?, last: Long): Boolean = day != null && startOf(day.plusDays(1)) > last
+
         /** The id prefix of a public list (someone else's, from Search): "public-123". */
         const val PUBLIC = "public-"
         private const val DAY = 24 * 60 * 60_000L
