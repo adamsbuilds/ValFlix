@@ -809,7 +809,8 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
         val eps = st.episodes.mapValues { HashMap(it.value) }
         fun lastOf(show: Int) = eps[show]?.values?.maxOrNull() ?: 0L
         val watchingNow = st.watching.toSet()
-        val resting = pausedShows(st) + droppedKeys().orEmpty().mapNotNull { it.removePrefix("t:").toIntOrNull() }
+        val paused = pausedShows(st)
+        val resting = paused + droppedKeys().orEmpty().mapNotNull { it.removePrefix("t:").toIntOrNull() }
         val rest = eps.keys.filter { it !in watchingNow && it !in resting }.sortedByDescending { lastOf(it) }
         val gate = kotlinx.coroutines.sync.Semaphore(6)
         // The most recent ones now; the long tail of a big history without holding the row up.
@@ -822,34 +823,53 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
                 val seen = eps[show].orEmpty()
                 val furthest = seen.keys.mapNotNull { k -> k.split(":").let { p -> p.getOrNull(0)?.toIntOrNull()?.let { s -> p.getOrNull(1)?.toIntOrNull()?.let { e -> s to e } } } }
                     .filter { it.first > 0 }.maxWithOrNull(compareBy<Pair<Int, Int>>({ it.first }, { it.second })) ?: return@async null
+                // Nothing watched in it since it was worked out, and the same day: still so (TMDb's answers are kept an hour too).
+                val sig = "${seen.size}|${lastOf(show)}|${java.time.LocalDate.now()}"
+                nextHeld[show]?.let { (was, at, e) -> if (was == sig && System.currentTimeMillis() - at < 3_600_000L) return@async e }
                 gate.withPermit {
                     val d = runCatching { tmdb.details(MediaType.TV, show) }.getOrNull() ?: return@withPermit null
-                    val next = runCatching { NextUp.nextAired(d, { n -> tmdb.season(show, n) }, furthest.first, furthest.second) }.getOrNull() ?: return@withPermit null
-                    if ("${next.season}:${next.number}" in seen) return@withPermit null
-                    RowEntry(MediaType.TV, show, next.season, next.number, null, lastOf(show))
+                    var unread = false
+                    val found = runCatching { NextUp.nextAired(d, { n -> tmdb.season(show, n).also { if (it.isEmpty()) unread = true } }, furthest.first, furthest.second) }
+                    if (found.isFailure) return@withPermit null
+                    val entry = found.getOrNull()?.takeIf { "${it.season}:${it.number}" !in seen }
+                        ?.let { RowEntry(MediaType.TV, show, it.season, it.number, null, lastOf(show)) }
+                    // A season that came back empty may be TMDb not answering, not you being caught up: asked again next time.
+                    if (entry != null || !unread) nextHeld[show] = Triple(sig, System.currentTimeMillis(), entry)
+                    entry
                 }
             }
         }.mapNotNull { it.await() }
-        val line = "next episodes: ${out.size} · ${watchingNow.size} watching, ${back.size + backOlder.size} of ${rest.size} others with an episode out since, ${resting.size} paused or dropped"
+        val others = (back + backOlder).toSet()
+        val came = out.filter { it.tmdbId in others }
+        val line = "next episodes: ${out.size} · ${watchingNow.size} watching, ${others.size} of ${rest.size} others with an episode out since, " +
+            "${paused.size} paused, ${(resting - paused).size} dropped" +
+            if (came.isEmpty()) "" else " · brought back: " + came.take(12).joinToString { "${it.tmdbId} S${it.season}E${it.episode}" }
         if (line != loggedNext) { loggedNext = line; AppLog.i("wetrakr", line) }
         out
     }
 
     @Volatile private var loggedNext = ""
     @Volatile private var pausedTriedAt = 0L
+    /** Each show's next episode as last worked out: what you'd watched and the day, when, and the episode (null: none). */
+    private val nextHeld = java.util.concurrent.ConcurrentHashMap<Int, Triple<String, Long, RowEntry?>>()
 
     /** Your paused shows ("on hold", a list only you change): read once (the journal keeps them current after that). */
-    private suspend fun pausedShows(st: Store): Set<Int> {
-        st.paused?.let { return it }
-        if (System.currentTimeMillis() - pausedTriedAt < 12 * 3_600_000L) return emptySet()
-        pausedTriedAt = System.currentTimeMillis()
-        val rows = compact("sync/tracking/paused/shows")
-        if (rows == null) { AppLog.w("wetrakr", "your paused shows couldn't be read: a new episode may bring one back"); return emptySet() }
-        val ids = rows.mapNotNull { tmdbOf(it) }.toSet()
-        AppLog.i("wetrakr", "paused shows read: ${ids.size}")
-        storeLock.withLock { store?.let { it.paused = ids; saveStore(it) } }
-        return ids
+    private suspend fun pausedShows(st: Store): Set<Int> = st.paused ?: pausedLock.withLock {
+        // Rows asking at the same moment share one read, and leaving the page doesn't cut it short.
+        store?.paused?.let { return@withLock it }
+        if (System.currentTimeMillis() - pausedTriedAt < 60 * 60_000L) return@withLock emptySet()
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            val rows = compact("sync/tracking/paused/shows")
+            pausedTriedAt = System.currentTimeMillis()
+            if (rows == null) { AppLog.w("wetrakr", "your paused shows couldn't be read: a new episode may bring one back"); return@withContext emptySet() }
+            val ids = rows.mapNotNull { tmdbOf(it) }.toSet()
+            AppLog.i("wetrakr", "paused shows read: ${ids.size}")
+            storeLock.withLock { store?.let { it.paused = ids; saveStore(it) } }
+            ids
+        }
     }
+
+    private val pausedLock = kotlinx.coroutines.sync.Mutex()
 
     /** Each show's newest episode out (its day), and until when that's good: 12 hours, or its next episode's day. */
     private val newestOut = java.util.concurrent.ConcurrentHashMap<Int, Pair<Long, java.time.LocalDate?>>()

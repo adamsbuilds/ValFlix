@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.1.143",
+    "date": "2026-12-28",
+    "notes": [
+      "WeTrakr: a show you're caught up on now comes back to Continue Watching and Next Episode when a new episode or season comes out",
+      "WeTrakr: shows you've paused or dropped stay out of those rows",
+      "WeTrakr: those rows refresh when the day changes, so a TV left on overnight picks up new episodes"
+    ]
+  },
+  {
     "version": "0.1.142",
     "date": "2026-12-28",
     "notes": [
