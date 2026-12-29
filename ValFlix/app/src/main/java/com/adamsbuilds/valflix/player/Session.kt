@@ -62,6 +62,11 @@ object PlaybackSession {
     /** Where the last played source for this title is remembered (Settings › Resume with the same source). */
     @Volatile var rememberKey: String? = null
 
+    /** What's playing was started for you (Autoplay, the next episode), so if it stops working the next copy may be too. */
+    @Volatile var auto: Boolean = false
+    /** Where the last play got to, for the next copy picked. */
+    @Volatile var spot: ResumeSpot? = null
+
     /** The player closed because you pressed Back (not a failure or another episode). */
     @Volatile var closedByBack: Boolean = false
 

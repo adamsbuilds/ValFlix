@@ -21,6 +21,8 @@ data class PlayRequest(
     val startOver: Boolean = false,
     /** Resume point from a linked account (percent), used when ValFlix has no exact position. */
     val resumePercent: Float? = null,
+    /** Where the last copy got to just now: goes before any other resume point. */
+    val resumeMs: Long? = null,
 )
 
 /** What happened to the last link handed to the built-in player (read by the sources screen). */
@@ -43,6 +45,7 @@ object Playback {
             putExtra("autoplay", req.autoplay)
             putExtra("startOver", req.startOver)
             req.resumePercent?.let { putExtra("resumePct", it) }
+            req.resumeMs?.let { putExtra("resumeMs", it) }
         }
         context.startActivity(i)
     }

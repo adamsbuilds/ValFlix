@@ -156,6 +156,9 @@ fun SourcesScreen(
         mutableStateOf(((graph.prefs.autoplay && !choose) || autoStart || resumeFrom != null) && playCloud == null)
     }
 
+    // Since when this page has been open: what's played from it is where the next copy picked carries on.
+    val opened = remember(details, episode) { System.currentTimeMillis() }
+
     fun rememberPlayed(src: Source) = graph.prefs.set(rememberKey, com.adamsbuilds.valflix.scrape.SavedSource.write(src))
     fun remembered(all: List<Source>): Source? {
         val saved = com.adamsbuilds.valflix.scrape.SavedSource.read(graph.prefs.str(rememberKey)) ?: return null
@@ -180,9 +183,12 @@ fun SourcesScreen(
         PlaybackSession.playingHash = src?.key
         PlaybackSession.rememberKey = rememberKey
         PlaybackSession.closedByBack = false
+        PlaybackSession.auto = startedAutomatically && ((graph.prefs.autoplay && !choose) || autoStart)
+        // The resume point this page was opened with is old once something's been played from it.
+        val spot = PlaybackSession.spot?.takeIf { it.carriesOn(graph.prefs.progressKey(item.id, episode?.season, episode?.number), opened, startOver) }
         val req = PlayRequest(
             url, item.title, subtitle, item.type, item.id, episode?.season, episode?.number, meta,
-            autoplay = auto, startOver = startOver, resumePercent = resumePercent,
+            autoplay = auto, startOver = startOver && spot == null, resumePercent = resumePercent, resumeMs = spot?.pos,
         )
         PlaybackSession.pending = null
         PlaybackSession.start(graph, details, episode)
@@ -216,7 +222,7 @@ fun SourcesScreen(
         // Autoplay's own limits (quality, size); the list keeps everything else.
         // One that might be another show isn't played by itself while there are sure ones.
         val sure = playable.any { !it.isDirect && it.sureTitle }
-        val candidates = engine.fullerPacksFirst(playable.filter { engine.fitsAutoplay(it, q) && (!sure || it.sureTitle) }, q)
+        val candidates = engine.autoplayOrder(playable, q)
         if (candidates.isEmpty() && playable.isNotEmpty() && result?.partial != true) {
             autoIndex = -1
             tvStatic = false

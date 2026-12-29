@@ -70,6 +70,8 @@ private const val SKIP_SHOW_MS = 10_000L
 
 /** How long a picked source gets to start before ValFlix stops waiting for it. */
 private const val SWITCH_WAIT_MS = 45_000L
+/** How many copies are tried in a row, when the one playing stops working, before it's left to you. */
+private const val MOVES = 5
 
 class PlayerActivity : ComponentActivity() {
     /** The player in use: the normal one (ExoPlayer) or the backup one ([MpvPlayer]). */
@@ -114,6 +116,17 @@ class PlayerActivity : ComponentActivity() {
      */
     private var lastPos = 0L
     private var lastDur = 0L
+    /** The resume point there was when this opened (ms, or a percent from an account), and how long this has really played. */
+    private var knownMs = 0L
+    private var knownPct = 0f
+    private var playedMs = 0L
+    // Moving on after a copy stopped working partway: the ones that did, how many were tried in a row, the one starting now.
+    private val deadCopies = HashSet<String>()
+    private var moves = 0
+    private var movingTo: com.adamsbuilds.valflix.scrape.Source? = null
+    /** A copy stopped for good and Sources is up: nothing's loaded until another one is picked. */
+    private var stoppedHere = false
+    private var reportedPos = -1L
     /** The debrid service the playing link came from. */
     private var playingVia: String? = null
     /** How far the audio fallbacks have gone on this file (see [recoverAudio]). */
@@ -313,16 +326,23 @@ class PlayerActivity : ComponentActivity() {
     /** Lets go of the video while ValFlix is in the background: its memory, its connection, and the TV's decoder, which another app may need. */
     private fun park(why: String) {
         val exo = exoPlayer ?: return
-        if (!away || parked || castTarget != null) return
+        if (!away || parked || castTarget != null || stoppedHere) return
         parked = true
         AppLog.i("player", "in the background: let go of the video at ${formatMs(lastPos)} ($why)")
+        // In case ValFlix is closed while away.
+        reportNow()
+        exo.stop()
+    }
+
+    /**
+     * Saves the spot and tells your accounts now, with the player staying open. Near the end it counts as watched, and
+     * that's only said once.
+     */
+    private fun reportNow() {
         saveProgress()
-        // Your accounts get the spot now, in case ValFlix is closed while away. Near the end it counts as
-        // watched, and that's only said once.
         val watched = spot()?.let { (p, d) -> d > 0 && p >= d * 0.8 } == true
         reportWatch()
         if (!watched) { reported = false; liveSent = null }
-        exo.stop()
     }
 
     /** Replaced by a newer player while still open underneath it: closed without saving its spot or reporting it. */
@@ -469,7 +489,16 @@ class PlayerActivity : ComponentActivity() {
         // ValFlix's own saved position only while it's the watch provider (a service's comes in as resumePct).
         val ownPoint = if (tmdbId < 0) graph.prefs.str("cloudpos.$tmdbId").split("|").let { p -> p.getOrNull(0)?.toLongOrNull()?.let { it to (p.getOrNull(1)?.toLongOrNull() ?: 0L) } }
         else if (graph.providers.showsLocalProgress) graph.prefs.getProgress(progressKey) else null
-        if (!trailer && !startOver) ownPoint?.let { (pos, dur) ->
+        // Another copy of what was just playing: from where that one got to, whatever the accounts had before it.
+        val carried = intent.getLongExtra("resumeMs", -1L)
+        val pct = intent.getFloatExtra("resumePct", -1f)
+        knownMs = when {
+            carried >= 0 -> carried
+            pct in 2f..92f -> 0L
+            else -> graph.prefs.getProgress(progressKey)?.takeIf { (p, d) -> d > 0 && p < d * ResumeSpot.DONE }?.first ?: 0L
+        }
+        knownPct = if (carried < 0 && pct in 2f..92f) pct else 0f
+        if (!trailer && !startOver) (if (carried >= 0) carried to 0L else ownPoint)?.let { (pos, dur) ->
             if (pos > 60_000 && (dur <= 0 || pos.toDouble() / dur < 0.92)) {
                 exo.seekTo(pos)
                 resumed = true
@@ -477,7 +506,7 @@ class PlayerActivity : ComponentActivity() {
             }
         }
         // A resume point from Trakt/Simkl is a percent, so it's applied once the length is known.
-        var pendingPercent = intent.getFloatExtra("resumePct", -1f).takeIf { !trailer && !startOver && !resumed && it in 2f..92f }
+        var pendingPercent = pct.takeIf { !trailer && !startOver && !resumed && carried < 0 && it in 2f..92f }
 
         playerListener = object : Player.Listener {
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
@@ -502,6 +531,11 @@ class PlayerActivity : ComponentActivity() {
                     PlaybackEvents.lastStartedUrl = playUrl
                     startedUrl = playUrl
                     switchBack?.let { switched(it) }
+                    movingTo?.let { m ->
+                        movingTo = null
+                        AppLog.i("player", "carrying on with ${m.name.take(80)}")
+                        PlaybackSession.rememberKey?.let { graph.prefs.set(it, com.adamsbuilds.valflix.scrape.SavedSource.write(m)) }
+                    }
                 }
                 val pct = pendingPercent
                 if (state == Player.STATE_READY && pct != null && cur().duration > 0) {
@@ -510,7 +544,7 @@ class PlayerActivity : ComponentActivity() {
                     cur().seekTo(pos)
                     Toast.makeText(this@PlayerActivity, "Resuming from ${formatMs(pos)}", Toast.LENGTH_SHORT).show()
                 }
-                osd.buffering = state == Player.STATE_BUFFERING || state == Player.STATE_IDLE
+                osd.buffering = state == Player.STATE_BUFFERING || state == Player.STATE_IDLE && !stoppedHere
                 if (state == Player.STATE_READY && !segmentsAsked && cur().duration > 0) loadSegments(cur().duration)
                 if (state == Player.STATE_READY && !guideAsked) showContentGuide()
                 if (state == Player.STATE_ENDED) {
@@ -586,6 +620,7 @@ class PlayerActivity : ComponentActivity() {
                     // The TV can't decode it: the backup player (mpv) can, in software.
                     if (!tooHeavy && switchToMpv("$codec video (${f.width}x${f.height})")) return
                     if (revertSwitch("$codec video")) return
+                    if (movingTo != null && copyDied("$codec video")) return
                     Toast.makeText(this@PlayerActivity, "This device can't play $codec video. Skipping this source.", Toast.LENGTH_LONG).show()
                     tryAnotherSource()
                     return
@@ -627,6 +662,8 @@ class PlayerActivity : ComponentActivity() {
                 if (revertSwitch(error.errorCodeName)) return
                 // The connection dropped after it was playing: reconnect, or get a fresh link, and carry on.
                 if (!trailer && startedUrl == playUrl && recover(error)) return
+                // It had been playing: your place is kept, and another copy carries on from it.
+                if (copyDied(error.errorCodeName)) return
                 PlaybackEvents.lastFailedUrl = playUrl
                 if (autoplay && playUrl == firstUrl && startedUrl != playUrl) {
                     finish()
@@ -939,7 +976,7 @@ class PlayerActivity : ComponentActivity() {
     private fun press(b: OsdButton) {
         val p = player ?: return
         when (b) {
-            OsdButton.PLAY -> if (p.isPlaying) p.pause() else { if (p.playbackState == Player.STATE_ENDED) p.seekTo(0); p.play() }
+            OsdButton.PLAY -> if (stoppedHere) openSources() else if (p.isPlaying) p.pause() else { if (p.playbackState == Player.STATE_ENDED) p.seekTo(0); p.play() }
             OsdButton.EPISODES -> openEpisodes()
             OsdButton.SOURCES -> openSources()
             OsdButton.AUDIO -> openTracks(0)
@@ -959,17 +996,24 @@ class PlayerActivity : ComponentActivity() {
         osd.position = p.currentPosition
         osd.duration = p.duration.coerceAtLeast(0)
         if (p.duration > 0 && wasReady) { lastPos = p.currentPosition; lastDur = p.duration }
+        if (p.isPlaying) playedMs += elapsed.coerceIn(0L, 1_000L)
         osd.buffered = p.bufferedPosition
         osd.playing = p.isPlaying
         // A minute of smooth playback after reconnecting: the next drop gets its two tries again.
         if (recoveries > 0 && p.isPlaying && now - recoveredAt > 60_000) recoveries = 0
+        if (moves > 0 && movingTo == null && p.isPlaying && now - switchAt > 60_000) moves = 0
         if (osd.visible && p.isPlaying && osd.scrubTo == null && now > hideAt && !osd.tracksOpen && !osd.episodesOpen && !osd.sourcesOpen && !osd.subsOpen && !osd.infoOpen) hideOsd()
         if (osd.infoOpen && now - infoAt >= 1000) { infoAt = now; osd.info = buildInfo() }
+        // Waiting for another copy to be picked: nothing's playing to look after.
+        if (stoppedHere) return
         stillStalled(p, now)
         if (p is ExoPlayer && stuckWithData(p, now)) return
         // A picked source that hasn't even got as far as its length in 45 s isn't going to start.
         if (switchBack != null && p is ExoPlayer && now - switchAt > SWITCH_WAIT_MS && p.duration == C.TIME_UNSET && p.playerError == null) {
             if (revertSwitch("nothing came in for ${SWITCH_WAIT_MS / 1000} s")) return
+        }
+        if (movingTo != null && !recovering && p is ExoPlayer && now - switchAt > SWITCH_WAIT_MS && p.duration == C.TIME_UNSET && p.playerError == null) {
+            if (copyDied("nothing came in for ${SWITCH_WAIT_MS / 1000} s")) return
         }
         if (trailer) return
         // Waiting for an answer: the credits behind it would bring the next-episode card straight back.
@@ -1602,7 +1646,8 @@ class PlayerActivity : ComponentActivity() {
             KeyEvent.KEYCODE_DPAD_UP -> osd.srcIndex = (osd.srcIndex - 1).coerceAtLeast(0)
             KeyEvent.KEYCODE_DPAD_DOWN -> osd.srcIndex = (osd.srcIndex + 1).coerceAtMost((osd.srcList.size - 1).coerceAtLeast(0))
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> switchSource(osd.srcIndex)
-            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> { osd.sourcesOpen = false; showOsd(Zone.BUTTONS) }
+            // Nothing's loaded behind it when the last copy stopped working: Back leaves.
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> if (stoppedHere) closeByBack() else { osd.sourcesOpen = false; showOsd(Zone.BUTTONS) }
             else -> return false
         }
         return true
@@ -1641,17 +1686,20 @@ class PlayerActivity : ComponentActivity() {
                 if (exo != null) Toast.makeText(this@PlayerActivity, "That source wouldn't play. Pick another.", Toast.LENGTH_LONG).show()
                 return@launch
             }
-            val pos = exo.currentPosition
+            // One that stopped (or never got going) can't say where it was: the last point known can.
+            val pos = if (lastDur > 0 && (stoppedHere || !wasReady)) lastPos else exo.currentPosition
             saveProgress()
             AppLog.i("player", "switching source to ${src.name.take(80)} at ${formatMs(pos)}")
             // The one playing now had stopped (failed, or stuck with nothing coming in): if the new
             // one won't play either, there's nothing to go back to.
-            val oldDead = exo.playerError != null || startedUrl != playUrl ||
+            val oldDead = stoppedHere || exo.playerError != null || startedUrl != playUrl ||
                 (exo.playbackState == Player.STATE_BUFFERING && stallSince > 0L && System.currentTimeMillis() - stallSince > 10_000)
             switchBack = SwitchBack(playUrl, PlaybackSession.playingHash, pos, before, src, playingVia, oldDead)
             switchAt = System.currentTimeMillis()
             playingVia = r.second
             PlaybackSession.playingHash = src.key
+            // You chose this one: if it stops working too, the next is yours to choose as well.
+            PlaybackSession.auto = false
             osd.sourcesOpen = false
             loadUrl(if (exo is MpvPlayer) backToNormal(exo, r.first) else exo, r.first, pos, fresh = true)
         }
@@ -1696,11 +1744,9 @@ class PlayerActivity : ComponentActivity() {
             // The old one had stopped as well: stay put, at the same point, and offer the list again
             // (the old one included, in case its server is back).
             AppLog.w("player", "switched source didn't play ($why); the previous one had stopped too, so Sources is shown again")
-            PlaybackSession.playingHash = null
-            if (exo is ExoPlayer) { exo.stop(); exo.seekTo(b.pos) }
-            osd.sourcesOpen = true
-            showOsd()
-            Toast.makeText(this, "That source wouldn't play either. Pick another.", Toast.LENGTH_LONG).show()
+            if (offerSources("That source wouldn't play either. Pick another.", b.pos)) return true
+            Toast.makeText(this, "That source wouldn't play either, and there are no others.", Toast.LENGTH_LONG).show()
+            finish()
             return true
         }
         PlaybackSession.playingHash = b.hash
@@ -1708,6 +1754,95 @@ class PlayerActivity : ComponentActivity() {
         loadUrl(exo, b.url, b.pos, fresh = true)
         Toast.makeText(this, "That source wouldn't play, so you're back on the one you were watching.", Toast.LENGTH_LONG).show()
         return true
+    }
+
+    /**
+     * The copy that was playing stopped, and trying it again didn't help. Your place is saved and sent to your accounts
+     * right away. Then, if Autoplay started it, the next copy it would pick carries on from the same point (up to
+     * [MOVES] in a row); if you picked it, Sources opens for you to choose. False when nothing had played yet, or
+     * there's no other copy.
+     */
+    private fun copyDied(why: String): Boolean {
+        if (trailer || lastDur <= 0 || castTarget != null || isFinishing) return false
+        val hash = PlaybackSession.playingHash
+        AppLog.w("player", "this copy stopped for good at ${formatMs(lastPos)} ($why)" + if (PlaybackSession.auto) ", moving on" else "")
+        hash?.let { deadCopies += it }
+        movingTo = null
+        wasReady = false
+        reportNow()
+        if (PlaybackSession.auto && moves < MOVES) { nextCopy(hash); return true }
+        return offerSources(stoppedWords(hash), lastPos)
+    }
+
+    private fun stoppedWords(hash: String?): String = "This copy stopped working. Your place is saved, so pick another to carry on."
+
+    /** The next copy Autoplay would pick, from the same point. */
+    private fun nextCopy(after: String?) {
+        val q = PlaybackSession.query
+        recovering = true
+        player?.let { if (it is ExoPlayer) it.stop() else it.pause() }
+        osd.buffering = true
+        Toast.makeText(this, "This copy stopped working. Trying the next one…", Toast.LENGTH_SHORT).show()
+        scope.launch {
+            val engine = graph.sources
+            val left = if (q == null) emptyList() else engine.autoplayOrder(PlaybackSession.sources.map { engine.withSizes(it, q) }, q).filter { it.key !in deadCopies }
+            for (src in left) {
+                if (q == null || moves >= MOVES) break
+                val max = engine.sizeToCheck(src, q)
+                val r = engine.resolve(if (max > 0) src.copy(maxGb = max) else src, q)
+                if (r == null) {
+                    deadCopies += src.key
+                    // Only over your size limit: nothing failed.
+                    if (!(max > 0 && com.adamsbuilds.valflix.debrid.FilePick.overLimit)) moves++
+                    continue
+                }
+                moves++
+                val p = player ?: return@launch
+                PlaybackSession.playingHash = src.key
+                playingVia = r.second
+                movingTo = src
+                switchAt = System.currentTimeMillis()
+                recoveries = 0
+                recovering = false
+                // Home was pressed meanwhile: it waits, paused.
+                if (away) stayPaused = true
+                loadUrl(if (p is MpvPlayer) backToNormal(p, r.first) else p, r.first, lastPos, fresh = true)
+                return@launch
+            }
+            recovering = false
+            if (!offerSources(if (moves > 0) "The next ones wouldn't play either. Your place is saved, so pick one to carry on." else stoppedWords(after), lastPos)) {
+                Toast.makeText(this@PlayerActivity, "This copy stopped working, and there are no others to try. Your place is saved.", Toast.LENGTH_LONG).show()
+                finish()
+            }
+        }
+    }
+
+    /** Sources, over a player with nothing loaded: what's picked there carries on from [pos]. False when there's nothing to pick. */
+    private fun offerSources(words: String, pos: Long): Boolean {
+        val exo = player ?: return false
+        if (PlaybackSession.sources.isEmpty() || PlaybackSession.query == null) return false
+        val was = PlaybackSession.sources.indexOfFirst { it.key == PlaybackSession.playingHash }
+        // None is playing, so the last one can be picked again too, in case its server is back.
+        PlaybackSession.playingHash = null
+        stoppedHere = true
+        movingTo = null
+        if (exo is ExoPlayer) { exo.stop(); exo.seekTo(pos) } else exo.pause()
+        osd.loading = null
+        osd.nextCard = null
+        openSources()
+        osd.srcIndex = (was + 1).coerceIn(0, osd.srcList.size - 1)
+        showOsd()
+        osd.buffering = false
+        Toast.makeText(this, words, Toast.LENGTH_LONG).show()
+        return true
+    }
+
+    /** The end of the line for a link: another copy if this had been playing, else back to the source page. */
+    private fun giveUp(why: String) {
+        if (copyDied(why)) return
+        PlaybackEvents.lastFailedUrl = playUrl
+        Toast.makeText(this, "Playback failed ($why). Try another source or an external player.", Toast.LENGTH_LONG).show()
+        finish()
     }
 
     /** Set once the current source has been retried through another debrid after failing to start. */
@@ -1737,13 +1872,12 @@ class PlayerActivity : ComponentActivity() {
             val r = graph.sources.resolve(src, q, avoid = failedVia)
             val p = player
             if (r == null || r.second == failedVia || p == null) {
-                PlaybackEvents.lastFailedUrl = playUrl
-                Toast.makeText(this@PlayerActivity, "Playback failed (${error.errorCodeName}). Try another source or an external player.", Toast.LENGTH_LONG).show()
-                finish()
+                giveUp(error.errorCodeName)
                 return@launch
             }
             playingVia = r.second
-            loadUrl(p, r.first, 0L, fresh = false)
+            // Where it was going to start: the last copy's point, or the resume point.
+            loadUrl(p, r.first, if (lastDur > 0) lastPos else p.currentPosition, fresh = false)
         }
         return true
     }
@@ -1790,9 +1924,7 @@ class PlayerActivity : ComponentActivity() {
             if (r != null) playingVia = r.second
             val p = player ?: return@launch
             if (r == null) {
-                PlaybackEvents.lastFailedUrl = playUrl
-                Toast.makeText(this@PlayerActivity, "Playback failed (${error.errorCodeName}). Try another source or an external player.", Toast.LENGTH_LONG).show()
-                finish()
+                giveUp(error.errorCodeName)
                 return@launch
             }
             loadUrl(p, r.first, pos, fresh = false)
@@ -1892,6 +2024,7 @@ class PlayerActivity : ComponentActivity() {
     private fun loadUrl(exo: Player, url: String, pos: Long, fresh: Boolean) {
         // Another file gets its own try through another debrid.
         if (fresh) startRetried = false
+        stoppedHere = false
         audioInits = 0
         firstReadyAt = 0L
         lastLoadAt = System.currentTimeMillis()
@@ -2915,9 +3048,15 @@ class PlayerActivity : ComponentActivity() {
     private fun isFinished(pos: Long, dur: Long): Boolean =
         dur > 5 * 60_000 && (pos >= creditsAt(dur) || pos >= dur * 0.9)
 
+    /** Not behind the spot there was, until this has played a while ([ResumeSpot.keep]). Casting's clock isn't this one. */
+    private fun kept(pos: Long, dur: Long): Long =
+        if (castTarget != null) pos else ResumeSpot.keep(pos, dur, if (knownMs > 0) knownMs else (dur * knownPct / 100f).toLong(), playedMs)
+
     private fun saveProgress() {
         if (trailer || superseded) return
-        val (pos, dur) = spot() ?: return
+        val (at, dur) = spot() ?: return
+        val pos = kept(at, dur)
+        PlaybackSession.spot = ResumeSpot(progressKey, if (isFinished(pos, dur)) dur else pos, dur, System.currentTimeMillis())
         // An unmatched cloud file keeps its own resume point, apart from your titles' progress.
         if (tmdbId < 0) { graph.prefs.set("cloudpos.$tmdbId", if (isFinished(pos, dur)) "" else "$pos|$dur"); return }
         // Finished: saved as the end, so Next Episode moves on to the next one.
@@ -2967,8 +3106,12 @@ class PlayerActivity : ComponentActivity() {
     private fun reportWatch() {
         // Unmatched cloud files (negative ids) aren't a title any service knows.
         if (reported || trailer || tmdbId < 0 || superseded) return
-        val (pos, dur) = spot() ?: return
+        val (at, dur) = spot() ?: return
+        val pos = kept(at, dur)
         reported = true
+        // Said already (when the copy stopped), and nothing's played since.
+        if (pos == reportedPos && liveSent == null) return
+        reportedPos = pos
         liveJob?.cancel()
         // Stopped at the credits: sent as fully watched, so the watch provider marks it watched too.
         val pct = if (isFinished(pos, dur)) 100.0 else pos * 100.0 / dur
@@ -3050,7 +3193,7 @@ class PlayerActivity : ComponentActivity() {
         // Media keys work the same everywhere.
         when (code) {
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> { press(OsdButton.PLAY); showOsd(); return }
-            KeyEvent.KEYCODE_MEDIA_PLAY -> { p.play(); return }
+            KeyEvent.KEYCODE_MEDIA_PLAY -> { if (stoppedHere) openSources() else p.play(); return }
             KeyEvent.KEYCODE_MEDIA_PAUSE -> { p.pause(); showOsd(); return }
             KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD -> { showOsd(Zone.SEEK); scrub(1, repeat); return }
             KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD -> { showOsd(Zone.SEEK); scrub(-1, repeat); return }

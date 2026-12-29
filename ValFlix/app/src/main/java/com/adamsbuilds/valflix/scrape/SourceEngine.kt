@@ -268,6 +268,12 @@ class SourceEngine(
         return sources.map { withSizes(it, q) }
     }
 
+    /** What Autoplay may try, in order: within its own limits, and nothing that might be another show while there are sure ones. */
+    fun autoplayOrder(playable: List<Source>, q: ScrapeQuery): List<Source> {
+        val sure = playable.any { !it.isDirect && it.sureTitle }
+        return fullerPacksFirst(playable.filter { fitsAutoplay(it, q) && (!sure || it.sureTitle) }, q)
+    }
+
     /** Left out of Autoplay for its size or quality limit, and nothing else. */
     fun overAutoplayLimit(s: Source, q: ScrapeQuery): Boolean =
         prefs.qualityEnabled(s.quality) && !s.sizeUnsure && !SortPriority.fitsAutoplay(s, prefs.autoplayMaxQuality, prefs.autoplaySizeGb(q.isMovie))
