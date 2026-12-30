@@ -52,7 +52,7 @@ class OtherPlayerActivity : Activity() {
     private fun open() {
         val at = WatchReport.startAt(graph, req)
         val app = PlayerApp(intent.getStringExtra("app").orEmpty(), intent.getStringExtra("activity").orEmpty(), name, kodi)
-        AppLog.i("player", "opening \"${req.title}\"${if (req.subtitle.isBlank()) "" else " ${req.subtitle}"} in $name (${app.pkg})" + if (at > 0) " from ${at / 1000} s" else "")
+        AppLog.i("player", "opening \"${req.title}\"${if (req.subtitle.isBlank()) "" else " ${req.subtitle}"} in $name (${app.pkg}${if (kodi) ", a Kodi" else ""})" + if (at > 0) " from ${at / 1000} s" else "")
         val view = Intent(Intent.ACTION_VIEW).apply {
             component = PlayerApps.screen(this@OtherPlayerActivity, app)
             setDataAndType(Uri.parse(if (kodi) req.url else PlayerApps.fresh(req.url, graph.servers.sameLinkEachTime(req.url), System.currentTimeMillis())), "video/*")

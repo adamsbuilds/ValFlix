@@ -151,6 +151,14 @@ class OtherPlayerTest {
         assertEquals(m, Playback.read(Playback.write(Intent(), m)))
     }
 
+    /** Kodi under another name, whether or not its screens were renamed with it. */
+    @Test fun kodiUnderAnotherNameIsKnown() {
+        assertTrue(PlayerApps.looksLikeKodi(listOf("com.example.build.Splash" to false, "com.example.build.Main" to true)))
+        assertTrue(PlayerApps.looksLikeKodi(listOf("org.xbmc.kodi.Splash" to false, "org.xbmc.kodi.Main" to true, "org.xbmc.kodi.XBMCSearchableActivity" to false)))
+        assertFalse(PlayerApps.looksLikeKodi(listOf("com.example.player.Main" to false, "com.example.player.Splash" to false)))
+        assertFalse(PlayerApps.looksLikeKodi(listOf("com.example.game.Main" to true)))
+    }
+
     /** The same link twice is one VLC has a place of its own in. */
     @Test fun aServersLinkIsNewEachTime() {
         val url = "http://192.0.2.10:8096/Videos/1/stream?static=true&ApiKey=made-up"

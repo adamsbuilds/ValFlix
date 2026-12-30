@@ -31,16 +31,22 @@ object PlayerApps {
         return listOf("https", "http").flatMap { s -> runCatching { pm.queryIntentActivities(video(s), PackageManager.MATCH_DEFAULT_ONLY) }.getOrDefault(emptyList()) }
             .mapNotNull { it.activityInfo }.filter { it.exported && !it.packageName.startsWith(own) }
             .distinctBy { it.packageName }
-            .map { PlayerApp(it.packageName, it.name, it.applicationInfo.loadLabel(pm).toString(), isKodi(pm, it.packageName, it.name)) }
+            .map { PlayerApp(it.packageName, it.name, it.applicationInfo.loadLabel(pm).toString(), isKodi(pm, it.packageName)) }
             .sortedBy { it.name.lowercase() }
     }
 
-    /** Kodi, or a build of it under another name: they all keep Kodi's own two screens. */
-    private fun isKodi(pm: PackageManager, pkg: String, activity: String): Boolean {
-        if (pkg == "org.xbmc.kodi") return true
-        if (activity != "$pkg.Splash" && activity != "$pkg.Main") return false
-        return runCatching { pm.getActivityInfo(ComponentName(pkg, "$pkg.Main"), PackageManager.GET_META_DATA).metaData?.containsKey("android.app.lib_name") == true }.getOrDefault(false)
-    }
+    /**
+     * Kodi, or a build of it under another name: they all keep Kodi's own two screens. Whatever comes before "Splash" and
+     * "Main" isn't gone by: a build can have a name of its own and screens still called org.xbmc.kodi's (or the other way round).
+     */
+    private fun isKodi(pm: PackageManager, pkg: String): Boolean = pkg == "org.xbmc.kodi" || runCatching {
+        looksLikeKodi(pm.getPackageInfo(pkg, PackageManager.GET_ACTIVITIES or PackageManager.GET_META_DATA).activities.orEmpty()
+            .map { it.name to (it.metaData?.containsKey("android.app.lib_name") == true) })
+    }.getOrDefault(false)
+
+    /** An app's screens, each with whether it's one that runs a native library, as Kodi's Main does. */
+    fun looksLikeKodi(screens: List<Pair<String, Boolean>>): Boolean =
+        screens.any { (name, native) -> native && name.substringAfterLast('.') == "Main" } && screens.any { it.first.substringAfterLast('.') == "Splash" }
 
     /** What's set. An app that's been removed since goes back to ValFlix; "Another app" from before there was a list asks which. */
     fun chosen(context: Context, prefs: Prefs): PlayWith = when (prefs.playerMode) {
