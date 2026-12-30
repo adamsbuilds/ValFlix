@@ -278,6 +278,7 @@ class PlayerActivity : ComponentActivity() {
                 val how = if (enc == C.ENCODING_PCM_16BIT || enc == C.ENCODING_PCM_FLOAT || enc == C.ENCODING_PCM_24BIT || enc == C.ENCODING_PCM_32BIT) "as PCM"
                 else "passed through to the TV/receiver (${audioEncodingName(enc)})"
                 AppLog.i("player", "audio out: ${Integer.bitCount(audioTrackConfig.channelConfig)} ch at ${audioTrackConfig.sampleRate} Hz, $how")
+                if (!trailer) soundSetUp(enc)
                 // Set up again while it was already playing: say what happened just before (the likely cause).
                 val now = System.currentTimeMillis()
                 // (The player often sets the output up twice as it starts or resumes: only count it once
@@ -1288,12 +1289,77 @@ class PlayerActivity : ComponentActivity() {
             if (best.modeId == current.modeId) return
             AppLog.i("player", "switching display ${current.refreshRate} Hz → ${best.refreshRate} Hz")
             window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
+            // Dolby or DTS going out untouched: its output is closed before the link goes down, and opened when it's back.
+            if (untouchedNow()) { restartSound("the screen's refresh rate changes"); return }
             // The picture goes blank for a moment while the TV switches: hold playback until it's back.
             val p = player ?: return
             if (p.playWhenReady) {
                 p.pause()
                 handler.postDelayed({ player?.play() }, 2_500)
             }
+        }
+    }
+
+    // ---------------------------------------------------------------- sound going out untouched
+
+    /** The encoding last sent out untouched on this source, and the format it was (0: none yet); and what goes out now. */
+    private var untouched = 0
+    private var untouchedMime: String? = null
+    private var outNow = 0
+    /** When an audio output last came or went. */
+    @Volatile private var outputChangedAt = 0L
+    /** One go at getting it back per source, so it can't go round in circles. */
+    private var soundRetried = false
+    private var soundWait: kotlinx.coroutines.Job? = null
+
+    private fun isPcm(enc: Int) = enc == C.ENCODING_PCM_16BIT || enc == C.ENCODING_PCM_FLOAT || enc == C.ENCODING_PCM_24BIT || enc == C.ENCODING_PCM_32BIT
+    private fun untouchedNow() = exoPlayer != null && untouched != 0 && outNow == untouched
+
+    /** What's connected takes [enc] as it is, right now. */
+    private fun takesNow(enc: Int): Boolean = runCatching {
+        androidx.media3.exoplayer.audio.AudioCapabilities.getCapabilities(this, androidx.media3.common.AudioAttributes.DEFAULT, null).supportsEncoding(enc)
+    }.getOrDefault(false)
+
+    /** An output was set up with [enc]. Decoded where it went out untouched before: that's looked at again. */
+    private fun soundSetUp(enc: Int) {
+        outNow = enc
+        val mime = exoPlayer?.audioFormat?.sampleMimeType
+        if (!isPcm(enc)) { untouched = enc; untouchedMime = mime; return }
+        if (untouched == 0 || mime != untouchedMime || soundRetried || soundWait?.isActive == true) return
+        // Decoded on purpose: Sound or the speed changes it, or it failed to play untouched.
+        if (Sound.changesSound || AudioDecoders.pcmOnly || mime.orEmpty() in AudioDecoders.avoidDevice || (exoPlayer?.playbackParameters?.speed ?: 1f) != 1f) return
+        soundRetried = true
+        val url = playUrl
+        AppLog.w("player", "sound: ${audioEncodingName(untouched)} went out untouched before and is decoded now, looking again in a moment")
+        handler.postDelayed({
+            val exo = exoPlayer
+            if (exo == null || playUrl != url || isPcm(outNow).not() || exo.audioFormat?.sampleMimeType != untouchedMime || Sound.changesSound) return@postDelayed
+            if (exo.playbackState != Player.STATE_READY && exo.playbackState != Player.STATE_BUFFERING) return@postDelayed
+            if (takesNow(untouched)) restartSound("it can go out untouched again", SoundBack(minMs = 300)) else AppLog.i("player", "sound: what's connected doesn't take it untouched now, so it stays decoded")
+        }, 3_000)
+    }
+
+    /** Stops the player, waits until what's connected takes the sound untouched again, and carries on from the same spot. */
+    private fun restartSound(why: String, wait: SoundBack = SoundBack()) {
+        val exo = exoPlayer ?: return
+        val enc = untouched
+        val url = playUrl
+        val from = System.currentTimeMillis()
+        AppLog.i("player", "sound: ${audioEncodingName(enc)} output closed at ${formatMs(exo.currentPosition)}: $why")
+        soundWait?.cancel()
+        exo.stop()
+        soundWait = scope.launch {
+            var said = SoundBack.Now.WAIT
+            while (said == SoundBack.Now.WAIT) {
+                delay(100)
+                val changed = outputChangedAt.let { if (it >= from) it - from else -1L }
+                said = wait.look(System.currentTimeMillis() - from, takesNow(enc), changed)
+            }
+            // Something else started or stopped it meanwhile: that's the one to follow.
+            if (isFinishing || isDestroyed || stoppedHere || parked || exoPlayer !== exo || playUrl != url || exo.playbackState != Player.STATE_IDLE) return@launch
+            AppLog.i("player", "sound: " + (if (said == SoundBack.Now.READY) "taken untouched again" else "still not taken untouched, starting anyway") + " after ${System.currentTimeMillis() - from} ms")
+            lastLoadAt = System.currentTimeMillis()
+            exo.prepare()
         }
     }
 
@@ -2102,7 +2168,11 @@ class PlayerActivity : ComponentActivity() {
         DolbyVision.converted = null
         loadedSub = null
         pendingSubLabel = null
+        soundWait?.cancel()
         if (fresh) {
+            untouched = 0
+            untouchedMime = null
+            soundRetried = false
             AudioDecoders.reset(graph.prefs.audioDecoders)
             audioStep = 0
             languageChecked = false
@@ -2632,9 +2702,11 @@ class PlayerActivity : ComponentActivity() {
         override fun onAudioDevicesAdded(added: Array<out android.media.AudioDeviceInfo>) {
             // The first call just lists what's already connected.
             if (!started) { started = true; return }
+            outputChangedAt = System.currentTimeMillis()
             added.filter { it.isSink }.forEach { noteAudioEvent("output connected: ${deviceName(it)}") }
         }
         override fun onAudioDevicesRemoved(removed: Array<out android.media.AudioDeviceInfo>) {
+            outputChangedAt = System.currentTimeMillis()
             removed.filter { it.isSink }.forEach { noteAudioEvent("output disconnected: ${deviceName(it)}") }
         }
     }
