@@ -24,7 +24,7 @@ data class ScrapeResult(
     val hiddenBySize: Int = 0,
     /** Playable sources your settings hid (uncached, over the size limit, quality turned off). */
     val hidden: List<Source> = emptyList(),
-    /** Only your debrid cloud so far: the scrapers are still searching. */
+    /** Only your debrid cloud and your own servers so far: the add-ons are still searching. */
     val partial: Boolean = false,
     /** A movie only in theaters: its CAM, telesync and screener copies are in the list (never autoplayed). */
     val theaterOnly: Boolean = false,
@@ -278,13 +278,24 @@ class SourceEngine(
     fun overAutoplayLimit(s: Source, q: ScrapeQuery): Boolean =
         prefs.qualityEnabled(s.quality) && !s.sizeUnsure && !SortPriority.fitsAutoplay(s, prefs.autoplayMaxQuality, prefs.autoplaySizeGb(q.isMovie))
 
+    /** Your servers' files as they'll be listed once the search is done: the same settings hide them, in the same order. */
+    private fun serversAhead(list: List<Source>, q: ScrapeQuery, everything: Boolean): List<Source> {
+        val limit = if (everything) 0.0 else prefs.sizeLimitGb(q.isMovie)
+        val shown = list.distinctBy { it.hash }.filter { s ->
+            everything || (limit <= 0.0 || s.sizeGb <= 0.0 || s.sizeGb <= limit || s.sizeUnsure) && prefs.qualityEnabled(s.quality) &&
+                (prefs.show3d || "3D" !in s.tags)
+        }
+        return SortPriority.bestPerQuality(sort(shown, q.isAnime, q.originalLanguage), if (everything) 0 else prefs.perQuality).first
+    }
+
     /**
      * [everything]: "Choose source (show everything)" from a card's menu, for this one search: no
      * size limits, quality switches, best-of-each-quality cut, or hidden 3D/trailers.
      */
     // Off the main thread: sorting and filtering a big search (965 results) froze the screen for about
     // 5 seconds right as the sources came in (Android logged 300 skipped frames), which held up autoplay too.
-    suspend fun find(q: ScrapeQuery, everything: Boolean = false): ScrapeResult = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { coroutineScope {
+    /** [onServers]: your own servers' files ahead of the rest, as each server answers, and whether that's all of them. */
+    suspend fun find(q: ScrapeQuery, everything: Boolean = false, onServers: ((List<Source>, Boolean) -> Unit)? = null): ScrapeResult = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { coroutineScope {
         AppLog.i("search", "${q.title} (${q.year}) ${q.imdbId}" + (if (q.isMovie) "" else " S${q.season}E${q.episode}") + (if (q.isAnime) " [anime]" else ""))
         val linked = linkedDebrids()
         // A movie only in theaters (or not out at all): asked alongside the scrape, answered from the
@@ -292,7 +303,7 @@ class SourceEngine(
         val atHome = if (q.isMovie && !everything && q.tmdbId > 0) async { runCatching { outAtHome(q.tmdbId) }.getOrNull() } else null
         // Add-on links through a debrid that's linked here ("[RD+]"): played as the torrent through
         // ValFlix's own debrid handling (file picking, packs, cloud), with the add-on's cached mark.
-        val found = scrapers.scrape(q).map { s ->
+        val found = scrapers.scrape(q, onServers?.let { tell -> { list, all -> tell(serversAhead(list, q, everything), all) } }).map { s ->
             val viaHash = s.urlHash
             if (viaHash != null && linked.any { it.id == s.urlDebrid }) s.copy(hash = viaHash, directUrl = null) else s
         }.groupBy { it.hash }.map { (_, same) ->

@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -73,6 +74,9 @@ import com.adamsbuilds.valflix.tmdb.Episode
 import com.adamsbuilds.valflix.tmdb.MediaType
 import com.adamsbuilds.valflix.tmdb.Tmdb
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 
@@ -220,6 +224,8 @@ fun SourcesScreen(
         val q = query ?: return
         // (With exact sizes learned since the search, from checking a pack's episode.)
         val playable = result?.sources?.filter { (it.isDirect || it.cachedOn.isNotEmpty()) && it.key !in failed }.orEmpty().map { engine.withSizes(it, q) }
+            // Still searching: your servers' files only when they go first anyway. Otherwise they wait to be compared with the rest.
+            .filter { result?.partial != true || graph.prefs.serversFirst || it.server == null }
         // Autoplay's own limits (quality, size); the list keeps everything else.
         // One that might be another show isn't played by itself while there are sure ones.
         val sure = playable.any { !it.isDirect && it.sureTitle }
@@ -464,27 +470,62 @@ fun SourcesScreen(
                 result?.takeIf { !it.partial }?.let { afterSearch(it) }
             }
         }
-        // Scrape debrid cloud: your own files first, at the top and playable while the scrapers search.
-        val cloud = if (everything) emptyList() else engine.findCloud(query)
-        if (cloud.isNotEmpty()) {
-            result = ScrapeResult(
-                sources = cloud, totalFound = cloud.size, linkedDebrids = engine.linkedDebrids().map { it.short },
-                debridNames = graph.debrids.associate { it.id to it.name }, partial = true,
-            )
+        // Your debrid cloud's files and your own servers' show as soon as they're found, at the top and playable
+        // while the add-ons search. (They used to wait for the slowest add-on and the debrid check after it.)
+        val started = System.currentTimeMillis()
+        // Sources for the next episode may already have been looked up while the last one played.
+        val pre = if (everything) null else PlaybackSession.takePrefetched(query)
+        val ahead = kotlinx.coroutines.flow.MutableStateFlow(emptyList<Source>() to false)
+        val finding = async { pre?.let { runCatching { it.await() }.getOrNull() } ?: engine.find(query, everything) { list, all -> ahead.value = list to all } }
+        val inCloud = async { if (everything) emptyList() else engine.findCloud(query) }
+        var cloud = emptyList<Source>()
+        var cloudIn = false
+        var serversIn = false
+        var serversTried = false
+        // The source played last time, when it's to be used again, may be one that's still being searched for.
+        val waitsForLast = graph.prefs.rememberSource && !choose && com.adamsbuilds.valflix.scrape.SavedSource.read(graph.prefs.str(rememberKey)) != null
+        fun soFar() {
+            val servers = ahead.value.first
+            val list = cloud + servers
+            if (list.isEmpty()) return
+            if (result?.sources != list) {
+                if (servers.isNotEmpty() && result?.sources?.any { it.server != null } != true) com.adamsbuilds.valflix.core.AppLog.i("search", "servers' files listed after ${System.currentTimeMillis() - started} ms, still searching")
+                result = ScrapeResult(
+                    sources = list, totalFound = list.size, linkedDebrids = engine.linkedDebrids().map { it.short },
+                    debridNames = graph.debrids.associate { it.id to it.name }, partial = true,
+                )
+            }
+            // The cloud goes first, so nothing starts by itself before it has answered.
+            if (!cloudIn) return
             // Play from the ready window: the copy that just finished, whatever the autoplay limits say.
             val ready = playCloud?.let { id -> cloud.firstOrNull { it.cloud?.service == id } }
+            val serversNow = serversIn && servers.isNotEmpty() && graph.prefs.serversFirst && !waitsForLast && !serversTried
             if (ready != null && !autoplayed) {
                 autoplayed = true
                 com.adamsbuilds.valflix.core.AppLog.i("cloud", "ready window: playing ${ready.name.take(80)} from your cloud")
                 play(ready)
-            } else if (wantsAutoplay && !autoplayed) {
+            } else if (wantsAutoplay && !autoplayed && (cloud.isNotEmpty() || serversNow)) {
                 autoplayed = true
+                serversTried = serversIn
+                runAutoplay(0)
+            } else if (autoplayWaiting && serversNow) {
+                // Nothing in the cloud would do: your servers' copies next, still ahead of the add-ons'.
+                serversTried = true
+                autoplayWaiting = false
                 runAutoplay(0)
             }
         }
-        // Sources for the next episode may already have been looked up while the last one played.
-        val pre = if (everything) null else PlaybackSession.takePrefetched(query)
-        val found = pre?.let { runCatching { it.await() }.getOrNull() } ?: engine.find(query, everything)
+        val watching = launch {
+            launch { cloud = inCloud.await(); cloudIn = true; soFar() }
+            // One server that's slow or off doesn't hold up the others for long.
+            launch { ahead.first { it.first.isNotEmpty() }; delay(3_000); serversIn = true; soFar() }
+            // Autoplay has just run out of cloud files, with the servers' already here.
+            launch { androidx.compose.runtime.snapshotFlow { autoplayWaiting }.collect { if (it) soFar() } }
+            ahead.collect { if (it.second) serversIn = true; soFar() }
+        }
+        val found = finding.await()
+        cloud = inCloud.await()
+        watching.cancel()
         val r = if (cloud.isEmpty()) found else found.copy(sources = cloud + found.sources.filter { it.cloud == null }, totalFound = found.totalFound + cloud.size)
         result = r
         // Last time's source is already playing: the player's Sources button gets the list now it's in.
@@ -492,8 +533,8 @@ fun SourcesScreen(
             PlaybackSession.sources = r.sources.filter { (it.isDirect || it.cachedOn.isNotEmpty()) && it.key !in failed }
             PlaybackSession.debridNames = r.debridNames
         }
-        // A cloud file already playing: the player's Sources button gets the whole list now it's in.
-        if (cloud.isNotEmpty() && PlaybackSession.rememberKey == rememberKey && PlaybackSession.playingHash?.startsWith("cloud:") == true) {
+        // A cloud or server file already playing: the player's Sources button gets the whole list now it's in.
+        if (PlaybackSession.rememberKey == rememberKey && PlaybackSession.playingHash?.let { it.startsWith("cloud:") || it.startsWith("server:") } == true) {
             PlaybackSession.sources = r.sources.filter { (it.isDirect || it.cachedOn.isNotEmpty()) && it.key !in failed }
         }
         afterSearch(r)
@@ -690,7 +731,7 @@ private fun ScrapeStatusList(statuses: List<ScrapeStatus>, result: ScrapeResult?
         if (result != null) {
             Spacer(Modifier.height(6.dp))
             val from = result.checkedLine(shown)?.let { "\n$it" }.orEmpty()
-            Text("${result.totalFound} found · ${result.sources.size} shown$from", color = VF.TextFaint, fontSize = l.small, lineHeight = l.small * 1.4f)
+            Text(if (result.partial) "Still searching…" else "${result.totalFound} found · ${result.sources.size} shown$from", color = VF.TextFaint, fontSize = l.small, lineHeight = l.small * 1.4f)
         }
     }
 }
@@ -717,6 +758,8 @@ internal fun SourceList(
     val hidden = result?.hidden?.filter { it.key !in failed }.orEmpty()
     // "all", "hidden", "p:<scraper>" or "d:<debrid id>".
     var filter by remember { mutableStateOf("all") }
+    // The remote is somewhere in the list: more results coming in don't take it back to the top.
+    var inside by remember { mutableStateOf(false) }
     val pool = if (filter == "hidden") hidden else shown
     val visible = when {
         filter.startsWith("p:") -> shown.filter { filter.removePrefix("p:") in it.providers }
@@ -785,7 +828,7 @@ internal fun SourceList(
                     color = VF.TextDim, fontSize = l.body, textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = 480.dp),
                 )
             }
-            else -> Column {
+            else -> Column(Modifier.onFocusChanged { inside = it.hasFocus }) {
                 // Filter: everything, one debrid, one scraper, or what your settings hid.
                 androidx.compose.foundation.lazy.LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -808,11 +851,18 @@ internal fun SourceList(
                 } else {
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 8.dp, horizontal = 8.dp)) {
                         itemsIndexed(visible, key = { _, s -> s.key }) { i, s ->
-                            SourceRow(s, result.debridNames, if (i == 0) firstFocus else null, showAudioKind, onLongClick = onMenu?.let { m -> { m(s, visible) } }) { onPlay(s, visible) }
+                            // (Always one of its own: a row that stops being the first keeps the remote.)
+                            val own = remember { FocusRequester() }
+                            SourceRow(s, result.debridNames, if (i == 0) firstFocus else own, showAudioKind, onLongClick = onMenu?.let { m -> { m(s, visible) } }) { onPlay(s, visible) }
                         }
                     }
                 }
-                RequestFocusOnce(firstFocus, result to failed.size)
+                // A row that failed is gone: to the top. New results: only when the remote isn't in the list yet.
+                RequestFocusOnce(firstFocus, failed.size)
+                LaunchedEffect(result) {
+                    delay(80)
+                    if (!inside) runCatching { firstFocus.requestFocus() }
+                }
             }
         }
     }

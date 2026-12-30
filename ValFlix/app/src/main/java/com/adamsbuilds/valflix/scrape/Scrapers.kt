@@ -428,7 +428,8 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
     }
 
     /** Runs every add-on and search the user set up, in parallel and returns the merged, de-duplicated list. */
-    suspend fun scrape(q: ScrapeQuery): List<Source> = coroutineScope {
+    /** [onServers]: your own servers' files as each one answers, with whether that's all of them: they don't wait for the add-ons. */
+    suspend fun scrape(q: ScrapeQuery, onServers: ((List<Source>, Boolean) -> Unit)? = null): List<Source> = coroutineScope {
         val timeout = prefs.scrapeTimeout.coerceIn(5, 60)
         val jobs = mutableListOf<Job>()
         val queries = NameSearch.queries(q)
@@ -464,9 +465,12 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
             jobs += Job(label, run = { searchStremio(label, base, q, timeout) }, directSizes = true)
         }
         // Your own servers (Settings › My servers) head the list: they know what they have, so they're quick.
-        jobs.addAll(0, servers(q).map { (name, find) -> Job(name, direct = find) })
+        val own = servers(q).map { (name, find) -> Job(name, direct = find) }
+        jobs.addAll(0, own)
+        val ahead = arrayOfNulls<List<Source>>(own.size)
+        if (own.isEmpty()) onServers?.invoke(emptyList(), true)
         _status.value = jobs.map { ScrapeStatus(it.name, 0, false) }
-        val results = jobs.map { job ->
+        val results = jobs.mapIndexed { n, job ->
             async {
                 val direct = job.direct
                 if (direct != null) {
@@ -477,6 +481,10 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
                         }.getOrNull()
                     }
                     update(job.name, built?.size ?: 0, true, if (built == null) why else null)
+                    if (n < own.size) synchronized(ahead) {
+                        ahead[n] = built.orEmpty()
+                        onServers?.invoke(ahead.filterNotNull().flatten(), ahead.none { it == null })
+                    }
                     return@async built.orEmpty()
                 }
                 var problem = "error"
