@@ -79,15 +79,24 @@ object FilePick {
     /** A video file (not a sample). Trailers and teasers are told apart in [choose], where the title is known. */
     fun isVideo(name: String): Boolean {
         val n = name.lowercase()
-        return VIDEO.any { n.endsWith(it) } && !Regex("""(?<![a-z])sample(?![a-z])""").containsMatchIn(n.substringAfterLast('/'))
+        return VIDEO.any { n.endsWith(it) } && !sample.containsMatchIn(n.substringAfterLast('/'))
     }
+
+    // Made once: a season's packs have thousands of files, and making these for each one took a search several seconds.
+    private val sample = Regex("""(?<![a-z])sample(?![a-z])""")
+    private val dots = Regex("[._]+")
+    private val notPlain = Regex("[^a-z0-9]+")
+    private val extraWords = listOf("trailer", "teaser", "tsr", "tlr", "featurette", "promo")
 
     private val extraFile = Regex("""(?i)(?<![a-z])(trailer|teaser|tsr|tlr|featurette|promo)(?![a-z])""")
 
     /** A trailer or teaser in a pack ("AvengersDoomsday_TSR1.2"), the title's own words left out ("Trailer Park Boys"). */
     private fun isExtra(path: String, q: ScrapeQuery): Boolean {
-        var base = path.substringAfterLast('/').lowercase().replace(Regex("[._]+"), " ")
-        (listOf(q.title) + q.aliases).map { it.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim() }.filter { it.isNotBlank() }
+        val file = path.substringAfterLast('/').lowercase()
+        // Nearly every file has none of the words at all: nothing to work out.
+        if (extraWords.none { it in file }) return false
+        var base = file.replace(dots, " ")
+        (listOf(q.title) + q.aliases).map { it.lowercase().replace(notPlain, " ").trim() }.filter { it.isNotBlank() }
             .forEach { t -> base = base.replace(t, " ") }
         return extraFile.containsMatchIn(base)
     }

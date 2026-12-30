@@ -311,6 +311,7 @@ class SourceEngine(
         val sameName = async { namesakes(found, q) }
         val hashes = found.filter { !it.isDirect && it.kind == SourceKind.TORRENT }.map { it.hash }
         val nzbs = found.filter { it.kind == SourceKind.NZB }.map { it.hash }
+        val checking = System.currentTimeMillis()
         val nzbCached = async {
             if (nzbs.isEmpty() || !torbox.linked) emptySet()
             else withTimeoutOrNull(20_000L) { runCatching { torbox.usenetCached(nzbs) }.getOrNull() } ?: emptySet()
@@ -319,6 +320,7 @@ class SourceEngine(
             async { d.id to (withTimeoutOrNull(20_000L) { runCatching { d.checkCached(hashes, q) }.getOrNull() } ?: emptySet()) }
         }.associate { it.await() }
         val usenetReady = nzbCached.await()
+        val checked = System.currentTimeMillis()
 
         val shows = named.await()
         val others = sameName.await()
@@ -397,7 +399,8 @@ class SourceEngine(
         if (everything) AppLog.i("search", "show everything: no size, quality or best-of limits this time")
         AppLog.i(
             "search", "found ${found.size}, cached ${withCache.count { it.cachedOn.isNotEmpty() }}, shown ${filtered.size}, hidden ${couldPlay.size} · " +
-                cacheMaps.entries.joinToString { "${it.key} ${it.value.size}" },
+                cacheMaps.entries.joinToString { "${it.key} ${it.value.size}" } +
+                " · debrid check ${checked - checking} ms, sorting out ${System.currentTimeMillis() - checked} ms",
         )
         // Best of each quality (when set): the rest go under "Hidden by settings" with everything else.
         val (shown, cut) = SortPriority.bestPerQuality(sort(split(filtered, linked), q.isAnime, q.originalLanguage), if (everything) 0 else prefs.perQuality)
