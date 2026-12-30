@@ -175,7 +175,8 @@ fun SourcesScreen(
     fun startPlayer(url: String, auto: Boolean = false, src: Source? = null) {
         PlaybackEvents.lastFailedUrl = null
         PlaybackSession.wantsList = false
-        playerOpened = graph.prefs.playerMode == 0 || graph.prefs.playerMode == 2 && auto
+        val with = com.adamsbuilds.valflix.player.PlayerApps.chosen(context, graph.prefs)
+        playerOpened = auto || with != com.adamsbuilds.valflix.player.PlayWith.Ask
         // What the player's Sources button offers: everything here that plays right away.
         PlaybackSession.sources = (pickedFrom ?: result?.sources).orEmpty().filter { (it.isDirect || it.cachedOn.isNotEmpty()) && it.key !in failed }
         PlaybackSession.query = query
@@ -192,10 +193,10 @@ fun SourcesScreen(
         )
         PlaybackSession.pending = null
         PlaybackSession.start(graph, details, episode)
-        when (graph.prefs.playerMode) {
-            1 -> Playback.external(context, req)
-            2 -> if (auto) Playback.builtIn(context, req) else askFor = req
-            else -> Playback.builtIn(context, req)
+        when (with) {
+            is com.adamsbuilds.valflix.player.PlayWith.App -> Playback.other(context, req, with.app)
+            com.adamsbuilds.valflix.player.PlayWith.Ask -> if (auto) Playback.builtIn(context, req) else askFor = req
+            com.adamsbuilds.valflix.player.PlayWith.ValFlix -> Playback.builtIn(context, req)
         }
     }
 
@@ -455,7 +456,7 @@ fun SourcesScreen(
                     PlaybackEvents.lastFailedUrl = null
                     startedAutomatically = true
                     resumeLaunched = true
-                    startPlayer(link, auto = graph.prefs.playerMode != 2, src = resumeFrom.source)
+                    startPlayer(link, auto = com.adamsbuilds.valflix.player.PlayerApps.chosen(context, graph.prefs) != com.adamsbuilds.valflix.player.PlayWith.Ask, src = resumeFrom.source)
                     return@launch
                 }
                 if (bad) failed += resumeFrom.key
@@ -647,20 +648,16 @@ fun SourcesScreen(
         }
 
         askFor?.let { req ->
-            Dialog(onDismissRequest = { askFor = null }) {
-                val fr = remember { FocusRequester() }
-                GlassPanel(Modifier.background(Color(0xFF1C1C22), RoundedCornerShape(20.dp))) {
-                    Column(Modifier.padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("Play with", color = VF.Text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(20.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            PillButton("ValFlix Player", onClick = { askFor = null; Playback.builtIn(context, req) }, focusRequester = fr, primary = true)
-                            PillButton("Another app", onClick = { askFor = null; Playback.external(context, req) })
-                        }
-                        RequestFocusOnce(fr)
-                    }
-                }
-            }
+            val apps = remember { com.adamsbuilds.valflix.player.PlayerApps.installed(context) }
+            ChoiceDialog(
+                "Play with", listOf(com.adamsbuilds.valflix.player.PlayerApps.OWN to "ValFlix") + apps.map { it.pkg to it.name }, "",
+                onPick = { pick ->
+                    playerOpened = true
+                    val app = apps.firstOrNull { it.pkg == pick }
+                    if (app == null) Playback.builtIn(context, req) else Playback.other(context, req, app)
+                },
+                onDismiss = { askFor = null },
+            )
         }
     }
 }

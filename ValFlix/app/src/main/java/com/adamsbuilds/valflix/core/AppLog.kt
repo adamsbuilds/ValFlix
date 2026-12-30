@@ -151,7 +151,7 @@ object AppLog {
             }
             graph.servers.forLog().forEach { sb.appendLine(it) }
             val p = graph.prefs
-            sb.appendLine("Player mode ${p.playerMode} · autoplay ${p.autoplay} · remember source ${p.rememberSource} · match frame rate ${p.matchFrameRate}")
+            sb.appendLine("Player mode ${p.playerMode}${if (p.playerMode == 1) " (${p.playerApp.ifBlank { "not chosen" }})" else ""} · autoplay ${p.autoplay} · remember source ${p.rememberSource} · match frame rate ${p.matchFrameRate}")
             sb.appendLine(
                 "Sources: max size movies ${p.sizeLimitGb(true).takeIf { it > 0 } ?: "none"} / episodes ${p.sizeLimitGb(false).takeIf { it > 0 } ?: "none"} GB · " +
                     "autoplay max ${p.autoplayMaxQuality.ifBlank { "any" }}, movies ${p.autoplaySizeGb(true).takeIf { it > 0 } ?: "any"} / episodes ${p.autoplaySizeGb(false).takeIf { it > 0 } ?: "any"} GB · " +

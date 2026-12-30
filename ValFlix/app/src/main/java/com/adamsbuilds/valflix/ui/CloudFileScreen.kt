@@ -41,7 +41,8 @@ fun CloudFileScreen(id: Int) {
             Toast.makeText(context, "${service.name} didn't give a link for that file.", Toast.LENGTH_LONG).show()
         } else {
             val req = PlayRequest(url, raw.title, "${service.name} Cloud", MediaType.MOVIE, id, null, null, meta = "")
-            if (graph.prefs.playerMode == 1) Playback.external(context, req) else Playback.builtIn(context, req)
+            val with = com.adamsbuilds.valflix.player.PlayerApps.chosen(context, graph.prefs)
+            if (with is com.adamsbuilds.valflix.player.PlayWith.App) Playback.other(context, req, with.app) else Playback.builtIn(context, req)
         }
         nav.back()
     }

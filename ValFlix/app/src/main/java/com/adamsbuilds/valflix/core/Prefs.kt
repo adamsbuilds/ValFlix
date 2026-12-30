@@ -216,10 +216,14 @@ class Prefs(context: Context) {
     val mdblistClientId: String get() = BuildConfig.MDBLIST_CLIENT_ID
 
     // ---- Playback ----
-    /** 0 = built-in player, 1 = external player, 2 = ask every time */
+    /** 0 = built-in player, 1 = another app ([playerApp]), 2 = ask every time */
     var playerMode: Int
         get() = int("play.player", 0)
         set(v) = set("play.player", v)
+    /** The package of the app that plays with [playerMode] 1. */
+    var playerApp: String
+        get() = str("play.player_app")
+        set(v) = set("play.player_app", v)
     var autoplay: Boolean
         get() = bool("play.autoplay", false)
         set(v) = set("play.autoplay", v)

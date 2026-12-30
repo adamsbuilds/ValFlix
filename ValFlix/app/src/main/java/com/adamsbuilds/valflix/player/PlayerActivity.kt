@@ -3175,27 +3175,7 @@ class PlayerActivity : ComponentActivity() {
         // Stopped at the credits: sent as fully watched, so the watch provider marks it watched too.
         val pct = if (isFinished(pos, dur)) 100.0 else pos * 100.0 / dur
         val event = WatchEvent(type, tmdbId, season, episode, pct, if (pct >= 100.0) dur else pos, dur)
-        val providers = graph.providers
-        val watch = graph.watch
-        val tmdb = graph.tmdb
-        com.adamsbuilds.valflix.ui.Rows.playbackUpdateStarted()
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            try {
-                // The watch provider, plus every other linked service when "Keep other accounts in sync" is on.
-                providers.scrobble(event)
-                // Drop the provider's watched state so check marks include what was just finished…
-                watch.invalidate(if (type == MediaType.TV) tmdbId else null)
-                // …and with a service as the provider (its check marks and progress are what's shown), read it again
-                // now, so the page you go back to is up to date.
-                if (!providers.showsLocalProgress) {
-                    runCatching { watch.refresh(force = true, played = type) }
-                    if (type == MediaType.TV) runCatching { watch.loadShow(tmdbId, tmdb.details(MediaType.TV, tmdbId)?.imdbId, force = true) }
-                }
-            } finally {
-                // Pages waiting on this load now (or reload, if one was already up).
-                com.adamsbuilds.valflix.ui.Rows.playbackUpdateDone()
-            }
-        }
+        WatchReport.send(graph, event)
     }
 
     private fun isOk(code: Int) = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER

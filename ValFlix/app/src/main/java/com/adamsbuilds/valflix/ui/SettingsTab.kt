@@ -1,5 +1,7 @@
 package com.adamsbuilds.valflix.ui
 
+import com.adamsbuilds.valflix.player.PlayWith
+import com.adamsbuilds.valflix.player.PlayerApps
 import com.adamsbuilds.valflix.scrape.AvoidWords
 import androidx.compose.foundation.focusGroup
 
@@ -861,9 +863,16 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
             5 -> {
                 header("Player")
                 item(key = "p:player") {
-                    val names = listOf("ValFlix Player", "Another app", "Ask every time")
-                    SettingRow("Player", names[prefs.playerMode.coerceIn(0, 2)], detail = "Another app hands links to VLC, MX Player, Just Player, Kodi…") {
-                        prefs.playerMode = (prefs.playerMode + 1) % 3
+                    val with = PlayerApps.chosen(context, prefs)
+                    SettingRow(
+                        "Player", when (with) { is PlayWith.App -> with.app.name; PlayWith.Ask -> "Ask each time"; PlayWith.ValFlix -> "ValFlix" },
+                        detail = "Plays everything in the app you pick, and keeps your place if that app says where you stopped. Kodi closes when the video ends, to bring you back here",
+                    ) {
+                        val apps = PlayerApps.installed(context)
+                        open(SettingsDialog.Choice(
+                            "Player", listOf(PlayerApps.OWN to "ValFlix") + apps.map { it.pkg to it.name } + (PlayerApps.ASK to "Ask each time"),
+                            when (with) { is PlayWith.App -> with.app.pkg; PlayWith.Ask -> PlayerApps.ASK; PlayWith.ValFlix -> PlayerApps.OWN },
+                        ) { PlayerApps.set(prefs, it) })
                     }
                 }
                 header("Autoplay")

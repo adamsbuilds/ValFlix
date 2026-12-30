@@ -2,7 +2,6 @@ package com.adamsbuilds.valflix.player
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import com.adamsbuilds.valflix.tmdb.MediaType
 
 data class PlayRequest(
@@ -32,32 +31,35 @@ object PlaybackEvents {
 }
 
 object Playback {
-    fun builtIn(context: Context, req: PlayRequest) {
-        val i = Intent(context, PlayerActivity::class.java).apply {
-            putExtra("url", req.url)
-            putExtra("title", req.title)
-            putExtra("subtitle", req.subtitle)
-            putExtra("type", req.type.path)
-            putExtra("tmdb", req.tmdbId)
-            putExtra("season", req.season ?: -1)
-            putExtra("episode", req.episode ?: -1)
-            putExtra("meta", req.meta)
-            putExtra("autoplay", req.autoplay)
-            putExtra("startOver", req.startOver)
-            req.resumePercent?.let { putExtra("resumePct", it) }
-            req.resumeMs?.let { putExtra("resumeMs", it) }
-        }
-        context.startActivity(i)
+    /** [req] as extras of [i], and back ([read]). */
+    fun write(i: Intent, req: PlayRequest): Intent = i.apply {
+        putExtra("url", req.url)
+        putExtra("title", req.title)
+        putExtra("subtitle", req.subtitle)
+        putExtra("type", req.type.path)
+        putExtra("tmdb", req.tmdbId)
+        putExtra("season", req.season ?: -1)
+        putExtra("episode", req.episode ?: -1)
+        putExtra("meta", req.meta)
+        putExtra("autoplay", req.autoplay)
+        putExtra("startOver", req.startOver)
+        req.resumePercent?.let { putExtra("resumePct", it) }
+        req.resumeMs?.let { putExtra("resumeMs", it) }
     }
 
-    /** Hands the link to VLC, MX Player, Just Player, Kodi, etc. */
-    fun external(context: Context, req: PlayRequest) {
-        val view = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(Uri.parse(req.url), "video/*")
-            putExtra("title", if (req.subtitle.isBlank()) req.title else "${req.title} - ${req.subtitle}")
-            putExtra("filename", req.title)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(Intent.createChooser(view, "Play with").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }
+    fun read(i: Intent): PlayRequest = PlayRequest(
+        i.getStringExtra("url").orEmpty(), i.getStringExtra("title").orEmpty(), i.getStringExtra("subtitle").orEmpty(),
+        MediaType.of(i.getStringExtra("type")) ?: MediaType.MOVIE, i.getIntExtra("tmdb", 0),
+        i.getIntExtra("season", -1).takeIf { it >= 0 }, i.getIntExtra("episode", -1).takeIf { it >= 0 }, i.getStringExtra("meta").orEmpty(),
+        i.getBooleanExtra("autoplay", false), i.getBooleanExtra("startOver", false),
+        i.getFloatExtra("resumePct", -1f).takeIf { it >= 0 }, i.getLongExtra("resumeMs", -1L).takeIf { it >= 0 },
+    )
+
+    fun builtIn(context: Context, req: PlayRequest) = context.startActivity(write(Intent(context, PlayerActivity::class.java), req))
+
+    /** Hands the link to another player app, and saves where it got to ([OtherPlayerActivity]). */
+    fun other(context: Context, req: PlayRequest, app: PlayerApp) = context.startActivity(
+        write(Intent(context, OtherPlayerActivity::class.java), req)
+            .putExtra("app", app.pkg).putExtra("activity", app.activity).putExtra("appName", app.name).putExtra("kodi", app.kodi)
+    )
 }
