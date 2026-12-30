@@ -2,8 +2,8 @@
 
 ValFlix is a TMDb front end for Android TV, with a phone layout. It doesn't come with any sources:
 it uses the ones you add yourself (Stremio-compatible add-ons, your own Torznab indexer such as
-Jackett or Prowlarr, Easynews or Usenet), checks them against your debrid services, and plays them in
-the built-in player, another app, or on a cast device.
+Jackett or Prowlarr, Easynews or Usenet, or your own Plex, Jellyfin or Emby server), checks them
+against your debrid services, and plays them in the built-in player, another app, or on a cast device.
 The app is in `ValFlix/`.
 
 ValFlix doesn't include, host or link to any content, and it names no add-ons, sites or indexers.
@@ -48,6 +48,9 @@ builds on **Fen Light** by **Tikipeter** (GPL-3). Its release-name parsing trace
 Film and TV information and images come from [TMDb](https://www.themoviedb.org). This product uses
 the TMDB API but is not endorsed or certified by TMDB. Episode air times come from
 [TVmaze](https://www.tvmaze.com) (CC BY-SA).
+
+ValFlix works with your own Plex, Jellyfin and Emby servers. Those names belong to their owners;
+ValFlix isn't made, endorsed or certified by any of them.
 
 ## Paste from phone and settings transfer
 

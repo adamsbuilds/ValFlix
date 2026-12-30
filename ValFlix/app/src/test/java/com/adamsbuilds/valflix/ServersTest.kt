@@ -413,4 +413,11 @@ class ServersTest {
         val disc = JSONObject("""{"Id":"1","MediaSources":[{"Id":"1","Path":"/x/BDMV","VideoType":"BluRay"}]}""")
         assertTrue(JellyApi.files(disc, ServerKind.JELLYFIN).isEmpty())
     }
+
+    /** Settings sent to another device: the servers go along, this device's own id with them doesn't. */
+    @Test fun anotherDeviceGetsAnIdOfItsOwn() {
+        org.junit.Assert.assertFalse(com.adamsbuilds.valflix.core.Prefs.transferable("servers.device"))
+        org.junit.Assert.assertTrue(com.adamsbuilds.valflix.core.Prefs.transferable("servers.list"))
+        org.junit.Assert.assertTrue(com.adamsbuilds.valflix.core.Prefs.transferable("server.abc.token"))
+    }
 }

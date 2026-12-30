@@ -1,5 +1,23 @@
 [
   {
+    "version": "0.1.144",
+    "date": "2026-12-29",
+    "notes": [
+      "New: play from your own Plex, Jellyfin or Emby server, or a Plex server shared with you. Set it up in Settings › My servers: link Plex with a code, or enter your Jellyfin or Emby address and sign in",
+      "Servers: your movies and shows get a colored badge on their artwork: gold for Plex, purple for Jellyfin, green for Emby. Library gets a \"New on\" row for each server",
+      "Servers: your own files show in the source list right away, and you can play one while your add-ons are still being searched",
+      "Servers: Plex may ask for a Plex Pass or Remote Watch Pass to watch away from the server's home network. That's Plex's rule, and ValFlix shows you its message",
+      "New: choose your player from a list in Settings › Playback, or pick from a small menu each time",
+      "Other players: your place is now saved from VLC, MX Player, Kodi and others that report it, and Kodi closes when the video ends to bring you back to ValFlix",
+      "If a source stops working partway, your place is kept. Autoplay carries on with the next source, otherwise the source list opens",
+      "Episode searches with lots of season packs are faster",
+      "Source list: new results coming in no longer move you back to the top",
+      "Different shows with exactly the same name are told apart better",
+      "Large and Extra large buffers now stay topped up",
+      "Settings: when there's more than one box to fill in, like a user name and then a password, each one starts empty"
+    ]
+  },
+  {
     "version": "0.1.143",
     "date": "2026-12-28",
     "notes": [

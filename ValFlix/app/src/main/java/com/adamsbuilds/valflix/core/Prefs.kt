@@ -452,8 +452,8 @@ class Prefs(context: Context) {
         private val RENEWING = Regex("""^(trakt|simkl|punchplay|wetrakr|rd|mdblist)\.(token|refresh|expires|client|client_id|secret|user|username|dead|rejected|status|status_at)$""")
         /** This device's own: its id with services, update state, Watch Next entries, caches, logs. */
         // Visual Style stays with each device: a phone's Touch Device style sent to a TV (or the other way)
-        // would leave it unusable. What a device is plugged into (Listening on, HDR) is its own too. PunchPlay's change-feed cursor belongs to this install's sign-in.
-        private val DEVICE_ONLY = Regex("""^(update|wn|cast|signin|cloudmatch|cloudpos|transfer|device|temp)\..*|^punchplay\.(device_id|changes)$|^ui\.style$|^play\.(listening|hdr)$""")
+        // would leave it unusable. What a device is plugged into (Listening on, HDR) is its own too. A media server tells devices apart by their id: two with the same one would sign each other out. PunchPlay's change-feed cursor belongs to this install's sign-in.
+        private val DEVICE_ONLY = Regex("""^(update|wn|cast|signin|cloudmatch|cloudpos|transfer|device|temp)\..*|^punchplay\.(device_id|changes)$|^servers\.device$|^ui\.style$|^play\.(listening|hdr)$""")
 
         fun transferable(key: String): Boolean = !RENEWING.matches(key) && !DEVICE_ONLY.matches(key)
     }

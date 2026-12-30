@@ -296,6 +296,10 @@ const val TMDB_NOTICE =
 /** TVmaze's API licence (CC BY-SA) asks for credit with a link back. */
 const val TVMAZE_NOTICE = "Episode air times and some episode pictures come from TVmaze (tvmaze.com), licensed CC BY-SA."
 
+/** Your own servers: whose names they are. */
+const val SERVERS_NOTICE = "Works with your own Plex, Jellyfin and Emby servers. Those names belong to their owners. " +
+    "ValFlix isn't made, endorsed or certified by any of them."
+
 const val CREDITS =
     "Parts of ValFlix's release-name parsing and debrid handling are adapted from Red Light by The Red Wizard (GPL-3), which builds " +
         "on Fen Light by Tikipeter (GPL-3); its release-name parsing traces back to work by 123Venom. " +
@@ -324,6 +328,9 @@ fun LicenceDialog(onDismiss: () -> Unit) {
             append("\n\n")
             withStyle(androidx.compose.ui.text.SpanStyle(color = VF.Text, fontWeight = FontWeight.Bold)) { append("TVmaze") }
             append("\n$TVMAZE_NOTICE")
+            append("\n\n")
+            withStyle(androidx.compose.ui.text.SpanStyle(color = VF.Text, fontWeight = FontWeight.Bold)) { append("Plex, Jellyfin and Emby") }
+            append("\n$SERVERS_NOTICE")
             append("\n\n")
             withStyle(androidx.compose.ui.text.SpanStyle(color = VF.Text, fontWeight = FontWeight.Bold)) { append("GNU General Public License v3") }
             append("\n$licence")
