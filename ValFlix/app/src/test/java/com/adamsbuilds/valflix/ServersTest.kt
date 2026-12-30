@@ -125,7 +125,7 @@ class ServersTest {
         assertEquals("4K", s.quality)
         assertEquals(20.0, s.sizeGb, 0.01)
         assertTrue(s.tags.toString(), s.tags.containsAll(listOf("REMUX", "DV", "HDR", "HEVC", "ATMOS", "TRUEHD", "7.1")))
-        assertEquals("Test Plex", s.provider)
+        assertEquals("Plex · Test Plex", s.provider)
         assertEquals("English (srt)", s.subtitles.single().label)
         assertTrue(s.isDirect)
         assertTrue(s.directUrl!!.startsWith(f.url + "/library/parts/1/2/file.mkv?X-Plex-Token="))
@@ -256,6 +256,35 @@ class ServersTest {
         assertTrue(alone.lastRefusal!!, "too busy" in alone.lastRefusal!!)
     }
 
+    /** Plex servers keep their names; Jellyfin and Emby go by what they are, until there are two or you name one. */
+    @Test fun serversAreNamed() {
+        fun set(vararg s: Server): MediaServers { prefs.set("servers.list", JSONArray(s.map { it.json() }).toString()); return MediaServers(prefs) }
+        val plex = Server("p1", ServerKind.PLEX, "Living Room", "m1")
+        val jelly = Server("j1", ServerKind.JELLYFIN, "DESKTOP-ABC123", "m2")
+        val emby = Server("e1", ServerKind.EMBY, "NAS", "m3")
+        val m = set(plex, jelly, emby)
+        assertEquals(listOf("Plex · Living Room", "Jellyfin", "Emby"), m.all().map { m.label(it) })
+        assertEquals("", m.shortName(m.get("j1")!!))
+        val two = set(plex, jelly, jelly.copy(id = "j2", name = "DESKTOP-XYZ"))
+        assertEquals(listOf("Plex · Living Room", "Jellyfin · DESKTOP-ABC123", "Jellyfin · DESKTOP-XYZ"), two.all().map { two.label(it) })
+        m.rename("j1", " Den ")
+        m.rename("p1", "Upstairs")
+        assertEquals(listOf("Plex · Upstairs", "Jellyfin · Den", "Emby"), m.all().map { m.label(it) })
+        // Kept for next time, and undone by leaving it empty.
+        val later = MediaServers(prefs)
+        assertEquals("Jellyfin · Den", later.label(later.get("j1")!!))
+        later.rename("j1", "")
+        assertEquals("Jellyfin", later.label(later.get("j1")!!))
+    }
+
+    /** The card mark for every mix of servers can be drawn. */
+    @Test fun serverMarksAreDrawn() {
+        val all = ServerKind.entries
+        (all.map { listOf(it) } + listOf(all.take(2), all.takeLast(2), all.toList())).forEach { kinds ->
+            assertEquals(maxOf(2, kinds.size), com.adamsbuilds.valflix.ui.serverIcon(kinds).root.size)
+        }
+    }
+
     @Test fun libraryIsReadAndMarked() {
         val f = fake { w, h -> plexAnswer(w, h) }
         plexSetup(f.url)
@@ -266,6 +295,7 @@ class ServersTest {
         assertFalse(m.hasMovie(22))
         runBlocking { m.loadSeason(22, 2) }
         assertTrue(m.hasEpisode(22, 2, 7))
+        assertEquals(listOf(ServerKind.PLEX), m.episodeOn(22, 2, 7))
         assertFalse(m.hasEpisode(22, 2, 8))
         // The log's summary: counts, but neither the sign-in nor anyone's address in full.
         val log = m.forLog().joinToString("\n")

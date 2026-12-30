@@ -39,11 +39,13 @@ data class Server(
     val version: String = "",
     /** Libraries turned off, by id. */
     val skip: Set<String> = emptySet(),
+    /** Your own name for it (Settings › My servers › Rename); blank = the server's. */
+    val custom: String = "",
 ) {
     val tokenKey: String get() = "server.$id.token"
 
     fun json(): JSONObject = JSONObject().put("id", id).put("kind", kind.id).put("name", name).put("machine", machineId).put("user", userId)
-        .put("on", on).put("owned", owned).put("version", version).put("skip", JSONArray(skip.toList()))
+        .put("on", on).put("owned", owned).put("version", version).put("skip", JSONArray(skip.toList())).put("custom", custom)
         .put("addresses", JSONArray(addresses.map { JSONObject().put("url", it.url).put("local", it.local).put("relay", it.relay) }))
 
     companion object {
@@ -55,6 +57,7 @@ data class Server(
                 o.optJSONArray("addresses")?.objects().orEmpty().mapNotNull { a -> a.str("url")?.let { Address(it, a.optBoolean("local"), a.optBoolean("relay")) } },
                 o.optBoolean("on", true), o.optBoolean("owned", true), o.optString("version"),
                 o.optJSONArray("skip")?.let { a -> (0 until a.length()).map { a.optString(it) }.toSet() }.orEmpty(),
+                o.optString("custom"),
             )
         }
 

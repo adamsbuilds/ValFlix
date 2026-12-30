@@ -120,10 +120,13 @@ class KodiFollower : Service() {
         val graph = graph
         val known = WatchReport.known(graph, req)
         var last = 0L; var savedAt = 0L; var played = 0L; var told: Boolean? = null
+        var checked: Boolean? = null; var checkedAt = 0L
         val follow = KodiWatch(req.url, at) { pos, dur, playing ->
             val now = System.currentTimeMillis()
             if (playing && last > 0) played += (now - last).coerceIn(0, 5_000)
             last = now
+            // Your own Plex server hears from ValFlix how it's going, as Kodi was only given a link.
+            if (playing != checked || now - checkedAt >= 10_000) { checked = playing; checkedAt = now; graph.servers.checkIn(req.url, if (playing) "playing" else "paused", pos, dur) }
             // Kept as it goes, in case the device is switched off.
             if (now - savedAt >= 10_000) { savedAt = now; WatchReport.save(graph, req, pos, dur, known, played) }
             if (told != playing && (playing || told != null) && req.tmdbId >= 0) {
@@ -138,6 +141,7 @@ class KodiFollower : Service() {
                 follow.run { end ->
                     AppLog.i("player", "Kodi: ${end.name.lowercase().replace('_', ' ')} at ${follow.pos / 1000} s of ${follow.dur / 1000} s, played ${played / 1000} s")
                     noAnswer = end == KodiWatch.End.NO_ANSWER
+                    if (follow.dur > 0) graph.servers.checkIn(req.url, "stopped", follow.pos, follow.dur)
                     if (follow.dur > 0) WatchReport.stopped(graph, req, follow.pos, follow.dur, known, played)
                 }
             } catch (e: Exception) {

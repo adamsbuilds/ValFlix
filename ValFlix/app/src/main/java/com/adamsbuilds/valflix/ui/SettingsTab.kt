@@ -329,12 +329,13 @@ private fun serversSection(list: LazyListScope, graph: AppGraph, context: androi
             val insecure = servers.problem(s.id)?.contains("isn't secure") == true
             SettingRow(
                 servers.label(s), status, below = true, dimmed = !s.on,
-                detail = s.kind.label + (if (s.kind == com.adamsbuilds.valflix.servers.ServerKind.PLEX && !s.owned) " · shared with you" else "") +
+                // The server's own name, when the title doesn't have it.
+                detail = (if (servers.shortName(s) != s.name) "${s.name} · " else "") + s.kind.label + (if (s.kind == com.adamsbuilds.valflix.servers.ServerKind.PLEX && !s.owned) " · shared with you" else "") +
                     if (insecure) " · turn on \"Allow addresses that aren't secure\" below to use it" else "",
             ) {
                 open(SettingsDialog.Choice(
                     servers.label(s),
-                    listOf("test" to "Test this server", "read" to "Read its library again", "libs" to "Choose libraries", if (s.on) "off" to "Turn off" else "on" to "Turn on") +
+                    listOf("test" to "Test this server", "read" to "Read its library again", "libs" to "Choose libraries", "name" to "Rename", if (s.on) "off" to "Turn off" else "on" to "Turn on") +
                         // A Plex server comes with its account: it can be turned off, and goes when you sign out.
                         (if (s.kind == com.adamsbuilds.valflix.servers.ServerKind.PLEX) emptyList() else listOf("remove" to "Remove")), "",
                 ) { pick ->
@@ -342,8 +343,9 @@ private fun serversSection(list: LazyListScope, graph: AppGraph, context: androi
                         "test" -> DialogChain.next = SettingsDialog.ServerTest(s.id)
                         "read" -> servers.refresh(force = true)
                         "libs" -> DialogChain.next = SettingsDialog.ServerLibraries(s.id)
+                        "name" -> DialogChain.next = SettingsDialog.Input("Rename", "Only changes what ValFlix calls it. Leave it empty to go back to the server's own name, ${s.name}.", s.custom) { servers.rename(s.id, it); null }
                         "on", "off" -> servers.setOn(s.id, pick == "on")
-                        "remove" -> DialogChain.next = SettingsDialog.Confirm("Remove ${s.name}?", "ValFlix will sign out of it and forget its library. Nothing on the server changes.", "Remove") { servers.remove(s.id) }
+                        "remove" -> DialogChain.next = SettingsDialog.Confirm("Remove ${servers.label(s)}?", "ValFlix will sign out of it and forget its library. Nothing on the server changes.", "Remove") { servers.remove(s.id) }
                     }
                 })
             }

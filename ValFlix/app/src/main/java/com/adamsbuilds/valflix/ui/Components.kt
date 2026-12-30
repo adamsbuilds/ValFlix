@@ -410,27 +410,52 @@ fun BoxScope.CloudBadge(show: Boolean, afterHeart: Boolean = false) {
     }
 }
 
-/** A media server: two units, one above the other. Drawn for ValFlix (it stands for Plex, Jellyfin and Emby alike). */
-val ServerIcon: androidx.compose.ui.graphics.vector.ImageVector by lazy {
-    androidx.compose.ui.graphics.vector.ImageVector.Builder("Server", 24.dp, 24.dp, 24f, 24f).addPath(
-        pathData = androidx.compose.ui.graphics.vector.PathParser()
-            .parsePathString("M4,3h16c1.1,0 2,0.9 2,2v4c0,1.1 -0.9,2 -2,2H4c-1.1,0 -2,-0.9 -2,-2V5C2,3.9 2.9,3 4,3zM5,6v2h2V6H5zM4,13h16c1.1,0 2,0.9 2,2v4c0,1.1 -0.9,2 -2,2H4c-1.1,0 -2,-0.9 -2,-2v-4C2,13.9 2.9,13 4,13zM5,16v2h2v-2H5z")
-            .toNodes(),
-        pathFillType = androidx.compose.ui.graphics.PathFillType.EvenOdd,
-        fill = androidx.compose.ui.graphics.SolidColor(Color.White),
-    ).build()
+/** Each kind of server's color, for its marks and badges. */
+fun serverColor(kind: com.adamsbuilds.valflix.servers.ServerKind): Color = when (kind) {
+    com.adamsbuilds.valflix.servers.ServerKind.PLEX -> Color(0xFFEBAF00)
+    com.adamsbuilds.valflix.servers.ServerKind.JELLYFIN -> Color(0xFFBB7FE0)
+    com.adamsbuilds.valflix.servers.ServerKind.EMBY -> Color(0xFF6CCB65)
+}
+
+private val serverIcons = java.util.concurrent.ConcurrentHashMap<List<com.adamsbuilds.valflix.servers.ServerKind>, androidx.compose.ui.graphics.vector.ImageVector>()
+
+/**
+ * A media server: units one above the other, drawn for ValFlix. One for each kind of server that has the title, in its
+ * color; two of the same color for just one.
+ */
+internal fun serverIcon(kinds: List<com.adamsbuilds.valflix.servers.ServerKind>) = serverIcons.getOrPut(kinds) {
+    val units = if (kinds.size == 1) kinds + kinds else kinds
+    // Two units of 8 with 2 between, or three of 6 with 1.5 between.
+    val h = if (units.size == 2) 8f else 6f
+    val step = if (units.size == 2) 10f else 7.5f
+    val top = if (units.size == 2) 3f else 1.5f
+    val r = if (units.size == 2) 2f else 1.6f
+    val builder = androidx.compose.ui.graphics.vector.ImageVector.Builder("Server", 24.dp, 24.dp, 24f, 24f)
+    units.forEachIndexed { i, kind ->
+        val y = top + i * step
+        val side = h - 2 * r
+        builder.addPath(
+            pathData = androidx.compose.ui.graphics.vector.PathParser().parsePathString(
+                "M${2 + r},${y}H${22 - r}a$r,$r 0,0 1,$r ${r}v${side}a$r,$r 0,0 1,-$r ${r}H${2 + r}a$r,$r 0,0 1,-$r -${r}v-${side}a$r,$r 0,0 1,$r -${r}z" +
+                    "M5,${y + h / 2 - 1}v2h2v-2z",
+            ).toNodes(),
+            pathFillType = androidx.compose.ui.graphics.PathFillType.EvenOdd,
+            fill = androidx.compose.ui.graphics.SolidColor(serverColor(kind)),
+        )
+    }
+    builder.build()
 }
 
 /** A small server in the top-left corner of anything on your own servers, after the heart and the cloud ([place] of them). */
 @Composable
-fun BoxScope.ServerBadge(show: Boolean, place: Int = 0) {
-    if (!show) return
+fun BoxScope.ServerBadge(kinds: List<com.adamsbuilds.valflix.servers.ServerKind>, place: Int = 0) {
+    if (kinds.isEmpty()) return
     Box(
         Modifier.align(Alignment.TopStart).padding(start = (6 + 28 * place).dp, top = 6.dp).size(24.dp)
             .clip(CircleShape).background(Color.Black.copy(alpha = 0.65f)),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(ServerIcon, contentDescription = "On your server", tint = Color(0xFF9BE28A), modifier = Modifier.size(14.dp))
+        Icon(serverIcon(kinds), contentDescription = "On " + kinds.joinToString(" and ") { it.label }, tint = Color.Unspecified, modifier = Modifier.size(if (kinds.size > 2) 16.dp else 14.dp))
     }
 }
 
@@ -439,11 +464,12 @@ fun BoxScope.ServerBadge(show: Boolean, place: Int = 0) {
 fun BoxScope.ServerMark(item: MediaItem) {
     val graph = LocalContext.current.graph
     @Suppress("UNUSED_VARIABLE") val changed = graph.servers.version
-    if (!graph.servers.has(item)) return
+    val kinds = graph.servers.kindsOn(item)
+    if (kinds.isEmpty()) return
     val cloud = graph.sources.cloud
     val ep = episodeOfCard(item)
     val inCloud = graph.prefs.cloudScrape && cloud.version >= 0 && if (ep != null) cloud.hasEpisode(item.id, ep.first, ep.second) else cloud.has(item)
-    ServerBadge(true, place = (if (graph.favorites.has(item.type, item.id)) 1 else 0) + (if (inCloud) 1 else 0))
+    ServerBadge(kinds, place = (if (graph.favorites.has(item.type, item.id)) 1 else 0) + (if (inCloud) 1 else 0))
 }
 
 /** The cloud mark on a card: a movie or show in your debrid cloud, an episode card's own episode. */

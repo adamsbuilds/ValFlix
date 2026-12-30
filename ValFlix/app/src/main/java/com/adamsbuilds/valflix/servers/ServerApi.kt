@@ -32,6 +32,13 @@ interface ServerApi {
     fun link(c: Conn, path: String): String
 
     companion object {
+        private val said = java.util.Collections.synchronizedSet(HashSet<String>())
+
+        /** A library of something else (music, home videos, collections), once a session: why a server's own total can be higher. */
+        fun notRead(c: Conn, name: String?, type: String) {
+            if (said.add("${c.server.id}|$name|$type")) AppLog.i("servers", "${c.server.name}: library ${name ?: "?"} isn't read, its kind is \"$type\"")
+        }
+
         /** What went wrong, in a few words. */
         fun why(r: HttpResult): String {
             val b = r.body.lowercase()
@@ -72,7 +79,7 @@ class PlexApi(private val headers: (String) -> Map<String, String>) : ServerApi 
     override suspend fun libraries(c: Conn): List<Library> =
         get(c, "/library/sections").optJSONArray("Directory")?.objects().orEmpty().mapNotNull { d ->
             val type = d.optString("type")
-            if (type != "movie" && type != "show") null else Library(d.optString("key"), d.str("title") ?: "Library", type == "show", type == "movie")
+            if (type != "movie" && type != "show") null.also { ServerApi.notRead(c, d.str("title"), type) } else Library(d.optString("key"), d.str("title") ?: "Library", type == "show", type == "movie")
         }
 
     override suspend fun page(c: Conn, lib: Library, shows: Boolean, start: Int, size: Int, newest: Boolean): Page {
@@ -173,7 +180,7 @@ class JellyApi(private val kind: ServerKind, private val headers: (String) -> Ma
         get(c, if (kind == ServerKind.EMBY) "/Users/${user(c)}/Views" else "/UserViews?userId=${user(c)}").optJSONArray("Items")?.objects().orEmpty().mapNotNull { v ->
             val type = v.optString("CollectionType").lowercase()
             // No type: movies and shows together.
-            if (type !in setOf("movies", "tvshows", "", "mixed", "null")) null
+            if (type !in setOf("movies", "tvshows", "", "mixed", "null")) null.also { ServerApi.notRead(c, v.str("Name"), type) }
             else Library(v.optString("Id"), v.str("Name") ?: "Library", shows = type != "movies", movies = type != "tvshows")
         }
 

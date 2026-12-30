@@ -86,8 +86,25 @@ class MediaServers(private val prefs: Prefs) {
     val any: Boolean get() = servers.any { it.on }
     val plexLinked: Boolean get() = prefs.str("plex.token").isNotBlank()
 
-    /** Two servers with the same name are told apart by their kind. */
-    fun label(s: Server): String = if (servers.count { it.name == s.name } > 1) "${s.name} (${s.kind.label})" else s.name
+    /**
+     * A server's own name, where its kind is shown beside it: yours if you gave it one. A Plex server always has it (an
+     * account often has several); a Jellyfin or Emby one only when there are two of its kind, as it's mostly a PC's name.
+     */
+    fun shortName(s: Server): String = when {
+        s.custom.isNotBlank() -> s.custom
+        s.kind == ServerKind.PLEX || servers.count { it.kind == s.kind } > 1 -> s.name
+        else -> ""
+    }
+    fun shortName(ref: ServerRef): String = get(ref.server)?.let { shortName(it) }.orEmpty()
+
+    /** "Plex · Living Room", "Jellyfin". */
+    fun label(s: Server): String = listOf(s.kind.label, shortName(s)).filter { it.isNotBlank() }.joinToString(" · ")
+
+    /** What to call it in a sentence: "Living Room", "Jellyfin". */
+    private fun called(s: Server): String = shortName(s).ifBlank { s.kind.label }
+
+    /** Blank gives it its own name back. */
+    fun rename(id: String, name: String) { get(id)?.let { put(it.copy(custom = name.trim().take(40))); rows++ } }
 
     /** Plain http addresses may be used (Settings › My servers). Off until you allow it. */
     var allowHttp: Boolean
@@ -207,7 +224,7 @@ class MediaServers(private val prefs: Prefs) {
         prefs.setNow(tokens)
         synchronized(this) {
             val old = servers
-            val updated = now.map { (s, _) -> old.firstOrNull { it.id == s.id }?.let { o -> s.copy(on = o.on, skip = o.skip) } ?: s }
+            val updated = now.map { (s, _) -> old.firstOrNull { it.id == s.id }?.let { o -> s.copy(on = o.on, skip = o.skip, custom = o.custom) } ?: s }
             // One that's gone from the account goes from here too.
             val gone = old.filter { o -> o.kind == ServerKind.PLEX && updated.none { it.id == o.id } }
             gone.forEach { forget(it); prefs.remove(it.tokenKey) }
@@ -320,7 +337,7 @@ class MediaServers(private val prefs: Prefs) {
         val id = Server.idFor(f.kind, f.machineId)
         val local = ServerAddress.isPrivate(ServerAddress.host(f.url))
         prefs.setNow(mapOf("server.$id.token" to token))
-        put(Server(id, f.kind, f.name, f.machineId, user, listOf(Address(f.url, local)), version = f.version, skip = get(id)?.skip.orEmpty()))
+        put(Server(id, f.kind, f.name, f.machineId, user, listOf(Address(f.url, local)), version = f.version, skip = get(id)?.skip.orEmpty(), custom = get(id)?.custom.orEmpty()))
         best.remove(id); problems.remove(id); refused.remove(id)
         AppLog.i("servers", "${f.name} (${f.kind.label} ${f.version}): signed in over ${Address(f.url, local).label} ${ServerAddress.forLog(f.url)}")
         refresh(force = true)
@@ -497,18 +514,24 @@ class MediaServers(private val prefs: Prefs) {
             found[s.id] = libs
             val used = libs.filter { it.id !in s.skip }
             val out = ArrayList<Entry>()
+            // What each library gave, and how many the server says it has.
+            val counts = ArrayList<String>()
             for (lib in used) for (shows in listOf(false, true)) {
                 if (shows && !lib.shows || !shows && !lib.movies) continue
                 if (!full) { out += on(s) { api.page(it, lib, shows, 0, 60, newest = true) }.entries; continue }
                 var at = 0
+                val before = out.size
+                var total = 0
                 while (at < 100_000) {
                     val p = on(s) { api.page(it, lib, shows, at, PAGE) }
                     out += p.entries
+                    total = p.total
                     at += PAGE
                     if (at >= p.total || p.entries.isEmpty()) break
                     // Someone else's server, maybe: a breath between pages.
                     delay(150)
                 }
+                counts += "${lib.name}: ${out.size - before} of $total ${if (shows) "shows" else "movies"}" + if (out.size - before == total) "" else " (NOT ALL)"
             }
             if (get(s.id) == null) return
             val now = System.currentTimeMillis()
@@ -519,7 +542,8 @@ class MediaServers(private val prefs: Prefs) {
                 val none = entries.count { it.tmdb == 0 }
                 AppLog.i("servers", "${s.name}: read its library ($why) in ${now - started} ms: ${entries.count { !it.show }} movies, ${entries.count { it.show }} shows in " +
                     used.joinToString { it.name }.ifBlank { "no libraries" } + (if (s.skip.isNotEmpty()) " (${libs.size - used.size} turned off)" else "") +
-                    " · $none without a TMDb id" + (if (none > 0) " (${entries.count { it.tmdb == 0 && it.imdb.isNotBlank() }} have an IMDb id)" else ""))
+                    " · $none without a TMDb id" + (if (none > 0) " (${entries.count { it.tmdb == 0 && it.imdb.isNotBlank() }} have an IMDb id)" else "") +
+                    "\n    " + counts.joinToString(" · ") + (if (out.size > entries.size) " · ${out.size - entries.size} listed twice" else ""))
             } else if (old != null) {
                 val known = old.entries.mapTo(HashSet()) { it.item }
                 val new = out.distinctBy { it.item }.filter { it.item !in known }
@@ -564,7 +588,13 @@ class MediaServers(private val prefs: Prefs) {
     fun hasShow(id: Int): Boolean = active().any { libraries[it.id]?.shows?.contains(id) == true }
     fun has(item: MediaItem): Boolean = item.id > 0 && if (item.type == MediaType.MOVIE) hasMovie(item.id) else hasShow(item.id)
     /** Known once that season's page was opened ([loadSeason]). */
-    fun hasEpisode(id: Int, season: Int, episode: Int): Boolean = active().any { s -> marks["${s.id}:$id:$season"]?.contains(episode) == true }
+    fun hasEpisode(id: Int, season: Int, episode: Int): Boolean = episodeOn(id, season, episode).isNotEmpty()
+
+    /** The kinds of server that have it, for its mark (two Plex servers are one kind). */
+    fun kindsOn(item: MediaItem): List<ServerKind> = if (item.id <= 0) emptyList() else
+        active().filter { s -> libraries[s.id]?.let { item.id in if (item.type == MediaType.MOVIE) it.movies else it.shows } == true }.map { it.kind }.distinct().sorted()
+    fun episodeOn(id: Int, season: Int, episode: Int): List<ServerKind> =
+        active().filter { s -> marks["${s.id}:$id:$season"]?.contains(episode) == true }.map { it.kind }.distinct().sorted()
     /** The servers that have it, by name (for the Info screen). */
     fun where(item: MediaItem): List<String> = active().filter { s -> libraries[s.id]?.let { item.id in if (item.type == MediaType.MOVIE) it.movies else it.shows } == true }.map { label(it) }
 
@@ -710,7 +740,7 @@ class MediaServers(private val prefs: Prefs) {
     /** The server's own words when it ended this play itself ("Playback has been paused for too long"), else null. */
     fun ended(url: String): String? = watchingOf(url)?.ended
     /** The name of the server a source is on. */
-    fun nameOf(ref: ServerRef): String = get(ref.server)?.name ?: ref.kind.label
+    fun nameOf(ref: ServerRef): String = get(ref.server)?.let { called(it) } ?: ref.kind.label
 
     /**
      * Tells Plex how this play is doing ([state]: playing, paused, buffering or stopped), on every change and about
@@ -799,10 +829,10 @@ class MediaServers(private val prefs: Prefs) {
             code <= 0 -> "couldn't connect"
             s.kind == ServerKind.PLEX && (code == 402 || "watch pass" in t || "plex pass" in t || "subscription" in t) ->
                 "Plex says watching away from home needs Plex Pass (yours or the server owner's) or a Remote Watch Pass."
-            code == 404 -> "${s.name} lists that file, but it isn't there any more. Try another one."
-            code == 401 || code == 403 -> "${s.name} won't let this account play that file ($code)."
-            code == 503 || code == 429 -> "${s.name} is too busy to send that file right now. Try again in a minute."
-            else -> "${s.name} couldn't send that file (error $code)."
+            code == 404 -> "${called(s)} lists that file, but it isn't there any more. Try another one."
+            code == 401 || code == 403 -> "${called(s)} won't let this account play that file ($code)."
+            code == 503 || code == 429 -> "${called(s)} is too busy to send that file right now. Try again in a minute."
+            else -> "${called(s)} couldn't send that file (error $code)."
         }
     }
 

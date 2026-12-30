@@ -870,7 +870,7 @@ private fun SourceRow(
                     if (showAudioKind) s.audioKind?.let { Badge(it, VF.Accent, Color.Black) }
                     (com.adamsbuilds.valflix.player.Codecs.unsupportedReason(s.name) ?: cantPlay[s.hash.lowercase()])?.let { Badge("$it · NOT SUPPORTED HERE", VF.Warn, Color.Black) }
                     if (s.cloud != null) Badge("IN YOUR CLOUD", VF.Accent, Color.Black)
-                    if (s.server != null) Badge("YOUR SERVER", VF.Accent, Color.Black)
+                    s.server?.let { Badge(it.kind.label.uppercase(), serverColor(it.kind), Color.Black) }
                     // Named after one episode, but its torrent is a pack by its files: said too, or the pack size makes no sense.
                     val count = if (s.packVideos > 1) " · ${s.packVideos} EPISODES" else ""
                     if (s.pack == "season") Badge("SEASON PACK$count")
@@ -885,8 +885,10 @@ private fun SourceRow(
                 if (s.sizeGb > 0) Text("%.2f GB".format(s.sizeGb), color = VF.Text, fontSize = l.meta, fontWeight = FontWeight.SemiBold)
                 // In a pack: the size above is this episode's (or movie's) own.
                 if (s.packGb > 0) Text("Pack: %.2f GB".format(s.packGb), color = VF.TextDim, fontSize = l.small, maxLines = 1)
+                // A server's kind is on its badge, so only its name goes here.
+                val servers = LocalContext.current.graph.servers
                 Text(
-                    s.providers.take(2).joinToString(" · ").uppercase() + if (s.providers.size > 2) " +${s.providers.size - 2}" else "",
+                    s.server?.let { servers.shortName(it).uppercase() } ?: (s.providers.take(2).joinToString(" · ").uppercase() + if (s.providers.size > 2) " +${s.providers.size - 2}" else ""),
                     color = VF.TextFaint, fontSize = l.small, fontWeight = FontWeight.Bold, maxLines = 1,
                 )
                 if (s.seeders > 0) Text("${s.seeders} seeds", color = VF.TextFaint, fontSize = l.small)

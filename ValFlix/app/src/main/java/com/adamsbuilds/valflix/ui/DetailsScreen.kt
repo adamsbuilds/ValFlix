@@ -664,7 +664,7 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList(), ini
                                 ep, graph.watch.episode(item.id, ep.season, ep.number),
                                 upcoming = upcomingFor(ep, airTimes, d.lastAired),
                                 inCloud = graph.prefs.cloudScrape && graph.sources.cloud.version >= 0 && graph.sources.cloud.hasEpisode(item.id, ep.season, ep.number),
-                                onServer = graph.servers.version >= 0 && graph.servers.hasEpisode(item.id, ep.season, ep.number),
+                                onServers = if (graph.servers.version >= 0) graph.servers.episodeOn(item.id, ep.season, ep.number) else emptyList(),
                                 onLongClick = { CardMenu.open(item, ep) },
                                 focusRequester = fr,
                                 onFocus = { lastEpisode[ep.season] = ep.number; if (epAtTop) focusedEp = ep },
@@ -856,7 +856,7 @@ private fun EpisodeCard(
     /** In your debrid cloud: a cloud in the corner. */
     inCloud: Boolean = false,
     /** On one of your own servers. */
-    onServer: Boolean = false,
+    onServers: List<com.adamsbuilds.valflix.servers.ServerKind> = emptyList(),
     onLongClick: (() -> Unit)? = null,
     focusRequester: FocusRequester? = null,
     onFocus: (() -> Unit)? = null,
@@ -874,7 +874,7 @@ private fun EpisodeCard(
                 if (url != null) AsyncImage(url, ep.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 if (upcoming != null) UpcomingOverlay(upcoming, dim = url != null) else WatchOverlay(mark)
                 CloudBadge(inCloud)
-                ServerBadge(onServer, place = if (inCloud) 1 else 0)
+                ServerBadge(onServers, place = if (inCloud) 1 else 0)
             }
         }
         Spacer(Modifier.height(8.dp))
