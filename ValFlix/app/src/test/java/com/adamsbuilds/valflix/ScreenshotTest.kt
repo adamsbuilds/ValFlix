@@ -14,7 +14,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -23,6 +26,7 @@ import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
@@ -536,6 +540,109 @@ class ScreenshotTest {
     @Test fun osdEpisodes() = osdShot("osd_06_episodes") {
         it.visible = true; it.episodesOpen = true; it.epSeason = 1; it.epSeasons = listOf(1, 2)
         it.epList = Fake.episodes; it.epIndex = 2; it.epCurrent = Fake.episodes[1]
+    }
+
+    /**
+     * The first row still loading, its place held: the remote goes down past it, up goes to the tabs and not into it,
+     * and when it comes in the card you're on keeps focus and stays where it is. Then up goes to it.
+     */
+    @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+    @Test fun settingsHomeFirstRowLate() {
+        val waiting = listOf(Shelf("Continue Watching", emptyList(), waiting = true)) + Fake.shelves.drop(1)
+        var rows by mutableStateOf(waiting)
+        var on = "none"
+        val fr = FocusRequester()
+        compose.setContent {
+            ValFlixTheme(forceTv = true) {
+                CompositionLocalProvider(LocalNav provides Nav(remember { mutableStateListOf<Screen>(Screen.Main) })) {
+                    val input = LocalInputModeManager.current
+                    LaunchedEffect(Unit) { input.requestInputMode(InputMode.Keyboard) }
+                    Box(Modifier.fillMaxSize()) {
+                        HomeLayout(rows, Fake.shelves[1].items[0], HeroInfo(Fake.shelves[1].items[0], Fake.details(MediaType.MOVIE)), {}, {},
+                            onFocusAt = { r, i -> on = "$r $i" }, firstFocus = fr)
+                        TopTabs(0) {}
+                    }
+                }
+            }
+        }
+        fun settle() { compose.waitForIdle(); compose.mainClock.advanceTimeBy(1200); compose.waitForIdle() }
+        fun press(key: androidx.compose.ui.input.key.Key) { compose.onRoot().performKeyInput { pressKey(key) }; settle() }
+        fun top(): Float = compose.onNode(androidx.compose.ui.test.isFocused()).fetchSemanticsNode().boundsInRoot.top
+        val k = androidx.compose.ui.input.key.Key
+        settle()
+        saveWindow(compose, "home_first_row_late")
+        var tries = 0
+        while (on == "none" && tries++ < 4) press(k.DirectionDown)
+        org.junit.Assert.assertEquals("Trending This Week 0", on)
+        press(k.DirectionRight)
+        org.junit.Assert.assertEquals("Trending This Week 1", on)
+        val at = top()
+        compose.runOnIdle { rows = Fake.shelves }
+        settle()
+        org.junit.Assert.assertEquals("the card you're on keeps focus", "Trending This Week 1", on)
+        org.junit.Assert.assertEquals("and doesn't move", at, top(), 2f)
+        press(k.DirectionUp)
+        org.junit.Assert.assertEquals("Continue Watching 0", on)
+        press(k.DirectionDown)
+        org.junit.Assert.assertTrue(on, on.startsWith("Trending This Week"))
+    }
+
+    /** Nothing came for the first row after all: it goes, and what you're on stays. */
+    @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+    @Test fun settingsHomeFirstRowNeverCame() {
+        var rows by mutableStateOf(listOf(Shelf("Continue Watching", emptyList(), waiting = true)) + Fake.shelves.drop(1))
+        var on = "none"
+        val fr = FocusRequester()
+        compose.setContent {
+            ValFlixTheme(forceTv = true) {
+                CompositionLocalProvider(LocalNav provides Nav(remember { mutableStateListOf<Screen>(Screen.Main) })) {
+                    val input = LocalInputModeManager.current
+                    LaunchedEffect(Unit) { input.requestInputMode(InputMode.Keyboard) }
+                    Box(Modifier.fillMaxSize()) {
+                        HomeLayout(rows, Fake.shelves[1].items[0], null, {}, {}, onFocusAt = { r, i -> on = "$r $i" }, firstFocus = fr)
+                        TopTabs(0) {}
+                    }
+                }
+            }
+        }
+        fun settle() { compose.waitForIdle(); compose.mainClock.advanceTimeBy(1200); compose.waitForIdle() }
+        fun press(key: androidx.compose.ui.input.key.Key) { compose.onRoot().performKeyInput { pressKey(key) }; settle() }
+        val k = androidx.compose.ui.input.key.Key
+        settle()
+        var tries = 0
+        while (on == "none" && tries++ < 4) press(k.DirectionDown)
+        press(k.DirectionRight)
+        compose.runOnIdle { rows = Fake.shelves.drop(1) }
+        settle()
+        org.junit.Assert.assertEquals("Trending This Week 1", on)
+        press(k.DirectionRight)
+        org.junit.Assert.assertEquals("Trending This Week 2", on)
+        press(k.DirectionDown)
+        org.junit.Assert.assertTrue(on, on.startsWith("Popular Shows"))
+        press(k.DirectionUp)
+        org.junit.Assert.assertTrue(on, on.startsWith("Trending This Week"))
+    }
+
+    /** Only Real-Debrid linked and everything hidden as uncached: it says why, and OK shows them. */
+    @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+    @Test fun settingsSourcesCantTellCached() {
+        ApplicationProvider.getApplicationContext<ValFlixApp>().graph.prefs.hideUncached = true
+        val hidden = (1..4).map { i ->
+            com.adamsbuilds.valflix.scrape.Source(hash = "h$i", name = "The.Long.Voyage.2026.1080p.WEB.h264-GRP$i", provider = "Add-on", sizeGb = 4.0 + i, seeders = 40, quality = "1080p",
+                tags = listOf("AVC", "WEB"), cachedOn = emptySet(), directUrl = null)
+        }
+        val result = com.adamsbuilds.valflix.scrape.ScrapeResult(sources = emptyList(), totalFound = 4, linkedDebrids = listOf("RD"), hidden = hidden)
+        val fr = FocusRequester()
+        shot("sources_cant_tell_cached", fr) {
+            Box(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 27.dp)) {
+                com.adamsbuilds.valflix.ui.SourceList(result, emptyList(), false, fr, { _, _ -> }, {}, Modifier.fillMaxSize())
+            }
+        }
+        compose.onNodeWithText("Show them").assertExists()
+        compose.onRoot().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionCenter) }
+        compose.waitForIdle(); compose.mainClock.advanceTimeBy(1200); compose.waitForIdle()
+        saveWindow(compose, "sources_cant_tell_cached_shown")
+        compose.onNodeWithText("Show them").assertDoesNotExist()
     }
 
     @Test

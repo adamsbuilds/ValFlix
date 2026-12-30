@@ -427,6 +427,7 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         @Volatile private var nextCache: Triple<Long, String?, List<RowEntry>>? = null
 
         /** Something was just watched or marked: ask Trakt again next time. */
+        private val nextLock = kotlinx.coroutines.sync.Mutex()
         fun dropNextCache() { nextCache = null }
 
         /**
@@ -631,7 +632,10 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
     @Volatile private var hiddenNow: Set<Int> = emptySet()
     override fun hiddenShows(): Set<Int> = hiddenNow
 
-    private suspend fun nextEpisodes(): List<RowEntry> {
+    /** Continue Watching and Next Episode both need these and load side by side: one reads, the other gets that answer. */
+    private suspend fun nextEpisodes(): List<RowEntry> = nextLock.withLock { readNextEpisodes() }
+
+    private suspend fun readNextEpisodes(): List<RowEntry> {
         val stamp = nextStamp.current()
         nextCache?.let { (at, was, list) ->
             val age = System.currentTimeMillis() - at

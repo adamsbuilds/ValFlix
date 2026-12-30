@@ -703,12 +703,15 @@ fun SourcesScreen(
     }
 }
 
+/** Nothing can be told to be cached: Hide uncached is on and only services that don't say are linked ([linked]: "RD", "AD"…). */
+internal fun cantTellCached(hideUncached: Boolean, linked: List<String>): Boolean = hideUncached && linked.isNotEmpty() && linked.all { it == "RD" || it == "AD" }
+
 @Composable
 private fun ScrapeStatusList(statuses: List<ScrapeStatus>, result: ScrapeResult?, failed: List<String>) {
     val l = LocalLayout.current
     val shown = result?.sources?.filter { it.key !in failed }.orEmpty()
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        statuses.forEach { (name, count, done, problem) ->
+        statuses.forEach { (name, count, done, problem, said) ->
             // "found · shown": duplicates, uncached and over-size results don't make the list.
             val shownHere = if (result == null) null else shown.count { name in it.providers }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -720,6 +723,7 @@ private fun ScrapeStatusList(statuses: List<ScrapeStatus>, result: ScrapeResult?
                 Text(
                     when {
                         !done -> ""
+                        said -> "error"
                         problem != null -> problem
                         shownHere == null || count == 0 -> "$count"
                         else -> "$count · $shownHere shown"
@@ -727,6 +731,9 @@ private fun ScrapeStatusList(statuses: List<ScrapeStatus>, result: ScrapeResult?
                     color = VF.TextFaint, fontSize = l.small,
                 )
             }
+            // The add-on's own message (a wrong key, a limit reached).
+            if (said && problem != null) Text(problem, color = VF.TextDim, fontSize = l.small, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 20.dp))
         }
         if (result != null) {
             Spacer(Modifier.height(6.dp))
@@ -761,6 +768,8 @@ internal fun SourceList(
     // The remote is somewhere in the list: more results coming in don't take it back to the top.
     var inside by remember { mutableStateOf(false) }
     val pool = if (filter == "hidden") hidden else shown
+    // Real-Debrid and AllDebrid don't say what's cached, so with only those linked nothing gets past Hide uncached.
+    val cantCheck = result != null && !result.partial && shown.isEmpty() && hidden.isNotEmpty() && cantTellCached(graph.prefs.hideUncached, result.linkedDebrids)
     val visible = when {
         filter.startsWith("p:") -> shown.filter { filter.removePrefix("p:") in it.providers }
         // A debrid's tab: every row shows and plays through that debrid only.
@@ -820,7 +829,8 @@ internal fun SourceList(
                 Spacer(Modifier.height(8.dp))
                 Text(
                     when {
-                        result.totalFound == 0 -> "None of your add-ons or indexers returned anything for this title."
+                        result.totalFound == 0 -> graph.scrapers.status.value.filter { it.said }.take(3).joinToString("\n") { "${it.provider} said: ${it.problem}" }
+                            .ifBlank { "None of your add-ons or indexers returned anything for this title." }
                         result.hiddenBySize > 0 -> "${result.totalFound} were found; ${result.hiddenBySize} are over your size limit (Settings › Sources)."
                         result.checkedOn.isEmpty() -> "${result.totalFound} were found, but they're hidden by your filters."
                         else -> "${result.totalFound} were found, but none are cached on " + result.checkedOn.joinToString(", ") + " or they're hidden by your filters."
@@ -843,7 +853,16 @@ internal fun SourceList(
                     "Uncached, over your size limit, a quality you turned off, past your best-of-each-quality, 3D, a trailer, or another movie's release. Uncached ones are sent to your debrid to download first.",
                     color = VF.TextFaint, fontSize = l.small, modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
                 )
-                if (visible.isEmpty()) {
+                if (visible.isEmpty() && cantCheck) Column(Modifier.padding(12.dp)) {
+                    Text(
+                        "${hidden.size} sources were found, but " + result.linkedDebrids.joinToString(" and ") { if (it == "RD") "Real-Debrid" else "AllDebrid" } +
+                            " doesn't tell apps what's cached, so Hide uncached hid them. You can look at them here: some will play right away, others download first.\n" +
+                            "To always see them, turn off Hide uncached in Settings › Sources, or use an add-on link that has your debrid set up in it (it marks what's cached).",
+                        color = VF.TextDim, fontSize = l.body, modifier = Modifier.widthIn(max = 560.dp),
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    PillButton("Show them", onClick = { filter = "hidden" }, focusRequester = firstFocus, primary = true)
+                } else if (visible.isEmpty()) {
                     Text(
                         if (shown.isEmpty()) "Nothing passed your settings. Open \"Hidden by settings\" to see what was found." else "Nothing here.",
                         color = VF.TextDim, fontSize = l.body, modifier = Modifier.padding(12.dp),
@@ -859,6 +878,10 @@ internal fun SourceList(
                 }
                 // A row that failed is gone: to the top. New results: only when the remote isn't in the list yet.
                 RequestFocusOnce(firstFocus, failed.size)
+                // "Show them" is gone once it's pressed: on to the first of them.
+                LaunchedEffect(filter) {
+                    if (filter == "hidden" && cantCheck) { delay(120); runCatching { firstFocus.requestFocus() } }
+                }
                 LaunchedEffect(result) {
                     delay(80)
                     if (!inside) runCatching { firstFocus.requestFocus() }

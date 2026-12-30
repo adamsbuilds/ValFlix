@@ -192,6 +192,8 @@ data class Shelf(
     val collections: List<CollectionHit>? = null,
     /** A browse or recommendation row: titles you hid with Hide from Home are left out of it. */
     val hideable: Boolean = false,
+    /** The page's first row while it's still loading: its place is held, with nothing in it yet. */
+    val waiting: Boolean = false,
 )
 
 class Tmdb(private val prefs: Prefs) {

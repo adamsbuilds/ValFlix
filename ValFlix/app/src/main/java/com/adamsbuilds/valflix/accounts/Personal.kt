@@ -41,7 +41,7 @@ data class RowEntry(
  * so they work with any provider, or none. [loadFrom] gives one service's own rows (offered separately in Appearance › Rows).
  */
 class PersonalRows(private val prefs: Prefs, private val tmdb: Tmdb, private val drops: Drops, private val spots: DeviceSpots,
-    private val early: EarlyAir, private val watched: () -> Map<Int, Set<String>>, private val provider: () -> WatchTracker) {
+    private val early: EarlyAir, private val airDates: AirDates, private val watched: () -> Map<Int, Set<String>>, private val provider: () -> WatchTracker) {
 
     suspend fun load(kind: RowKind): List<RowEntry> = coroutineScope {
         val p = provider()
@@ -97,12 +97,13 @@ class PersonalRows(private val prefs: Prefs, private val tmdb: Tmdb, private val
     private suspend fun airedOnly(kind: RowKind, all: List<RowEntry>): List<RowEntry> {
         if (kind != RowKind.CONTINUE && kind != RowKind.SHOWS_NEXT) return all
         val today = java.time.LocalDate.now().toString()
+        val started = System.currentTimeMillis()
+        val before = airDates.asked.get()
         return coroutineScope {
             all.map { e ->
                 async {
                     if (e.type != MediaType.TV || e.progress != null || e.season == null || e.episode == null) return@async e
-                    val ep = runCatching { tmdb.season(e.tmdbId, e.season) }.getOrNull() ?: return@async e
-                    val date = ep.firstOrNull { it.number == e.episode }?.airDate
+                    val date = airDates.of(e.tmdbId, e.season, e.episode)?.date
                     if (date.isNullOrBlank() || date > today) return@async null
                     // Placed by whichever is newer: when you last watched the show, or when this episode came out
                     // (a new season of a show you'd caught up on moves up on release day; anything you watch
@@ -111,6 +112,10 @@ class PersonalRows(private val prefs: Prefs, private val tmdb: Tmdb, private val
                     if (aired != null && aired > e.at) e.copy(at = aired) else e
                 }
             }.mapNotNull { it.await() }
+        }.also {
+            airDates.save()
+            val took = System.currentTimeMillis() - started
+            if (took >= 500) com.adamsbuilds.valflix.core.AppLog.i("rows", "air dates for ${all.size} in $took ms, ${airDates.asked.get() - before} seasons asked for")
         }
     }
 

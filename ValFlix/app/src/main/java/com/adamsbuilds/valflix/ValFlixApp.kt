@@ -130,7 +130,13 @@ class AppGraph(context: Context) {
         watch.onShows = e::check
         e.onChange = { shows -> watch.recountAired(shows); com.adamsbuilds.valflix.ui.Rows.invalidatePersonal() }
     }
-    val personal = PersonalRows(prefs, tmdb, providers.drops, providers.spots, early, watch::allWatchedShows) { providers.current }
+    /** When the episodes in Continue Watching and Next Episode came out, kept on the device. */
+    val airDates = com.adamsbuilds.valflix.accounts.AirDates(
+        java.io.File(prefs.filesDir, "air_dates.txt"),
+        fetch = { show, season -> tmdb.seasonAsDated(show, season).map { com.adamsbuilds.valflix.accounts.AirDates.Ep(it.number, it.airDate, it.stillPath) } },
+        sooner = { show -> early.dates(show).mapValues { (at, out) -> com.adamsbuilds.valflix.accounts.AirDates.Ep(at.second, out.date, out.picture.ifBlank { null }) } },
+    )
+    val personal = PersonalRows(prefs, tmdb, providers.drops, providers.spots, early, airDates, watch::allWatchedShows) { providers.current }
     /** Favorites (this device only), shown in Library. */
     val favorites = com.adamsbuilds.valflix.core.Favorites(prefs)
     val collectionFavorites = com.adamsbuilds.valflix.core.CollectionFavorites(prefs)

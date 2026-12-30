@@ -453,10 +453,11 @@ private fun BrowseTab(key: String, grabFocus: Boolean = false, onGrabbed: () -> 
         heroInfo = HeroInfo(item, d, ep)
         if (d == null || (epLoading != null && ep == null)) heroInfo = HeroInfo(item, d ?: loading.await(), ep ?: epLoading?.await())
     }
-    if (grabFocus && shelves != null && restoreKey == null) {
+    // (Not while the first row's place is only held; and if you've gone down to another row by then, you stay there.)
+    if (grabFocus && shelves != null && shelves?.firstOrNull()?.waiting != true && restoreKey == null) {
         LaunchedEffect(Unit) {
             delay(150)
-            runCatching { firstFocus.requestFocus() }
+            if (focusRow == null) runCatching { firstFocus.requestFocus() }
             onGrabbed()
         }
     }
@@ -632,6 +633,7 @@ fun HomeLayout(
                     contentPadding = PaddingValues(bottom = if (showHero) l.screenH * 0.5f else 24.dp),
                 ) {
                     itemsIndexed(rows, key = { _, it -> it.title }) { index, shelf ->
+                        if (shelf.waiting) { WaitingRow(shelf.title); return@itemsIndexed }
                         // Cards inside a row scroll normally; only the rows themselves pin to the top.
                         CompositionLocalProvider(LocalBringIntoViewSpec provides rowSpec) {
                             Box(Modifier.onFocusChanged { f ->
@@ -670,7 +672,7 @@ fun HomeLayout(
                                 onVerticalKey = { up ->
                                     val target = if (up) index - 1 else index + 1
                                     when {
-                                        target < 0 -> false // up from the first row: on to the tabs
+                                        target < 0 || (up && rows[target].waiting) -> false // up from the first row: on to the tabs
                                         target > rows.lastIndex -> true // nothing below the last row
                                         else -> { goToRow(target, up); true }
                                     }
@@ -698,6 +700,16 @@ private val heroEpisodes = java.util.concurrent.ConcurrentHashMap<String, com.ad
  * Watching, Next Episode), that episode too, so the panel shows its title, plot and TMDb score.
  */
 data class HeroInfo(val item: MediaItem, val details: Details?, val episode: com.adamsbuilds.valflix.tmdb.Episode? = null)
+
+/** A row that's still loading: its name and about the height it will have. */
+@Composable
+private fun WaitingRow(title: String) {
+    val l = LocalLayout.current
+    Column(Modifier.fillMaxWidth()) {
+        Text(title, color = VF.TextDim, fontSize = l.rowTitle, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = l.edge))
+        Box(Modifier.fillMaxWidth().height(if (l.isTv) l.screenH * 0.28f else 150.dp)) { Loading(Modifier.align(Alignment.Center)) }
+    }
+}
 
 /** Title area above the rows: logo, info line and description, fading from one title to the next. */
 @Composable

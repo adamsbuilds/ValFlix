@@ -55,7 +55,6 @@ import com.adamsbuilds.valflix.accounts.Linkable
 import com.adamsbuilds.valflix.graph
 import com.adamsbuilds.valflix.scrape.Release
 import com.adamsbuilds.valflix.player.Listening
-import com.adamsbuilds.valflix.player.SkipSound
 import com.adamsbuilds.valflix.player.SoundMode
 import com.adamsbuilds.valflix.player.SoundSystem
 import com.adamsbuilds.valflix.scrape.SortPriority
@@ -566,6 +565,13 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                         color = VF.TextFaint, fontSize = l.small, modifier = Modifier.padding(8.dp),
                     )
                 }
+                item(key = "addon:which") {
+                    Text(
+                        "Which link to use: with TorBox, Premiumize or Offcloud, an add-on's plain link works best (no debrid set up on its page; if it asks what to list, pick torrents). ValFlix checks what's cached itself. " +
+                            "Real-Debrid and AllDebrid don't tell apps what's cached, so with only those, set yours up on the add-on's page and use that link. Either way, link your debrid in ValFlix too.",
+                        color = VF.TextFaint, fontSize = l.small, modifier = Modifier.padding(8.dp),
+                    )
+                }
                 val addons = s.customAddons()
                 addons.forEachIndexed { index, url ->
                     item(key = "addon:$url") {
@@ -1051,12 +1057,6 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                 }
                 item(key = "p:fps") {
                     SettingRow("Match frame rate", if (prefs.matchFrameRate) "On" else "Off", detail = "Switches the TV to the video's frame rate (24p, 25p, …) for smoother motion; the screen may go black for a moment") { prefs.matchFrameRate = !prefs.matchFrameRate }
-                }
-                if (BuildConfig.CHANNEL == "test") item(key = "p:skip_sound") {
-                    val cur = SkipSound.Mode.of(prefs.skipSound)
-                    SettingRow("Sound during skips (test)", cur.label, detail = "For testing Dolby Atmos after skips. Counts from the next time a video is started") {
-                        open(SettingsDialog.Choice("Sound during skips (test)", SkipSound.Mode.entries.map { it.key to it.label }, cur.key) { prefs.skipSound = it })
-                    }
                 }
                 header("What ValFlix sees")
                 item(key = "s:sees_sound") {

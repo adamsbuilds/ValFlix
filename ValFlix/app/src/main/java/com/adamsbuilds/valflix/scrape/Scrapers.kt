@@ -72,10 +72,15 @@ private class Job(
 )
 
 /** One add-on or search in the source list. [problem] says why it failed ("error 502", "no answer"); null when it didn't. */
-data class ScrapeStatus(val provider: String, val count: Int, val done: Boolean, val problem: String? = null)
+data class ScrapeStatus(val provider: String, val count: Int, val done: Boolean, val problem: String? = null,
+    /** [problem] is the add-on's own message ("daily limit reached"), so it's worth showing in full. */
+    val said: Boolean = false)
 
 /** An add-on or server that couldn't be asked, with the reason in a few words for the source list and the log. */
 open class AddonFailed(val why: String) : Exception(why)
+
+/** An add-on that answered with an error of its own ([AddonErrors]). */
+class AddonSaid(message: String) : AddonFailed(message)
 
 class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Usenet, val torrents: TorrentIndexers) {
 
@@ -325,7 +330,12 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
             return emptyList()
         }
         if (!res.ok) throw AddonFailed(problem(res.code))
-        return res.obj()?.optJSONArray("streams")?.objects()?.mapNotNull { parseStremioStream(it) }.orEmpty()
+        val (errors, streams) = res.obj()?.optJSONArray("streams")?.objects().orEmpty().map { it to AddonErrors.of(it) }.partition { it.second != null }
+        if (errors.isNotEmpty()) {
+            if (streams.isEmpty()) throw AddonSaid(errors.first().second!!)
+            AppLog.w("scraper", "$label: also said \"${errors.first().second}\"")
+        }
+        return streams.mapNotNull { parseStremioStream(it.first) }
     }
 
     /** Red Light's filter_and_build_sources, trimmed to the parts that matter outside Kodi. */
@@ -433,9 +443,9 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
     /** True when nothing at all is set up to find sources. */
     fun nothingAdded(): Boolean = activeAddons().isEmpty() && torrents.active().isEmpty() && !easynews.active && usenet.active().isEmpty() && !hasServers()
 
-    private fun update(provider: String, count: Int, done: Boolean, problem: String? = null) {
+    private fun update(provider: String, count: Int, done: Boolean, problem: String? = null, said: Boolean = false) {
         if (done) AppLog.add(if (problem != null) "W" else "I", "scraper", "$provider: ${if (problem != null) "failed ($problem)" else "$count results"}")
-        _status.value = _status.value.map { if (it.provider == provider) ScrapeStatus(provider, count, done, problem) else it }
+        _status.value = _status.value.map { if (it.provider == provider) ScrapeStatus(provider, count, done, problem, said) else it }
     }
 
     /** Runs every add-on and search the user set up, in parallel and returns the merged, de-duplicated list. */
@@ -504,8 +514,10 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
                     return@async built.orEmpty()
                 }
                 var problem = "error"
+                var said = false
                 val hits = withTimeoutOrNull(timeout * 1000L + 2000L) {
                     runCatching { job.run() }.onFailure {
+                        said = it is AddonSaid
                         problem = when (it) {
                             is AddonFailed -> it.why
                             is kotlinx.coroutines.CancellationException -> "no answer"
@@ -515,7 +527,7 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
                 }
                 var built = if (job.byName) buildByName(job.name, hits.orEmpty(), q) else build(job.name, hits.orEmpty(), q)
                 if (job.directSizes) built = withDirectSizes(built)
-                update(job.name, built.size, true, if (hits == null) problem else null)
+                update(job.name, built.size, true, if (hits == null) problem else null, said && hits == null)
                 built
             }
         }

@@ -12,6 +12,7 @@ import com.adamsbuilds.valflix.tmdb.MediaItem
 import com.adamsbuilds.valflix.tmdb.MediaType
 import com.adamsbuilds.valflix.tmdb.Shelf
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.coroutineScope
 
 /** The screens whose rows can be picked and ordered in Settings › Appearance › Rows. */
@@ -561,6 +562,8 @@ object Rows {
     /**
      * Loads a section's shown rows all at once, handing over the rows that are in so far (in their
      * order) as each one finishes, once the first row is in, so a slow row doesn't hold up the page.
+     * A personal first row (Continue Watching, usually) that takes over 2 seconds has its place held
+     * ([Shelf.waiting]) and the others show meanwhile: nothing moves when it comes in.
      * Returns the full set at the end, and logs how long the slowest rows took.
      */
     suspend fun loadEach(graph: AppGraph, section: Section, onUpdate: (List<Shelf>) -> Unit): List<Shelf> = coroutineScope {
@@ -569,8 +572,11 @@ object Rows {
         val done = arrayOfNulls<List<Shelf>>(ids.size)
         val took = LongArray(ids.size)
         val lock = Any()
-        fun shown(): List<Shelf> = done.filterNotNull().flatten()
-            .filter { it.items.isNotEmpty() || !it.lists.isNullOrEmpty() || !it.collections.isNullOrEmpty() }
+        // (Only once there's something else to show.)
+        var late = false
+        fun shown(): List<Shelf> = (if (late && done[0] == null) listOf(Shelf(rowTitle(graph, ids[0], section), emptyList(), waiting = true)) else emptyList<Shelf>())
+            .plus(done.filterNotNull().flatten())
+            .filter { it.waiting || it.items.isNotEmpty() || !it.lists.isNullOrEmpty() || !it.collections.isNullOrEmpty() }
             .distinctBy { it.title }
         ids.mapIndexed { i, id ->
             async {
@@ -580,10 +586,23 @@ object Rows {
                     done[i] = rows
                     took[i] = System.currentTimeMillis() - t0
                     // Wait for the first row (the one focus lands on), then show what's in as it comes.
-                    if (done[0] != null) shown() else null
+                    if (done[0] != null || late) shown().takeIf { l -> l.any { !it.waiting } } else null
                 }
                 if (update != null) onUpdate(update)
             }
+        }.also { rows ->
+            if (ids.size < 2 || kindsOf(ids[0]) == null) return@also
+            val hold = launch {
+                kotlinx.coroutines.delay(FIRST_ROW_MS)
+                val update = synchronized(lock) {
+                    if (done[0] != null) return@launch
+                    late = true
+                    shown().takeIf { l -> l.any { !it.waiting } }
+                }
+                com.adamsbuilds.valflix.core.AppLog.i("rows", "${section.label}: ${rowTitle(graph, ids[0], section)} is taking a while, the other rows show meanwhile")
+                if (update != null) onUpdate(update)
+            }
+            rows[0].invokeOnCompletion { hold.cancel() }
         }.forEach { it.await() }
         logOrder(graph, section, ids, done)
         val total = System.currentTimeMillis() - started
@@ -595,7 +614,9 @@ object Rows {
         shown()
     }
 
-    /** A row's name for the log. */
+    private const val FIRST_ROW_MS = 2_000L
+
+    /** A row's name. */
     private fun rowTitle(graph: AppGraph, id: String, section: Section): String =
         runCatching { title(graph, id, section) }.getOrNull() ?: id
 
@@ -908,17 +929,14 @@ object Rows {
     private suspend fun toItems(graph: AppGraph, entries: List<RowEntry>, stills: Boolean = true): List<MediaItem> {
         val byKey = entries.associateBy { it.type to it.tmdbId }
         val items = graph.tmdb.basics(entries.map { it.type to it.tmdbId })
-        // One season lookup per show and season (cached), all at once.
+        // Each episode's picture (kept on the device with its date), all at once.
         val stillOf: Map<Triple<Int, Int, Int>, String> = if (!stills) emptyMap() else coroutineScope {
             entries.filter { it.type == MediaType.TV && it.season != null && it.episode != null }
-                .map { it.tmdbId to it.season!! }.distinct()
-                .map { (id, season) ->
-                    async {
-                        runCatching { graph.tmdb.season(id, season) }.getOrDefault(emptyList())
-                            .mapNotNull { ep -> ep.stillPath?.let { Triple(id, ep.season, ep.number) to it } }
-                    }
-                }.flatMap { it.await() }.toMap()
+                .map { Triple(it.tmdbId, it.season!!, it.episode!!) }.distinct()
+                .map { at -> async { runCatching { graph.airDates.of(at.first, at.second, at.third) }.getOrNull()?.still?.let { at to it } } }
+                .mapNotNull { it.await() }.toMap()
         }
+        if (stills) graph.airDates.save()
         return items.map { item ->
             val e = byKey[item.type to item.id] ?: return@map item
             val episode = item.type == MediaType.TV && e.season != null && e.episode != null
