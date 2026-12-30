@@ -133,6 +133,7 @@ class SyncedRenderersFactory(context: Context, private val audioMode: String = "
             .setEnableFloatOutput(enableFloatOutput)
             .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
             .setAudioProcessors(arrayOf(SoundProcessor()))
+            .apply { SkipSound.provider(context)?.let { setAudioOutputProvider(it) } }
             .build()
         return object : ForwardingAudioSink(sink) {
             override fun getCurrentPositionUs(sourceEnded: Boolean): Long {

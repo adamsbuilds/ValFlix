@@ -217,6 +217,8 @@ class PlayerActivity : ComponentActivity() {
 
     /** The normal player, with what the log and the Info panel follow it by. */
     private fun newExo(videoSource: androidx.media3.datasource.DataSource.Factory, url: String): ExoPlayer {
+        SkipSound.mode = SkipSound.Mode.of(graph.prefs.skipSound)
+        AppLog.i("player", "sound during skips: ${SkipSound.mode.label}")
         val renderers = SyncedRenderersFactory(this, graph.prefs.audioDecoders)
         val exo = ExoPlayer.Builder(this, renderers)
             // Compressed or broken subtitle tracks get unpacked or skipped instead of stopping the video.
@@ -518,8 +520,12 @@ class PlayerActivity : ComponentActivity() {
         playerListener = object : Player.Listener {
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
                 if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    val before = lastSeekAt
                     lastSeekAt = System.currentTimeMillis()
                     skipShownAt = lastSeekAt
+                    AppLog.i("player", "skip: ${formatMs(oldPosition.positionMs)} to ${formatMs(newPosition.positionMs)}" +
+                        (if (before > 0) ", ${lastSeekAt - before} ms after the last" else "") + ", sound ${audioEncodingName(outNow)}, ${SkipSound.mode.label}" +
+                        if (SkipSound.failed) " (given up for this video: new outputs)" else "")
                     // A jump while playing: Now Playing's progress moves to it.
                     if (liveSent == true) liveUpdate(force = true)
                 }
@@ -1218,6 +1224,13 @@ class PlayerActivity : ComponentActivity() {
     private fun applyScrub() {
         handler.removeCallbacks(commitScrub)
         val to = osd.scrubTo ?: return
+        // Right after another skip it waits a moment; the time on screen is already where it's going.
+        val room = SkipSound.room(System.currentTimeMillis() - lastSeekAt)
+        if (room > 0) {
+            hideAt = maxOf(hideAt, System.currentTimeMillis() + 4_000)
+            handler.postDelayed(commitScrub, room)
+            return
+        }
         osd.scrubTo = null
         if (canSeek()) player?.seekTo(to)
         hideAt = System.currentTimeMillis() + 4_000
@@ -1347,6 +1360,7 @@ class PlayerActivity : ComponentActivity() {
         val from = System.currentTimeMillis()
         AppLog.i("player", "sound: ${audioEncodingName(enc)} output closed at ${formatMs(exo.currentPosition)}: $why")
         soundWait?.cancel()
+        SkipSound.letGo = true
         exo.stop()
         soundWait = scope.launch {
             var said = SoundBack.Now.WAIT
@@ -1359,6 +1373,7 @@ class PlayerActivity : ComponentActivity() {
             if (isFinishing || isDestroyed || stoppedHere || parked || exoPlayer !== exo || playUrl != url || exo.playbackState != Player.STATE_IDLE) return@launch
             AppLog.i("player", "sound: " + (if (said == SoundBack.Now.READY) "taken untouched again" else "still not taken untouched, starting anyway") + " after ${System.currentTimeMillis() - from} ms")
             lastLoadAt = System.currentTimeMillis()
+            SkipSound.letGo = false
             exo.prepare()
         }
     }
@@ -2169,7 +2184,9 @@ class PlayerActivity : ComponentActivity() {
         loadedSub = null
         pendingSubLabel = null
         soundWait?.cancel()
+        SkipSound.letGo = false
         if (fresh) {
+            SkipSound.failed = false
             untouched = 0
             untouchedMime = null
             soundRetried = false
@@ -2703,10 +2720,12 @@ class PlayerActivity : ComponentActivity() {
             // The first call just lists what's already connected.
             if (!started) { started = true; return }
             outputChangedAt = System.currentTimeMillis()
+            SkipSound.changedAt = android.os.SystemClock.elapsedRealtime()
             added.filter { it.isSink }.forEach { noteAudioEvent("output connected: ${deviceName(it)}") }
         }
         override fun onAudioDevicesRemoved(removed: Array<out android.media.AudioDeviceInfo>) {
             outputChangedAt = System.currentTimeMillis()
+            SkipSound.changedAt = android.os.SystemClock.elapsedRealtime()
             removed.filter { it.isSink }.forEach { noteAudioEvent("output disconnected: ${deviceName(it)}") }
         }
     }
