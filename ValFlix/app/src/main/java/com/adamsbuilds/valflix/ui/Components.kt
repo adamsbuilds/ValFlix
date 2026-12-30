@@ -450,11 +450,13 @@ internal fun serverIcon(kinds: List<com.adamsbuilds.valflix.servers.ServerKind>)
 @Composable
 fun BoxScope.ServerBadge(kinds: List<com.adamsbuilds.valflix.servers.ServerKind>, place: Int = 0) {
     if (kinds.isEmpty()) return
-    Box(
-        Modifier.align(Alignment.TopStart).padding(start = (6 + 28 * place).dp, top = 6.dp).size(24.dp)
-            .clip(CircleShape).background(Color.Black.copy(alpha = 0.65f)),
-        contentAlignment = Alignment.Center,
-    ) {
+    ServerDot(kinds, Modifier.align(Alignment.TopStart).padding(start = (6 + 28 * place).dp, top = 6.dp))
+}
+
+/** The server badge itself, also shown beside each server in Settings (so it's clear there what it means on a card). */
+@Composable
+fun ServerDot(kinds: List<com.adamsbuilds.valflix.servers.ServerKind>, modifier: Modifier = Modifier) {
+    Box(modifier.size(24.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.65f)), contentAlignment = Alignment.Center) {
         Icon(serverIcon(kinds), contentDescription = "On " + kinds.joinToString(" and ") { it.label }, tint = Color.Unspecified, modifier = Modifier.size(if (kinds.size > 2) 16.dp else 14.dp))
     }
 }

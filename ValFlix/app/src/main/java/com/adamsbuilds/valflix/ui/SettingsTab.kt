@@ -271,9 +271,9 @@ private fun SectionChip(name: String, selected: Boolean, onClick: () -> Unit) {
     }
 }
 
-/** [below]: the value goes on lines of its own under the title, in full (account details, which were cut off at the right). */
+/** [mark]: a server's badge in front, the one its titles get. [below]: the value goes on lines of its own under the title, in full (account details, which were cut off at the right). */
 @Composable
-private fun SettingRow(title: String, value: String = "", detail: String? = null, dimmed: Boolean = false, below: Boolean = false, onClick: () -> Unit) {
+private fun SettingRow(title: String, value: String = "", detail: String? = null, dimmed: Boolean = false, below: Boolean = false, mark: com.adamsbuilds.valflix.servers.ServerKind? = null, onClick: () -> Unit) {
     val l = LocalLayout.current
     // The section's first setting (the first row built: the list starts at the top of each section) is
     // where Right from the categories lands.
@@ -291,6 +291,10 @@ private fun SettingRow(title: String, value: String = "", detail: String? = null
             Modifier.fillMaxWidth().background(if (focused) Color.White else VF.Glass).padding(horizontal = 18.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (mark != null) {
+                ServerDot(listOf(mark), Modifier.alpha(if (dimmed && !focused) 0.5f else 1f))
+                Spacer(Modifier.width(14.dp))
+            }
             // Dimmed: something turned off (an add-on that isn't searched).
             Column(Modifier.weight(1f).alpha(if (dimmed && !focused) 0.5f else 1f)) {
                 // Title and description in full, however many lines they take (descriptions were cut at two).
@@ -327,14 +331,14 @@ private fun mask(s: String) = if (s.isBlank()) "Not set" else if (s.length <= 8)
 private fun serversSection(list: LazyListScope, graph: AppGraph, context: android.content.Context, open: (SettingsDialog) -> Unit) = with(list) {
     val servers = graph.servers
     header("My servers")
-    note("servers", "Play from your own Plex, Jellyfin or Emby server, or one shared with you. What's on it gets a mark on its artwork, and its files show up with your other sources. Nothing is changed on the server.")
+    note("servers", "Play from your own Plex, Jellyfin or Emby server, or one shared with you. What's on it gets that server's colored badge on its artwork, and its files show up with your other sources. Nothing is changed on the server.")
     servers.all().forEach { s ->
         item(key = "srv:${s.id}") {
             // (Read here, so the row changes as its library is read.)
             val status = if (servers.version >= 0) servers.status(s) else ""
             val insecure = servers.problem(s.id)?.contains("isn't secure") == true
             SettingRow(
-                servers.label(s), status, below = true, dimmed = !s.on,
+                servers.label(s), status, below = true, dimmed = !s.on, mark = s.kind,
                 // The server's own name, when the title doesn't have it.
                 detail = (if (servers.shortName(s) != s.name) "${s.name} · " else "") + s.kind.label + (if (s.kind == com.adamsbuilds.valflix.servers.ServerKind.PLEX && !s.owned) " · shared with you" else "") +
                     if (insecure) " · turn on \"Allow addresses that aren't secure\" below to use it" else "",
@@ -360,9 +364,9 @@ private fun serversSection(list: LazyListScope, graph: AppGraph, context: androi
     header("Plex account")
     item(key = "srv:plex") {
         val linked = servers.version >= 0 && servers.plexLinked
-        if (!linked) SettingRow("Link Plex", "", detail = "Scan the QR code or enter the code shown at plex.tv/link. Your servers, and ones shared with you, are added by themselves") {
+        if (!linked) SettingRow("Link Plex", "", detail = "Scan the QR code or enter the code shown at plex.tv/link. Your servers, and ones shared with you, are added by themselves", mark = com.adamsbuilds.valflix.servers.ServerKind.PLEX) {
             open(SettingsDialog.Code("Plex") { servers.startPlex() })
-        } else SettingRow("Plex", if (servers.plexRefused) "Sign-in expired" else "Linked", detail = "Look for new servers, or sign out") {
+        } else SettingRow("Plex", if (servers.plexRefused) "Sign-in expired" else "Linked", detail = "Look for new servers, or sign out", mark = com.adamsbuilds.valflix.servers.ServerKind.PLEX) {
             open(SettingsDialog.Choice("Plex", listOf("find" to "Find my Plex servers again", "out" to "Sign out of Plex"), "") { pick ->
                 if (pick == "find") servers.findPlex { found ->
                     android.widget.Toast.makeText(context, if (found < 0) "Plex couldn't be asked just now." else if (found == 1) "1 Plex server" else "$found Plex servers", android.widget.Toast.LENGTH_SHORT).show()
@@ -373,7 +377,7 @@ private fun serversSection(list: LazyListScope, graph: AppGraph, context: androi
     header("Jellyfin and Emby")
     listOf(com.adamsbuilds.valflix.servers.ServerKind.JELLYFIN, com.adamsbuilds.valflix.servers.ServerKind.EMBY).forEach { kind ->
         item(key = "srv:add:${kind.id}") {
-            SettingRow("Add ${if (kind == com.adamsbuilds.valflix.servers.ServerKind.EMBY) "an" else "a"} ${kind.label} server", "", detail = "Enter its address, then sign in" + if (kind == com.adamsbuilds.valflix.servers.ServerKind.JELLYFIN) " with a code or your name and password" else "") {
+            SettingRow("Add ${if (kind == com.adamsbuilds.valflix.servers.ServerKind.EMBY) "an" else "a"} ${kind.label} server", "", detail = "Enter its address, then sign in" + if (kind == com.adamsbuilds.valflix.servers.ServerKind.JELLYFIN) " with a code or your name and password" else "", mark = kind) {
                 open(SettingsDialog.Input("${kind.label} server address", "The address you open ${kind.label} at, e.g. http://192.168.1.10:8096", "") { typed ->
                     val (found, why) = servers.look(kind, typed)
                     if (found == null) why else {
