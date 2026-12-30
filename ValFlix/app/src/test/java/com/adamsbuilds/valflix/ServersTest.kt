@@ -174,10 +174,40 @@ class ServersTest {
         val f = fake { w, h -> plexAnswer(w, h) }
         plexSetup(f.url)
         prefs.set("servers.http", false)
+        // Not one at home.
+        prefs.set("servers.list", JSONArray(listOf(Server("p1", ServerKind.PLEX, "Test Plex", "machine1", addresses = listOf(Address(f.url))).json())).toString())
         val m = MediaServers(prefs)
         val why = runCatching { search(m, movie) }.exceptionOrNull()
         assertEquals("only answers on an address that isn't secure", (why as com.adamsbuilds.valflix.servers.ServerProblem).why)
         assertTrue(f.asked.all { "/identity" in it })
+    }
+
+    /** Your own Plex server at home over plain http, as with Jellyfin; not one shared with you, whose home addresses are someone else's. */
+    @Test fun yourOwnPlexServerAtHomeNeedsNoHttps() {
+        val f = fake { w, h -> plexAnswer(w, h) }
+        plexSetup(f.url)
+        prefs.set("servers.http", false)
+        fun set(owned: Boolean) { prefs.set("servers.list", JSONArray(listOf(Server("p1", ServerKind.PLEX, "Test Plex", "machine1", addresses = listOf(Address(f.url, local = true)), owned = owned).json())).toString()) }
+        set(true)
+        assertEquals(1, search(MediaServers(prefs), movie).size)
+        set(false)
+        assertTrue(runCatching { search(MediaServers(prefs), movie) }.isFailure)
+    }
+
+    /** A server that's stuck: the add-ons' results don't wait long for it, and not at all when it was stuck a moment ago. */
+    @Test fun aServerThatDoesntAnswerIsntWaitedForLong() {
+        val s = com.adamsbuilds.valflix.scrape.Scrapers.Companion
+        assertEquals(9_000L, s.serverWait(started = 0, restIn = 5_000, away = false))
+        assertEquals(8_000L, s.serverWait(started = 0, restIn = 500, away = false))
+        assertEquals(5_000L, s.serverWait(started = 0, restIn = 5_000, away = true))
+        val f = fake { w, h -> plexAnswer(w, h) }
+        plexSetup(f.url)
+        val m = MediaServers(prefs)
+        search(m, movie)
+        assertFalse(m.awayNow("Plex · Test Plex"))
+        f.socket.close()
+        assertTrue(runCatching { search(m, movie) }.isFailure)
+        assertTrue(m.awayNow("Plex · Test Plex"))
     }
 
     @Test fun aRefusedFileSaysWhy() {

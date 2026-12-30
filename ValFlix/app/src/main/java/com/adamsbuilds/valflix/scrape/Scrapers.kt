@@ -161,6 +161,13 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
     fun activeAddons(): List<String> = offAddons().let { off -> customAddons().filter { it !in off } }
 
     companion object {
+        /**
+         * Until when a server is waited for: four seconds after everything else is in, and eight from the start at least (one
+         * may have to wake its disks). One that didn't answer a moment ago ([away]) is asked too, but nothing waits for it.
+         */
+        internal fun serverWait(started: Long, restIn: Long, away: Boolean): Long =
+            if (away) restIn else maxOf(started + 8_000L, restIn + 4_000L)
+
         fun normalizeBase(raw: String): String {
             var u = raw.trim()
             if (u.startsWith("stremio://")) u = "https://" + u.removePrefix("stremio://")
@@ -388,6 +395,10 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
     /** Your media servers (Plex, Jellyfin, Emby), each with its search for a title. */
     var servers: (ScrapeQuery) -> List<Pair<String, suspend () -> List<Source>?>> = { emptyList() }
     var hasServers: () -> Boolean = { false }
+    /** A server (by its name here) that didn't answer a moment ago. */
+    var serverAway: (String) -> Boolean = { false }
+    /** Servers are asked apart from the rest: one that's stuck can't be cut short, and would hold everything up. */
+    private val apart = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
 
     /** Usenet only plays through TorBox, so it only searches when TorBox is linked. */
     var nzbPlayable: () -> Boolean = { false }
@@ -469,9 +480,13 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
         jobs.addAll(0, own)
         val ahead = arrayOfNulls<List<Source>>(own.size)
         if (own.isEmpty()) onServers?.invoke(emptyList(), true)
+        val started = System.currentTimeMillis()
+        val away = own.map { serverAway(it.name) }
+        // Closed once the search is over: a server that answers later has nothing to say to the next one's list.
+        val open = java.util.concurrent.atomic.AtomicBoolean(true)
         _status.value = jobs.map { ScrapeStatus(it.name, 0, false) }
-        val results = jobs.mapIndexed { n, job ->
-            async {
+        val running = jobs.mapIndexed { n, job ->
+            (if (n < own.size) apart else this@coroutineScope).async {
                 val direct = job.direct
                 if (direct != null) {
                     var why = "error"
@@ -480,6 +495,7 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
                             why = when (it) { is AddonFailed -> it.why; is kotlinx.coroutines.CancellationException -> "no answer"; else -> "error" }
                         }.getOrNull()
                     }
+                    if (n < own.size && !open.get()) return@async built.orEmpty()
                     update(job.name, built?.size ?: 0, true, if (built == null) why else null)
                     if (n < own.size) synchronized(ahead) {
                         ahead[n] = built.orEmpty()
@@ -502,7 +518,17 @@ class Scrapers(private val prefs: Prefs, val easynews: Easynews, val usenet: Use
                 update(job.name, built.size, true, if (hits == null) problem else null)
                 built
             }
-        }.map { it.await() }
+        }
+        val results = try {
+            val rest = running.drop(own.size).map { it.await() }
+            val now = System.currentTimeMillis()
+            val until = away.map { if (rest.isEmpty()) Long.MAX_VALUE else serverWait(started, now, it) }
+            while (running.take(own.size).withIndex().any { (n, r) -> !r.isCompleted && System.currentTimeMillis() < until[n] }) kotlinx.coroutines.delay(50)
+            open.set(false)
+            running.take(own.size).mapIndexed { n, r ->
+                if (r.isCompleted) r.await() else { update(own[n].name, 0, true, "no answer yet, not waited for"); emptyList() }
+            } + rest
+        } finally { open.set(false) }
         // One entry per torrent, remembering every source that found it.
         val merged = LinkedHashMap<String, Source>()
         results.flatten().forEach { s ->

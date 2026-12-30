@@ -66,9 +66,13 @@ class OtherPlayerActivity : Activity() {
         }
         try {
             if (kodi) {
-                KodiFollower.start(this, req, at)
+                KodiFollower.start(this, req, at, name, kodi = true)
                 startActivity(view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            } else startActivityForResult(view, 1)
+            } else {
+                // The others say nothing until they close, but Plex wants to hear from a play while it's on.
+                if (graph.servers.checksIn(req.url)) KodiFollower.start(this, req, at, name, kodi = false)
+                startActivityForResult(view, 1)
+            }
         } catch (e: Exception) {
             AppLog.w("player", "$name couldn't be opened: ${e.javaClass.simpleName}")
             KodiFollower.stop(this)
@@ -101,6 +105,8 @@ class OtherPlayerActivity : Activity() {
         // Some give no place once it's played to the end: they say so, or it's been long enough.
         val ended = said.finished || resultCode == RESULT_OK && said.pos <= 0 && length > 0 && away >= (length - WatchReport.startAt(graph, req)) * 0.8
         AppLog.i("player", "$name closed after ${away / 1000} s (result $resultCode): " + if (ended) "played to the end" else if (said.pos > 0) "at ${said.pos / 1000} s of ${length / 1000} s" else "didn't say where it was")
+        KodiFollower.cameBack()
+        if (graph.servers.checksIn(req.url)) graph.servers.checkIn(req.url, "stopped", if (ended) length else said.pos.takeIf { it > 0 } ?: PlayClock.at(WatchReport.startAt(graph, req), away, length) ?: 0L, length)
         val ignored = !ended && said.pos > 0 && ResumeSpot.ignored(WatchReport.startAt(graph, req), said.pos, away)
         if (ignored) AppLog.i("player", "$name started from the beginning instead, so your place stays at ${known / 1000} s")
         if (length > 0 && (ended || said.pos > 0)) WatchReport.stopped(graph, req, if (ended) length else said.pos, length, known, if (ignored) 0L else away)
@@ -108,7 +114,21 @@ class OtherPlayerActivity : Activity() {
     }
 }
 
-/** Follows a video in Kodi while ValFlix is out of sight. A service, or Android could put ValFlix to sleep meanwhile. */
+/**
+ * Where a video probably is by now, for a Plex server that has to hear from a play while nothing says where it is: by the
+ * clock from where it started, so a pause isn't seen. Pure, so it can be tested.
+ */
+object PlayClock {
+    /** Null once it can't still be playing: half an hour (for pauses) past its end, or four hours when its length isn't known. */
+    fun at(start: Long, elapsed: Long, length: Long): Long? {
+        if (length <= 0) return if (elapsed > 4 * 3_600_000L) null else start + elapsed
+        if (start + elapsed > length + 30 * 60_000L) return null
+        // Never far enough for the server to count it as watched on a guess.
+        return minOf(start + elapsed, maxOf(start, length * 85 / 100))
+    }
+}
+
+/** Follows a video in Kodi while ValFlix is out of sight, or keeps a Plex server told while another app plays its file. A service, or Android could put ValFlix to sleep meanwhile. */
 class KodiFollower : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -116,12 +136,17 @@ class KodiFollower : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         try {
-            ServiceCompat.startForeground(this, 41, notification(), if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0)
+            ServiceCompat.startForeground(this, 41, notification(intent?.getStringExtra("appName").orEmpty().ifBlank { "Kodi" }, intent?.getBooleanExtra("kodi", true) != false), if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0)
         } catch (e: Exception) { AppLog.w("player", "following Kodi: ${e.javaClass.simpleName}") }
         if (intent == null) { stopSelf(); return START_NOT_STICKY }
         val req = Playback.read(intent)
         val at = intent.getLongExtra("at", 0L)
         val graph = graph
+        if (!intent.getBooleanExtra("kodi", true)) {
+            val c = Clock().also { clock = it }
+            scope.launch { try { tell(req, at, c) } finally { over(c) } }
+            return START_NOT_STICKY
+        }
         val known = WatchReport.known(graph, req)
         var last = 0L; var savedAt = 0L; var played = 0L; var told: Boolean? = null
         var checked: Boolean? = null; var checkedAt = 0L
@@ -140,6 +165,7 @@ class KodiFollower : Service() {
         }
         watch = follow
         noAnswer = false
+        val since = System.currentTimeMillis()
         scope.launch {
             try {
                 follow.run { end ->
@@ -148,37 +174,66 @@ class KodiFollower : Service() {
                     if (follow.dur > 0) graph.servers.checkIn(req.url, "stopped", follow.pos, follow.dur)
                     if (follow.dur > 0) WatchReport.stopped(graph, req, follow.pos, follow.dur, known, played)
                 }
+                // Kodi can't be heard, but it may well be playing: Plex is told by the clock instead.
+                if (noAnswer && !follow.cameBack && graph.servers.checksIn(req.url)) {
+                    val c = Clock().also { clock = it }
+                    try { tell(req, at, c, since)?.let { (pos, dur) -> graph.servers.checkIn(req.url, "stopped", pos, dur) } } finally { if (clock === c) clock = null }
+                }
             } catch (e: Exception) {
                 AppLog.w("player", "following Kodi stopped: ${e.javaClass.simpleName}")
             } finally {
-                if (watch === follow) { watch = null; stopSelf() }
+                if (watch === follow) { watch = null; if (clock == null) stopSelf() }
             }
         }
         return START_NOT_STICKY
     }
 
-    private fun notification(): Notification {
-        if (Build.VERSION.SDK_INT >= 26) getSystemService(NotificationManager::class.java)
-            .createNotificationChannel(NotificationChannel(CHANNEL, "Playing in Kodi", NotificationManager.IMPORTANCE_LOW))
-        return NotificationCompat.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle("Playing in Kodi").setContentText("ValFlix is keeping your place").setOngoing(true).build()
+    private class Clock { @Volatile var back = false }
+    private fun over(c: Clock) { if (clock === c) { clock = null; if (watch == null) stopSelf() } }
+
+    /** A check-in every ten seconds until you're back, or it can't still be playing. The last place told, and the length. */
+    private suspend fun tell(req: PlayRequest, at: Long, c: Clock, since: Long = System.currentTimeMillis()): Pair<Long, Long>? {
+        val length = WatchReport.length(graph, req)
+        AppLog.i("player", "Plex is told by the clock how this goes, from ${at / 1000} s of ${length / 1000} s")
+        var last: Pair<Long, Long>? = null
+        var next = 0L
+        while (!c.back) {
+            val now = System.currentTimeMillis()
+            if (now >= next) {
+                next = now + 10_000
+                val pos = PlayClock.at(at, now - since, length)
+                if (pos == null) { AppLog.i("player", "it should be over by now, so Plex isn't told any more"); break }
+                graph.servers.checkIn(req.url, "playing", pos, length)
+                last = pos to length
+            }
+            kotlinx.coroutines.delay(500)
+        }
+        return last
     }
 
-    override fun onDestroy() { super.onDestroy(); if (watch == null) scope.cancel() }
+    private fun notification(name: String, followed: Boolean): Notification {
+        if (Build.VERSION.SDK_INT >= 26) getSystemService(NotificationManager::class.java)
+            .createNotificationChannel(NotificationChannel(CHANNEL, "Playing in another app", NotificationManager.IMPORTANCE_LOW))
+        return NotificationCompat.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle("Playing in $name").setContentText(if (followed) "ValFlix is keeping your place" else "ValFlix is keeping your server up to date").setOngoing(true).build()
+    }
+
+    override fun onDestroy() { super.onDestroy(); if (watch == null && clock == null) scope.cancel() }
 
     companion object {
         private const val CHANNEL = "other_player"
         @Volatile private var watch: KodiWatch? = null
+        @Volatile private var clock: Clock? = null
         /** Kodi's remote control didn't answer last time. */
         @Volatile var noAnswer = false
 
-        fun start(context: Context, req: PlayRequest, at: Long) {
+        fun start(context: Context, req: PlayRequest, at: Long, name: String, kodi: Boolean) {
             cameBack()
-            val i = Playback.write(Intent(context, KodiFollower::class.java), req).putExtra("at", at)
+            val i = Playback.write(Intent(context, KodiFollower::class.java), req).putExtra("at", at).putExtra("kodi", kodi).putExtra("appName", name)
             if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(i) else context.startService(i)
         }
 
-        fun cameBack() { watch?.cameBack = true }
+        fun cameBack() { watch?.cameBack = true; clock?.back = true }
         fun stop(context: Context) { cameBack(); context.stopService(Intent(context, KodiFollower::class.java)) }
     }
 }

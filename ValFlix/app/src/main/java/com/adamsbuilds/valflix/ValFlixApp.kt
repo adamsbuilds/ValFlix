@@ -155,6 +155,7 @@ class AppGraph(context: Context) {
     val servers = com.adamsbuilds.valflix.servers.MediaServers(prefs).also { s ->
         scrapers.servers = s::searches
         scrapers.hasServers = { s.any }
+        scrapers.serverAway = s::awayNow
     }
     val sources = SourceEngine(prefs, scrapers, debrids, torbox, servers = servers, showsNamed = { name, year ->
         tmdb.searchTyped(name, com.adamsbuilds.valflix.tmdb.MediaType.TV, year)?.map { it.id to it.title }

@@ -92,6 +92,8 @@ class KodiWatch(
     private val stepMs: Long = 1_000,
     private val connectMs: Long = 60_000,
     private val openMs: Long = 90_000,
+    /** How long Kodi may not answer before it counts as closed: it can hang for a while and go on. */
+    private val lostMs: Long = 30_000,
     /** Where it is, how long it is, and whether it's playing (not paused). */
     private val onSpot: (Long, Long, Boolean) -> Unit = { _, _, _ -> },
 ) {
@@ -134,10 +136,16 @@ class KodiWatch(
             pos = startMs
         }
         var gone = 0
+        var lostAt = 0L
         while (true) {
             delay(stepMs)
             if (cameBack) return End.CAME_BACK
-            if (!remote.alive && !remote.connect()) return End.KODI_CLOSED
+            if (!remote.alive && !remote.connect()) {
+                if (lostAt == 0L) lostAt = System.currentTimeMillis()
+                if (System.currentTimeMillis() - lostAt >= lostMs) return End.KODI_CLOSED
+                continue
+            }
+            lostAt = 0L
             val active = remote.call("Player.GetActivePlayers") as? JSONArray ?: if (remote.alive) JSONArray() else continue
             if (video(active) == null) {
                 // Twice in a row: there's a moment without a player while one opens.

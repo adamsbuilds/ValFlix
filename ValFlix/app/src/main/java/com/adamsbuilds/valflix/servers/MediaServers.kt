@@ -356,8 +356,17 @@ class MediaServers(private val prefs: Prefs) {
 
     fun problem(id: String): String? = problems[id]
 
-    /** Typed addresses were your choice; Plex's plain http ones are used only if you allow it. */
-    private fun usable(s: Server, a: Address) = a.secure || allowHttp || s.kind != ServerKind.PLEX && a.local
+    /** When a server last didn't answer at all (gone once it does). */
+    private val silent = ConcurrentHashMap<String, Long>()
+    /** The server called [label] didn't answer in the last two minutes. */
+    fun awayNow(label: String): Boolean = servers.any { s -> label(s) == label && silent[s.id]?.let { System.currentTimeMillis() - it < 2 * 60_000L } == true }
+
+    /**
+     * Plain http on your home network is fine, as it is for Jellyfin and Emby: for Plex, only for servers of your own (one
+     * shared with you gives home addresses of someone else's network). Any other plain http is used only if you allow it.
+     */
+    private fun usable(s: Server, a: Address) = a.secure || allowHttp ||
+        a.local && !a.relay && (s.kind != ServerKind.PLEX || s.owned && ServerAddress.isPrivate(ServerAddress.host(a.url)))
 
     class Probe(val address: Address, val ok: Boolean, val ms: Long, val why: String)
 
@@ -399,9 +408,10 @@ class MediaServers(private val prefs: Prefs) {
         val asked = s.addresses.sortedBy { it.rank }.map { a -> a to scope.async { probe(s, a) } }
         var goodAt = 0L
         while (asked.any { !it.second.isCompleted }) {
-            val good = hurry && asked.any { (a, p) -> a.secure && !a.relay && p.isCompleted && runCatching { p.await() }.getOrNull()?.ok == true }
-            if (good && goodAt == 0L) goodAt = System.currentTimeMillis()
-            if (good && System.currentTimeMillis() - goodAt > 700) break
+            // A plain http one leaves the secure ones a bit longer.
+            val good = if (!hurry) emptyList() else asked.filter { (a, p) -> usable(s, a) && !a.relay && p.isCompleted && runCatching { p.await() }.getOrNull()?.ok == true }
+            if (good.isNotEmpty() && goodAt == 0L) goodAt = System.currentTimeMillis()
+            if (good.isNotEmpty() && System.currentTimeMillis() - goodAt > if (good.any { it.first.secure }) 700 else 2_000) break
             delay(40)
         }
         val tried = asked.map { (a, p) ->
@@ -415,6 +425,7 @@ class MediaServers(private val prefs: Prefs) {
 
     private fun fail(s: Server, why: String, code: Int = 0): ServerProblem {
         problems[s.id] = why
+        if (code <= 0) silent[s.id] = System.currentTimeMillis()
         if (problemLogged.put(s.id, why) != why) AppLog.w("servers", "${s.name} (${s.kind.label}): $why")
         return ServerProblem(why, code)
     }
@@ -426,7 +437,7 @@ class MediaServers(private val prefs: Prefs) {
     private suspend fun <T> on(s: Server, work: suspend (Conn) -> T): T {
         val c = connect(s)
         try {
-            return work(c).also { problems.remove(s.id); problemLogged.remove(s.id) }
+            return work(c).also { problems.remove(s.id); problemLogged.remove(s.id); silent.remove(s.id) }
         } catch (e: ServerProblem) {
             val again = when {
                 e.code <= 0 -> { best.remove(s.id); connect(s, not = c.address) }
@@ -438,7 +449,7 @@ class MediaServers(private val prefs: Prefs) {
                 else -> throw fail(s, e.why, e.code)
             }
             if (e.code <= 0 && again.address == c.address) throw fail(s, e.why, e.code)
-            try { return work(again).also { problems.remove(s.id); refused.remove(s.id) } } catch (e2: ServerProblem) { throw fail(s, e2.why, e2.code) }
+            try { return work(again).also { problems.remove(s.id); refused.remove(s.id); silent.remove(s.id) } } catch (e2: ServerProblem) { throw fail(s, e2.why, e2.code) }
         }
     }
 
@@ -759,7 +770,7 @@ class MediaServers(private val prefs: Prefs) {
                 if (token.isBlank()) return@withLock
                 val started = System.currentTimeMillis()
                 val r = Http.get(
-                    "$base/:/timeline?ratingKey=${enc(w.item)}&key=${enc("/library/metadata/" + w.item)}&state=$state&time=${pos.coerceAtLeast(0)}&duration=$dur",
+                    "$base/:/timeline?ratingKey=${enc(w.item)}&key=${enc("/library/metadata/" + w.item)}&state=$state&time=${pos.coerceAtLeast(0)}" + if (dur > 0) "&duration=$dur" else "",
                     plexHeaders(token) + ("X-Plex-Session-Identifier" to w.session), timeoutSec = 8,
                 )
                 val ms = System.currentTimeMillis() - started

@@ -401,7 +401,7 @@ private fun serversSection(list: LazyListScope, graph: AppGraph, context: androi
         SettingRow("Server copies first", if (graph.prefs.serversFirst) "On" else "Off", detail = "Lists your servers' files above other sources (your debrid cloud stays on top). Autoplay goes by the same order") { graph.prefs.serversFirst = !graph.prefs.serversFirst }
     }
     item(key = "srv:http") {
-        SettingRow("Allow addresses that aren't secure", if (servers.allowHttp) "On" else "Off", detail = "Some servers can only be reached over plain http. Others on the way could then see your sign-in for that server. Secure addresses are always tried first") {
+        SettingRow("Allow addresses that aren't secure", if (servers.allowHttp) "On" else "Off", detail = "Your own servers on your home network work without this. Some others can only be reached over plain http. Others on the way could then see your sign-in for that server. Secure addresses are always tried first") {
             if (servers.allowHttp) servers.allowHttp = false
             else open(SettingsDialog.Confirm("Allow addresses that aren't secure?", "On a network you don't trust, someone could read what's sent to that server, your sign-in for it included. Only turn this on if your server can't be reached any other way.", "Allow") { servers.allowHttp = true })
         }

@@ -4,6 +4,7 @@ import android.content.Intent
 import com.adamsbuilds.valflix.core.Prefs
 import com.adamsbuilds.valflix.player.KodiRemote
 import com.adamsbuilds.valflix.player.KodiWatch
+import com.adamsbuilds.valflix.player.PlayClock
 import com.adamsbuilds.valflix.player.PlayRequest
 import com.adamsbuilds.valflix.player.PlayWith
 import com.adamsbuilds.valflix.player.Playback
@@ -39,10 +40,16 @@ class OtherPlayerTest {
         /** Seconds of video that go by with each question about where it is. */
         @Volatile var step = 60_000L
         @Volatile var endsAt = Long.MAX_VALUE
+        private val open = CopyOnWriteArrayList<java.net.Socket>()
+        /** The connection breaks, and a new one can be made. */
+        fun drop() = open.forEach { runCatching { it.close() } }
+        /** Kodi is gone, and whoever was connected with it. */
+        fun shut() { runCatching { socket.close() }; drop() }
         init {
             Thread {
                 while (!socket.isClosed) {
                     val c = runCatching { socket.accept() }.getOrNull() ?: break
+                    open += c
                     Thread {
                         runCatching {
                             while (true) {
@@ -149,6 +156,37 @@ class OtherPlayerTest {
         assertEquals(r, Playback.read(Playback.write(Intent(), r)))
         val m = PlayRequest(link, "Film", "", MediaType.MOVIE, 8, null, null, "", startOver = true)
         assertEquals(m, Playback.read(Playback.write(Intent(), m)))
+    }
+
+    /** Kodi can hang and go on: that isn't the end of it. */
+    @Test fun kodiThatHangsForAMomentIsStillFollowed() {
+        val port = kodi.socket.localPort
+        kodi.file = link; kodi.step = 1_000
+        var heard = 0
+        val w = KodiWatch(link, 0, KodiRemote(port), stepMs = 20, connectMs = 400, openMs = 600, lostMs = 300) { _, _, _ ->
+            heard++
+            if (heard == 3) kodi.drop()
+            if (heard == 8) kodi.file = null
+        }
+        assertEquals(KodiWatch.End.STOPPED, runBlocking { w.run {} })
+        assertEquals(8, heard)
+        // Gone for good: over after a while, not at once.
+        val other = Kodi().apply { file = link; step = 1_000 }
+        val gone = KodiWatch(link, 0, KodiRemote(other.socket.localPort), stepMs = 20, connectMs = 400, openMs = 600, lostMs = 300) { pos, _, _ -> if (pos > 3_000) other.shut() }
+        val started = System.currentTimeMillis()
+        assertEquals(KodiWatch.End.KODI_CLOSED, runBlocking { gone.run {} })
+        assertTrue(System.currentTimeMillis() - started >= 300)
+    }
+
+    /** What Plex is told while an app plays that says nothing itself. */
+    @Test fun theClockStandsInForAPlayer() {
+        val min = 60_000L
+        assertEquals(30 * min, PlayClock.at(20 * min, 10 * min, 60 * min))
+        assertEquals("not counted as watched on a guess", 51 * min, PlayClock.at(20 * min, 40 * min, 60 * min))
+        assertEquals("never behind where it started", 55 * min, PlayClock.at(55 * min, min, 60 * min))
+        assertNull(PlayClock.at(20 * min, 71 * min, 60 * min))
+        assertEquals(25 * min, PlayClock.at(0, 25 * min, 0))
+        assertNull(PlayClock.at(0, 241 * min, 0))
     }
 
     /** Kodi under another name, whether or not its screens were renamed with it. */
