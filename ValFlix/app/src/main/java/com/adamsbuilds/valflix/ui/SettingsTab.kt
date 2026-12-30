@@ -198,59 +198,65 @@ fun SettingsTab(start: Int = 0) {
         }
     }
 
-    when (val d = dialog) {
-        null -> Unit
-        is SettingsDialog.Link -> {
-            val t = d.target
-            if (t is DeviceLinkable && t.codeLinking) {
-                LinkDialog(
-                    serviceName = t.name,
-                    start = { t.startDeviceLink() },
-                    missingSetupHint = when (t.id) {
-                        "simkl" -> if (graph.prefs.simklClientId.isBlank()) "Add your Simkl Client ID under Settings › Accounts first." else null
-                        else -> null
-                    },
-                    onLinked = { UiCache.clear(); afterLinked(graph, t)?.let { DialogChain.next = it } },
-                    onDismiss = { dialog = DialogChain.next; DialogChain.next = null },
-                )
-            } else if (t is KeyLinkable) {
-                InputDialog(
-                    title = "Link ${t.name}",
-                    help = "Paste your ${t.name} API key. You'll find it at ${t.keyUrl.removePrefix("https://")}",
-                    onDismiss = { dialog = DialogChain.next; DialogChain.next = null },
-                    onSubmit = { key ->
-                        if (key.isBlank()) "Enter a key first." else t.linkWithKey(key).also {
-                            if (it == null) { UiCache.clear(); afterLinked(graph, t)?.let { ask -> DialogChain.next = ask } }
-                        }
-                    },
-                )
+    // Each step is a window of its own: without this, one text box following another kept what was typed in the last
+    // (a server's address stayed in the user name box, and the user name in the password box).
+    val d = dialog
+    androidx.compose.runtime.key(d) {
+        when (d) {
+            null -> Unit
+            is SettingsDialog.Link -> {
+                val t = d.target
+                if (t is DeviceLinkable && t.codeLinking) {
+                    LinkDialog(
+                        serviceName = t.name,
+                        start = { t.startDeviceLink() },
+                        missingSetupHint = when (t.id) {
+                            "simkl" -> if (graph.prefs.simklClientId.isBlank()) "Add your Simkl Client ID under Settings › Accounts first." else null
+                            else -> null
+                        },
+                        onLinked = { UiCache.clear(); afterLinked(graph, t)?.let { DialogChain.next = it } },
+                        onDismiss = { dialog = DialogChain.next; DialogChain.next = null },
+                    )
+                } else if (t is KeyLinkable) {
+                    InputDialog(
+                        title = "Link ${t.name}",
+                        help = "Paste your ${t.name} API key. You'll find it at ${t.keyUrl.removePrefix("https://")}",
+                        onDismiss = { dialog = DialogChain.next; DialogChain.next = null },
+                        onSubmit = { key ->
+                            if (key.isBlank()) "Enter a key first." else t.linkWithKey(key).also {
+                                if (it == null) { UiCache.clear(); afterLinked(graph, t)?.let { ask -> DialogChain.next = ask } }
+                            }
+                        },
+                    )
+                }
             }
+            is SettingsDialog.Unlink -> ConfirmDialog(
+                "Unlink ${d.target.name}?", "ValFlix will forget this account on this device.", "Unlink",
+                onConfirm = {
+                    d.target.unlink()
+                    // If it was the watch provider, another linked account (or ValFlix itself) takes over.
+                    graph.providers.afterUnlink(d.target.id)
+                    UiCache.clear(); Rows.invalidatePersonal()
+                }, onDismiss = { dialog = null },
+            )
+            is SettingsDialog.Input -> InputDialog(d.title, d.help, d.initial, onDismiss = { dialog = DialogChain.next; DialogChain.next = null }, long = d.long, onSubmit = d.submit)
+            is SettingsDialog.Confirm -> ConfirmDialog(d.title, d.message, d.confirm, onConfirm = d.action, onDismiss = { dialog = DialogChain.next; DialogChain.next = null })
+            is SettingsDialog.Update -> UpdateDialog(onDismiss = { dialog = null })
+            is SettingsDialog.SendSettings -> SendSettingsDialog(onDismiss = { dialog = null })
+            is SettingsDialog.ReceiveSettings -> ReceiveSettingsDialog(onDismiss = { dialog = null })
+            is SettingsDialog.Changelog -> ChangelogDialog(onDismiss = { dialog = null })
+            is SettingsDialog.Licence -> LicenceDialog(onDismiss = { dialog = null })
+            is SettingsDialog.RowsEditor -> RowsDialog(d.section, onDismiss = { dialog = null })
+            is SettingsDialog.Priority -> PriorityDialog(onDismiss = { dialog = null })
+            is SettingsDialog.Order -> OrderDialog(d.title, d.help, d.all, d.current, d.save, onDismiss = { dialog = null })
+            is SettingsDialog.Hidden -> HiddenTitlesDialog(onDismiss = { dialog = null })
+            is SettingsDialog.Choice -> ChoiceDialog(d.title, d.options, d.current, onPick = d.pick, onDismiss = { dialog = DialogChain.next; DialogChain.next = null })
+            is SettingsDialog.SyncProviders -> SyncProvidersDialog(onDismiss = { dialog = null })
+            is SettingsDialog.Code -> LinkDialog(serviceName = d.name, start = d.start, missingSetupHint = null, onLinked = {}, onDismiss = { dialog = null })
+            is SettingsDialog.ServerTest -> ServerTestDialog(d.id, onDismiss = { dialog = null })
+            is SettingsDialog.ServerLibraries -> ServerLibrariesDialog(d.id, onDismiss = { dialog = null })
         }
-        is SettingsDialog.Unlink -> ConfirmDialog(
-            "Unlink ${d.target.name}?", "ValFlix will forget this account on this device.", "Unlink",
-            onConfirm = {
-                d.target.unlink()
-                // If it was the watch provider, another linked account (or ValFlix itself) takes over.
-                graph.providers.afterUnlink(d.target.id)
-                UiCache.clear(); Rows.invalidatePersonal()
-            }, onDismiss = { dialog = null },
-        )
-        is SettingsDialog.Input -> InputDialog(d.title, d.help, d.initial, onDismiss = { dialog = DialogChain.next; DialogChain.next = null }, long = d.long, onSubmit = d.submit)
-        is SettingsDialog.Confirm -> ConfirmDialog(d.title, d.message, d.confirm, onConfirm = d.action, onDismiss = { dialog = DialogChain.next; DialogChain.next = null })
-        is SettingsDialog.Update -> UpdateDialog(onDismiss = { dialog = null })
-        is SettingsDialog.SendSettings -> SendSettingsDialog(onDismiss = { dialog = null })
-        is SettingsDialog.ReceiveSettings -> ReceiveSettingsDialog(onDismiss = { dialog = null })
-        is SettingsDialog.Changelog -> ChangelogDialog(onDismiss = { dialog = null })
-        is SettingsDialog.Licence -> LicenceDialog(onDismiss = { dialog = null })
-        is SettingsDialog.RowsEditor -> RowsDialog(d.section, onDismiss = { dialog = null })
-        is SettingsDialog.Priority -> PriorityDialog(onDismiss = { dialog = null })
-        is SettingsDialog.Order -> OrderDialog(d.title, d.help, d.all, d.current, d.save, onDismiss = { dialog = null })
-        is SettingsDialog.Hidden -> HiddenTitlesDialog(onDismiss = { dialog = null })
-        is SettingsDialog.Choice -> ChoiceDialog(d.title, d.options, d.current, onPick = d.pick, onDismiss = { dialog = DialogChain.next; DialogChain.next = null })
-        is SettingsDialog.SyncProviders -> SyncProvidersDialog(onDismiss = { dialog = null })
-        is SettingsDialog.Code -> LinkDialog(serviceName = d.name, start = d.start, missingSetupHint = null, onLinked = {}, onDismiss = { dialog = null })
-        is SettingsDialog.ServerTest -> ServerTestDialog(d.id, onDismiss = { dialog = null })
-        is SettingsDialog.ServerLibraries -> ServerLibrariesDialog(d.id, onDismiss = { dialog = null })
+        Unit
     }
 }
 
