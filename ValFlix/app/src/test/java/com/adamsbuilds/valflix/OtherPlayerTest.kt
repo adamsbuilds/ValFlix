@@ -151,6 +151,15 @@ class OtherPlayerTest {
         assertEquals(m, Playback.read(Playback.write(Intent(), m)))
     }
 
+    /** The same link twice is one VLC has a place of its own in. */
+    @Test fun aServersLinkIsNewEachTime() {
+        val url = "http://192.0.2.10:8096/Videos/1/stream?static=true&ApiKey=made-up"
+        val a = PlayerApps.fresh(url, true, 1_000_000); val b = PlayerApps.fresh(url, true, 2_000_000)
+        assertTrue(a.startsWith("$url&vf=") && a != b)
+        assertEquals(link, PlayerApps.fresh(link, false, 1_000_000))
+        assertTrue(PlayerApps.fresh("http://192.0.2.10/x", true, 5).startsWith("http://192.0.2.10/x?vf="))
+    }
+
     @Test fun theSameLinkIsRecognised() {
         assertTrue(KodiWatch.same("https://files.example.com/dl/abc/Some.Movie.2020.mkv", link))
         assertTrue(KodiWatch.same("https://h.example/a%20b/c+d.mkv", "https://h.example/a b/c+d.mkv?x=1"))

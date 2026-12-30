@@ -55,12 +55,14 @@ class OtherPlayerActivity : Activity() {
         AppLog.i("player", "opening \"${req.title}\"${if (req.subtitle.isBlank()) "" else " ${req.subtitle}"} in $name (${app.pkg})" + if (at > 0) " from ${at / 1000} s" else "")
         val view = Intent(Intent.ACTION_VIEW).apply {
             component = PlayerApps.screen(this@OtherPlayerActivity, app)
-            setDataAndType(Uri.parse(req.url), "video/*")
+            setDataAndType(Uri.parse(if (kodi) req.url else PlayerApps.fresh(req.url, graph.servers.sameLinkEachTime(req.url), System.currentTimeMillis())), "video/*")
             putExtra("title", if (req.subtitle.isBlank()) req.title else "${req.title} - ${req.subtitle}")
             putExtra("filename", req.title)
             putExtra("return_result", true)
             // VLC's own example gives it as a long; MX Player and the ones that copy it read an int.
-            if (at <= 0) putExtra("from_start", true) else if (app.pkg == "org.videolan.vlc") putExtra("position", at) else putExtra("position", at.toInt())
+            // From the beginning is said too: left out, some go to a place of their own.
+            if (at <= 0) putExtra("from_start", true)
+            if (app.pkg == "org.videolan.vlc") { if (at > 0) putExtra("position", at) } else putExtra("position", at.coerceAtLeast(0).toInt())
         }
         try {
             if (kodi) {
@@ -99,7 +101,9 @@ class OtherPlayerActivity : Activity() {
         // Some give no place once it's played to the end: they say so, or it's been long enough.
         val ended = said.finished || resultCode == RESULT_OK && said.pos <= 0 && length > 0 && away >= (length - WatchReport.startAt(graph, req)) * 0.8
         AppLog.i("player", "$name closed after ${away / 1000} s (result $resultCode): " + if (ended) "played to the end" else if (said.pos > 0) "at ${said.pos / 1000} s of ${length / 1000} s" else "didn't say where it was")
-        if (length > 0 && (ended || said.pos > 0)) WatchReport.stopped(graph, req, if (ended) length else said.pos, length, known, away)
+        val ignored = !ended && said.pos > 0 && ResumeSpot.ignored(WatchReport.startAt(graph, req), said.pos, away)
+        if (ignored) AppLog.i("player", "$name started from the beginning instead, so your place stays at ${known / 1000} s")
+        if (length > 0 && (ended || said.pos > 0)) WatchReport.stopped(graph, req, if (ended) length else said.pos, length, known, if (ignored) 0L else away)
         finish()
     }
 }

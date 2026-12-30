@@ -777,6 +777,9 @@ class MediaServers(private val prefs: Prefs) {
         }
     }
 
+    /** A Jellyfin or Emby link: the same one every time a file is played (Plex's has the play's own number in it). */
+    fun sameLinkEachTime(url: String): Boolean = all().any { s -> s.kind != ServerKind.PLEX && s.addresses.any { url.startsWith(it.url) } }
+
     /** A link to a source's file, checked: the server is asked for its first byte, so a refusal is known before the player opens. */
     suspend fun play(ref: ServerRef): String? {
         lastRefusal = null

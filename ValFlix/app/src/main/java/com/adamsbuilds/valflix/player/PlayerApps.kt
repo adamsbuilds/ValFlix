@@ -69,6 +69,12 @@ object PlayerApps {
         return ComponentName(app.pkg, if (there) wanted!! else app.activity)
     }
 
+    /**
+     * [url] made different from the last time, for a server that gives the same link every time ([same]): VLC goes back to
+     * its own place in a link it has just played, whatever it's asked. Servers pass over a word they don't know.
+     */
+    fun fresh(url: String, same: Boolean, now: Long): String = if (!same) url else url + (if ('?' in url) "&" else "?") + "vf=" + now.toString(36)
+
     /** What the players say when they close, whichever names they use for it. */
     class Said(val pos: Long, val dur: Long, val finished: Boolean)
 

@@ -24,6 +24,13 @@ data class ResumeSpot(
         const val SETTLED_MS = 60_000L
 
         /**
+         * Another player was asked to start at [asked] and closed at [pos] after [awayMs]: it began at the beginning instead,
+         * so where it closed says nothing about your place. Ten minutes in, you've plainly stayed with it.
+         */
+        fun ignored(asked: Long, pos: Long, awayMs: Long): Boolean =
+            asked > 60_000 && pos < asked - 60_000 && pos <= awayMs + 10_000 && awayMs < 10 * 60_000L
+
+        /**
          * The spot to save: [pos], unless it's behind the one there was ([known]) and this has hardly played ([playedMs]).
          * A copy that opened at the wrong place, or turned out to be something else, doesn't cost you your place.
          */

@@ -24,6 +24,17 @@ class ResumeSpotTest {
         assertEquals(15_000L, ResumeSpot.keep(15_000, hour, 58 * min, playedMs = 15_000))
     }
 
+    /** A player that was asked for your place and started from the beginning instead. */
+    @Test fun aPlayerThatIgnoredYourPlaceDoesntMoveIt() {
+        assertTrue(ResumeSpot.ignored(asked = 79 * min, pos = 19_000, awayMs = 24_000))
+        assertTrue(ResumeSpot.ignored(asked = 34 * min, pos = 3 * min, awayMs = 3 * min + 20_000))
+        // It did as asked, you skipped back a bit or well into it, or you stayed with it from the beginning.
+        assertFalse(ResumeSpot.ignored(asked = 79 * min, pos = 79 * min + 5_000, awayMs = 7_000))
+        assertFalse(ResumeSpot.ignored(asked = 79 * min, pos = 60 * min, awayMs = 2 * min))
+        assertFalse(ResumeSpot.ignored(asked = 34 * min, pos = 12 * min, awayMs = 12 * min + 20_000))
+        assertFalse(ResumeSpot.ignored(asked = 0, pos = 19_000, awayMs = 24_000))
+    }
+
     @Test fun theNextCopyCarriesOnFromTheLastOne() {
         val opened = 1_000_000_000L
         val spot = ResumeSpot("e:1:2:11", 30 * min, 41 * min, at = opened + 30 * min)
