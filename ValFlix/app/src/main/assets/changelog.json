@@ -1,5 +1,22 @@
 [
   {
+    "version": "0.1.145",
+    "date": "2026-12-30",
+    "notes": [
+      "Dolby and DTS sound stay on when Match frame rate changes your TV's refresh rate",
+      "Dolby sound holds up better when you skip several times in a row",
+      "Home: Continue Watching and Next Episode load faster, most of all when you're watching a lot of shows",
+      "Home: a slow Continue Watching row no longer holds up the rows below it",
+      "Add-ons: when an add-on sends back an error, like a wrong key, you see its message instead of a source that won't play",
+      "Sources: with only Real-Debrid or AllDebrid linked, ValFlix explains when Hide uncached has hidden everything, with a button to show the sources",
+      "Settings › Add-ons: a tip on which kind of add-on link works best with your debrid",
+      "Servers: one that's stuck no longer holds up the source list",
+      "Servers: Plex keeps your progress up to date in every player",
+      "Servers: your own Plex server at home also works over a regular http connection",
+      "Other players: more versions of Kodi are recognized, and Kodi can freeze for a moment without losing your place"
+    ]
+  },
+  {
     "version": "0.1.144",
     "date": "2026-12-29",
     "notes": [
