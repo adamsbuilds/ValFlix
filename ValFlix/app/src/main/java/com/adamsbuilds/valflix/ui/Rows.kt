@@ -778,6 +778,7 @@ object Rows {
             UiCache.get(key, maxAgeMs = 2 * 60_000L)?.let { return it }
             val t0 = System.currentTimeMillis()
             val entries = merged(kinds.map { graph.personal.load(it) })
+            if (RowKind.SHOWS_RECENT in kinds || RowKind.MOVIES_RECENT in kinds) graph.watch.recentlyWatched(entries)
             val listMs = System.currentTimeMillis() - t0
             val loadAll = if (kinds.any { it in growingKinds }) suspend { merged(kinds.map { graph.personal.loadAll(it) }) } else null
             val hideable = id in setOf("recs_movies", "recs_shows", "anime_recs")

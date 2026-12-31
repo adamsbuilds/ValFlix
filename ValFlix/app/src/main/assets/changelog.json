@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.1.146",
+    "date": "2026-12-30",
+    "notes": [
+      "Episodes you mark watched on your tracker's website now show their check marks on the show's page, even if you'd already opened it in ValFlix",
+      "Recently Watched: something you just marked on another device or website gets its check mark right away",
+      "A show's check mark goes away when new episodes come out, without restarting ValFlix"
+    ]
+  },
+  {
     "version": "0.1.145",
     "date": "2026-12-30",
     "notes": [

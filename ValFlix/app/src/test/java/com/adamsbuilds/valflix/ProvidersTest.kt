@@ -36,6 +36,10 @@ class ProvidersTest {
         var movies: Set<Int> = emptySet()
         var paused: Map<String, Float> = emptyMap()
         var episodes: Set<String> = emptySet()
+        var shows: Map<Int, Set<String>> = emptyMap()
+        var showsRead = 0
+        override val listsWatchedShows = true
+        override suspend fun watchedShows(): Map<Int, Set<String>> { showsRead++; return shows }
         override suspend fun watchedMovieIds(): Set<Int> = movies
         override suspend fun playbackProgress(): Map<String, Float> = paused
         override suspend fun showWatchedEpisodes(tmdbId: Int, imdbId: String?): Set<String> = episodes
@@ -134,6 +138,44 @@ class ProvidersTest {
         assertTrue(mv.watched); assertEquals(0.40f, mv.progress!!, 0.001f)
         assertEquals(com.adamsbuilds.valflix.accounts.WatchMark(true, null), w.movie(12))
         assertEquals(com.adamsbuilds.valflix.accounts.WatchMark(true, null), w.episode(82591, 1, 3))
+    }
+
+    /** A season marked on the service's website after its page was opened here: its episodes get their marks too, not only the card. */
+    @Test fun marksMadeElsewhereReachAPageThatWasOpen() = runBlocking {
+        trakt.on = true; p.afterLink("trakt")
+        trakt.shows = mapOf(5 to setOf("1:1"))
+        val w = com.adamsbuilds.valflix.accounts.WatchState(prefs, p, com.adamsbuilds.valflix.tmdb.Tmdb(prefs))
+        w.refresh(force = true)
+        w.loadShow(243200, "tt1")
+        assertFalse(w.episode(243200, 1, 1).watched)
+        trakt.shows = trakt.shows + (243200 to setOf("1:1", "1:2")); trakt.episodes = setOf("1:1", "1:2")
+        w.refresh(force = true)
+        assertTrue(w.episode(243200, 1, 1).watched && w.episode(243200, 1, 2).watched)
+        // Taken away there: gone the next time the page opens.
+        trakt.shows = mapOf(5 to setOf("1:1")); trakt.episodes = emptySet()
+        w.refresh(force = true); w.loadShow(243200, "tt1")
+        assertFalse(w.episode(243200, 1, 1).watched)
+    }
+
+    /** Recently Watched has something the check marks don't: they're read again at once, and once only. */
+    @Test fun recentlyWatchedBringsTheCheckMarksUpToDate() = runBlocking {
+        fun ep(show: Int, s: Int, e: Int) = com.adamsbuilds.valflix.accounts.RowEntry(MediaType.TV, show, s, e)
+        trakt.on = true; p.afterLink("trakt")
+        trakt.shows = mapOf(5 to setOf("1:1"))
+        val w = com.adamsbuilds.valflix.accounts.WatchState(prefs, p, com.adamsbuilds.valflix.tmdb.Tmdb(prefs))
+        w.recentlyWatched(listOf(ep(7, 1, 1)))
+        assertEquals("nothing read yet: the first load is on its way", 0, trakt.showsRead)
+        w.refresh(force = true)
+        w.recentlyWatched(listOf(ep(5, 1, 1), ep(5, 0, 1)))
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals("all known (specials don't count)", 1, trakt.showsRead)
+        trakt.shows = trakt.shows + (7 to setOf("1:1"))
+        repeat(3) { w.recentlyWatched(listOf(ep(7, 1, 1), ep(5, 1, 1))); org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle() }
+        assertEquals(2, trakt.showsRead)
+        assertTrue(w.hasWatchedEpisodes(7))
+        // The service's lists disagree with each other for good: not asked over and over.
+        repeat(3) { w.recentlyWatched(listOf(ep(9, 1, 1))); org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle() }
+        assertEquals(3, trakt.showsRead)
     }
 
     /** A title the provider doesn't know: its spot is kept on the device, for that provider only, until it's taken or cleared. */

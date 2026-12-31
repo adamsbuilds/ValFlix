@@ -6,8 +6,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.adamsbuilds.valflix.core.AppLog
 import com.adamsbuilds.valflix.core.Prefs
+import com.adamsbuilds.valflix.tmdb.MediaType
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -29,6 +34,8 @@ class WatchState(private val prefs: Prefs, private val providers: WatchProviders
     /** How many regular episodes each show has had air so far (from TMDb), looked up as cards appear. */
     private val aired = mutableStateMapOf<Int, Int>()
     private val airedAsked = java.util.Collections.synchronizedSet(HashSet<Int>())
+    /** When each count was looked up: again after some hours, as a new season takes a show's check mark away. */
+    private val airedAt = java.util.concurrent.ConcurrentHashMap<Int, Long>()
     private var playback by mutableStateOf<Map<String, Float>>(emptyMap())
     private val showEpisodes = mutableStateMapOf<Int, Set<String>>()
     private var lastRefresh = 0L
@@ -59,7 +66,7 @@ class WatchState(private val prefs: Prefs, private val providers: WatchProviders
 
     /** An episode turned out to be out already: these shows' aired counts are looked up again. */
     fun recountAired(shows: Set<Int>) {
-        shows.forEach { airedAsked.remove(it); aired.remove(it) }
+        shows.forEach { airedAsked.remove(it); aired.remove(it); airedAt.remove(it) }
         // Their watched episodes too, the next time each page opens: Trakt's answer depends on it.
         reload += shows
     }
@@ -106,7 +113,7 @@ class WatchState(private val prefs: Prefs, private val providers: WatchProviders
                 if (from != p.id) return@withLock
                 if (readMovies) movies?.let { watchedMovies = it }
                 if (readProgress) progress?.let { playback = it }
-                if (readShows) shows?.let { watchedShows = it }
+                if (readShows) shows?.let { freshShows(it) }
                 if (shows != null) onShows?.invoke(p.id, watchedShows)
                 val complete = movies != null && progress != null && (shows != null || !p.listsWatchedShows)
                 if (complete) { lastRefresh = System.currentTimeMillis(); lastStamp = stamp }
@@ -176,6 +183,50 @@ class WatchState(private val prefs: Prefs, private val providers: WatchProviders
         }
     }
 
+    /**
+     * The whole watched-shows list was read again. A show's page keeps its episodes for the session, so any that
+     * changed since (marked on the service's website, say) show at once, and the page asks again next time it
+     * opens. (The card had its check mark while none of the page's episodes had theirs.)
+     */
+    private fun freshShows(shows: Map<Int, Set<String>>) {
+        val before = watchedShows
+        watchedShows = shows
+        for (id in showEpisodes.keys.toList()) {
+            val now = shows[id].orEmpty()
+            if (now == before[id].orEmpty()) continue
+            showEpisodes[id] = showEpisodes[id].orEmpty() + now
+            reload += id
+        }
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    /** What Recently Watched had that the check marks didn't, when that was last looked into. */
+    private var lookedInto: Set<String> = emptySet()
+
+    /**
+     * A Recently Watched row just came in: when it has something the watched lists don't (it was marked elsewhere a
+     * moment ago), they're read again now, instead of the card having no check mark for up to 5 minutes. Once for each such find.
+     */
+    fun recentlyWatched(entries: List<RowEntry>) {
+        if (lastRefresh == 0L || provider() is LocalTracker) return
+        val lists = provider().listsWatchedShows
+        val missing = entries.mapNotNull { e ->
+            when {
+                e.type == MediaType.MOVIE -> "m:${e.tmdbId}".takeIf { e.tmdbId !in watchedMovies }
+                !lists || e.season == null || e.episode == null || e.season == 0 -> null
+                else -> "${e.season}:${e.episode}".takeIf { it !in watchedShows[e.tmdbId].orEmpty() }?.let { "e:${e.tmdbId}:$it" }
+            }
+        }.toSet()
+        val new = missing - lookedInto
+        if (new.isEmpty()) return
+        lookedInto = missing
+        AppLog.i("watch", "${new.size} in Recently Watched without a check mark yet (${new.first()}): reading the watched lists again")
+        scope.launch {
+            if (new.any { it.startsWith("m:") }) refreshMovies()
+            if (new.any { it.startsWith("e:") }) refresh(force = true, played = MediaType.TV)
+        }
+    }
+
     /** One provider call; a failure is null (and logged), never a crash. */
     private suspend fun <T> attempt(call: suspend () -> T?): T? = try {
         call()
@@ -227,18 +278,24 @@ class WatchState(private val prefs: Prefs, private val providers: WatchProviders
     }
 
     /**
-     * Looks up how many episodes a show has had air (once per show), if it has watched episodes. Uses
-     * TMDb's plain show record (no cast, pictures or trailers), kept for 12 hours.
+     * Looks up how many episodes a show has had air, if it has watched episodes; again after 6 hours, for
+     * ones that aired since. Uses TMDb's plain show record (no cast, pictures or trailers).
      */
     suspend fun ensureAired(tmdbId: Int) {
-        if (tmdbId !in watchedShows || aired.containsKey(tmdbId) || !airedAsked.add(tmdbId)) return
+        if (tmdbId !in watchedShows) return
+        val known = aired[tmdbId]
+        if (known != null && System.currentTimeMillis() - (airedAt[tmdbId] ?: 0L) < 6 * 3_600_000L) return
+        if (known != null) airedAsked.remove(tmdbId)
+        if (!airedAsked.add(tmdbId)) return
         val total = try {
-            tmdb.airedEpisodes(tmdbId)
+            tmdb.airedEpisodes(tmdbId, again = known != null)
         } catch (e: CancellationException) {
             airedAsked.remove(tmdbId); throw e
         } catch (e: Exception) { null }
         if (total == null) { airedAsked.remove(tmdbId); return }
         aired[tmdbId] = total
+        airedAt[tmdbId] = System.currentTimeMillis()
+        if (known == total) return
         val watched = watchedShows[tmdbId]?.size ?: 0
         if (total > 0 && watched >= total) AppLog.i("watch", "show $tmdbId fully watched ($watched of $total aired episodes): check mark")
     }

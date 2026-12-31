@@ -492,10 +492,10 @@ class Tmdb(private val prefs: Prefs) {
 
     /**
      * Regular episodes a show has had air so far (for its check mark), from the plain show record
-     * with nothing appended, kept for 12 hours: the count only moves when an episode airs.
+     * with nothing appended, kept for 12 hours (1 when it's asked [again]): the count only moves when an episode airs.
      */
-    suspend fun airedEpisodes(id: Int): Int? {
-        val json = call("${MediaType.TV.path}/$id", ttlMs = 12 * 60 * 60_000L) ?: return null
+    suspend fun airedEpisodes(id: Int, again: Boolean = false): Int? {
+        val json = call("${MediaType.TV.path}/$id", ttlMs = (if (again) 1 else 12) * 60 * 60_000L) ?: return null
         val seasons = json.optJSONArray("seasons")?.objects()?.mapNotNull { s ->
             s.intOrNull("season_number")?.let { it to s.optInt("episode_count", 0) }
         }.orEmpty()
