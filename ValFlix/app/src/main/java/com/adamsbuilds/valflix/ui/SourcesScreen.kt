@@ -237,6 +237,7 @@ fun SourcesScreen(
             Toast.makeText(
                 context,
                 if (lowOnly) "It's only in theaters, so there are just CAM, telesync or screener copies. Pick one if you'd like."
+                else if (playable.all { engine.wrongColours(it) }) "Every copy is Dolby Vision only, which may show the wrong colors on this TV. Pick one to try it."
                 else "Nothing fits your Autoplay limits (quality, size, language, words to avoid), so pick a source.",
                 Toast.LENGTH_LONG,
             ).show()
@@ -369,7 +370,8 @@ fun SourcesScreen(
         }
         // Resume with the same source: the one played last time goes straight to the player when it's found again.
         if (graph.prefs.rememberSource && !choose && !autoplayed) {
-            val again = remembered(r.sources) ?: remembered(r.hidden)
+            // (Not a copy whose colors come out wrong on this TV.)
+            val again = (remembered(r.sources) ?: remembered(r.hidden))?.takeIf { !engine.wrongColours(it) }
             if (again != null) {
                 autoplayed = true
                 play(again, automatic = true)

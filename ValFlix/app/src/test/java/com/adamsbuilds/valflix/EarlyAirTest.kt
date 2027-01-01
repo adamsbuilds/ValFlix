@@ -46,8 +46,34 @@ class EarlyAirTest {
         assertFalse(EarlyAir.justOut("2027-01-06", LocalDate.of(2027, 1, 1), already = true))
     }
 
+    @Test fun onceAddedItStaysUntilWatched() =
+        assertTrue(EarlyAir.justOut("2026-12-30", LocalDate.of(2027, 3, 1), already = true))
+
+    private fun at(day: String) = LocalDate.parse(day).atTime(12, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+    /** The same on every device, whenever it's opened: by when you last watched the show, not by today. */
+    @Test fun outSinceYouLastWatchedCountsForGood() {
+        val later = LocalDate.of(2027, 7, 1)
+        assertTrue(EarlyAir.justOut("2026-12-30", later, false, at("2025-03-10")))
+        // Season 2 marked watched two days after season 3 began.
+        assertTrue(EarlyAir.justOut("2026-12-30", later, false, at("2027-01-01")))
+        // Long out when you last watched: you stopped there.
+        assertFalse(EarlyAir.justOut("2020-01-05", later, false, at("2026-01-01")))
+        // Still to come.
+        assertFalse(EarlyAir.justOut("2027-07-08", later, false, at("2027-06-30")))
+    }
+
+    /** On release day: from TVmaze's exact time, or all day when it only has a date. */
+    @Test fun onReleaseDayItGoesByTvmazesTime() {
+        val eps = listOf(maze(3, 2, "The Prophecy", "2026-12-22", "2026-12-22T17:00:00Z"), maze(3, 3, "C", "2026-12-22", "2026-12-23T02:00:00Z"), maze(3, 4, "D", "2026-12-22"))
+        assertTrue(EarlyAir.onToday(eps, 3, 2, now, today))
+        assertFalse(EarlyAir.onToday(eps, 3, 3, now, today))
+        assertTrue(EarlyAir.onToday(eps, 3, 4, now, today))
+        assertFalse(EarlyAir.onToday(eps, 3, 9, now, today))
+    }
+
     @Test fun anOldEpisodeIsNotJustOut() {
-        assertFalse(EarlyAir.justOut("2025-03-02", LocalDate.of(2027, 1, 1), already = true))
+        assertFalse(EarlyAir.justOut("2025-03-02", LocalDate.of(2027, 1, 1), already = false))
         assertFalse(EarlyAir.justOut("", LocalDate.of(2027, 1, 1), already = true))
     }
 

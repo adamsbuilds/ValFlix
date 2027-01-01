@@ -148,7 +148,8 @@ class PlexApi(private val headers: (String) -> Map<String, String>) : ServerApi 
             val hdr = video?.let { v ->
                 val dv = yes(v, "DOVIPresent")
                 val curve = v.optString("colorTrc")
-                listOfNotNull(if (dv) "DV" else null, if (curve == "smpte2084" || curve == "arib-std-b67") "HDR" else null)
+                // Profile 5 has no HDR10 picture, whatever its curve is called.
+                listOfNotNull(if (dv) "DV" else null, if ((curve == "smpte2084" || curve == "arib-std-b67") && !(dv && v.optString("DOVIProfile") == "5")) "HDR" else null)
             }
             ServerFile(
                 item = o.optString("ratingKey"), media = m.optString("id"), name = name, path = p.optString("key"), bytes = p.optLong("size"),

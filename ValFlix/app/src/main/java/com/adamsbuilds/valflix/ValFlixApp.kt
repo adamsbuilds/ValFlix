@@ -129,6 +129,7 @@ class AppGraph(context: Context) {
         tmdb.earlyDates = e::dates
         trakt.earlyOf = { id -> e.dates(id).keys }
         watch.onShows = e::check
+        e.lastWatched = { providers.current.lastWatched() }
         e.onChange = { shows -> watch.recountAired(shows); com.adamsbuilds.valflix.ui.Rows.invalidatePersonal() }
     }
     /** TVmaze's pictures for episodes TMDb has none of yet. */
@@ -170,6 +171,10 @@ class AppGraph(context: Context) {
         tmdb.searchTyped(name, com.adamsbuilds.valflix.tmdb.MediaType.TV, year)?.map { it.id to it.title }
     }, episodeTitles = { id, season -> tmdb.seasonAsDated(id, season).map { it.name } }) { id ->
         com.adamsbuilds.valflix.ui.Watchable.outAtHome(tmdb, prefs.filesDir, id)
+    }.also { e ->
+        val app = context.applicationContext ?: context
+        val tv by lazy { com.adamsbuilds.valflix.ui.isTelevision(app) }
+        e.noDolby = { prefs.dolbyVision == "hdr10" || tv && com.adamsbuilds.valflix.player.DiscSound.dolbyVision(app) == false }
     }
 }
 

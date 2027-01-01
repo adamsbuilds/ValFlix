@@ -552,6 +552,9 @@ class MdbListAccount(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAcc
     override suspend fun watchedShows(): Map<Int, Set<String>>? =
         watchedLib()?.episodes?.mapValues { (_, eps) -> eps.keys.filter { !it.startsWith("0:") }.toSet() }?.filterValues { it.isNotEmpty() }
 
+    override suspend fun lastWatched(): Map<Int, Long> =
+        watchedLib()?.episodes?.mapValues { (_, eps) -> eps.values.maxOrNull() ?: 0L }?.filterValues { it > 0 }.orEmpty()
+
     override suspend fun showWatchedEpisodes(tmdbId: Int, imdbId: String?): Set<String>? =
         watchedLib()?.episodes?.get(tmdbId)?.keys ?: if (linked) emptySet() else null
 

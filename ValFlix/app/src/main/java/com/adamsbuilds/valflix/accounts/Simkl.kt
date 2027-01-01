@@ -485,6 +485,14 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
         return withContext(Dispatchers.Default) { watchedShowsOf(shows) }
     }
 
+    override suspend fun lastWatched(): Map<Int, Long> {
+        val shows = lib()?.shows ?: return emptyMap()
+        return shows.mapNotNull { o ->
+            val id = showId(o) ?: tmdbIdOf(o.optJSONObject("anime")?.optJSONObject("ids")) ?: return@mapNotNull null
+            isoToMs(o.optString("last_watched_at")).takeIf { it > 0 }?.let { id to it }
+        }.toMap()
+    }
+
     private fun watchedShowsOf(shows: List<JSONObject>): Map<Int, Set<String>> {
         val out = HashMap<Int, Set<String>>()
         shows.forEach { show ->

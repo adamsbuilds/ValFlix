@@ -723,6 +723,9 @@ class WeTrakr(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, D
     override suspend fun watchedShows(): Map<Int, Set<String>>? =
         synced()?.episodes?.mapValues { (_, eps) -> eps.keys.filter { !it.startsWith("0:") }.toSet() }?.filterValues { it.isNotEmpty() }
 
+    override suspend fun lastWatched(): Map<Int, Long> =
+        synced()?.episodes?.mapValues { (_, eps) -> eps.values.maxOrNull() ?: 0L }?.filterValues { it > 0 }.orEmpty()
+
     override suspend fun showWatchedEpisodes(tmdbId: Int, imdbId: String?): Set<String>? =
         synced()?.episodes?.get(tmdbId)?.keys?.toSet() ?: if (linked) emptySet() else null
 

@@ -67,6 +67,7 @@ object DolbyVision {
     fun baseLayer(f: Format): Format? {
         if (f.sampleMimeType != MimeTypes.VIDEO_DOLBY_VISION) return null
         val p = profile(f) ?: return null
+        if (p == 5) AppLog.i("player", "Dolby Vision profile 5: no HDR10 picture in this file")
         val (mime, codecs) = when (p) {
             4, 7, 8 -> MimeTypes.VIDEO_H265 to "hvc1.2.4.L153"
             9 -> MimeTypes.VIDEO_H264 to null

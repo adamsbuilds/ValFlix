@@ -76,6 +76,19 @@ object SoundSystem {
         (best?.let { "${it.physicalWidth}×${it.physicalHeight} · " } ?: "") + names.ifEmpty { "no HDR" }
     }.getOrDefault("Couldn't be asked")
 
+    /** Whether the screen shows Dolby Vision; null when it says nothing about HDR at all. Asked again after half a minute (another TV, a receiver turned on). */
+    fun dolbyVision(context: Context): Boolean? {
+        val now = android.os.SystemClock.elapsedRealtime()
+        dolby?.let { (at, v) -> if (now - at < 30_000L) return v }
+        return runCatching {
+            val d = (context.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager).getDisplay(android.view.Display.DEFAULT_DISPLAY)
+            @Suppress("DEPRECATION")
+            val types = d.hdrCapabilities?.supportedHdrTypes?.toSet().orEmpty()
+            if (types.isEmpty()) null else android.view.Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION in types
+        }.getOrNull().also { dolby = now to it }
+    }
+    @Volatile private var dolby: Pair<Long, Boolean?>? = null
+
     /** The most channels any output says it plays; stereo when none says. */
     fun channels(said: List<List<Int>>, plug: Int): Int = maxOf(2, plug, said.flatten().maxOrNull() ?: 0)
 

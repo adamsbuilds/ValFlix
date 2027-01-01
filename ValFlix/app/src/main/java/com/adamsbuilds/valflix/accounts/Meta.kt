@@ -1011,8 +1011,12 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         return withContext(Dispatchers.Default) { parseWatchedShows(arr) }.also { lastShows = it }
     }
 
+    @Volatile private var lastShowTimes: Map<Int, Long> = emptyMap()
+    override suspend fun lastWatched(): Map<Int, Long> = if (linked) lastShowTimes else emptyMap()
+
     private fun parseWatchedShows(arr: JSONArray): Map<Int, Set<String>> {
         val out = HashMap<Int, Set<String>>()
+        val times = HashMap<Int, Long>()
         var noSeasons = 0
         arr.objects().forEach { o ->
             if (!o.has("seasons")) noSeasons++
@@ -1022,8 +1026,12 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
                 val sn = season.optInt("number")
                 if (sn > 0) season.optJSONArray("episodes")?.objects()?.forEach { ep -> eps += "$sn:${ep.optInt("number")}" }
             }
-            if (eps.isNotEmpty()) out[id] = eps
+            if (eps.isNotEmpty()) {
+                out[id] = eps
+                isoToMs(o.optString("last_watched_at")).takeIf { it > 0 }?.let { times[id] = it }
+            }
         }
+        lastShowTimes = times
         com.adamsbuilds.valflix.core.AppLog.i("trakt", "watched shows: ${arr.length()} from Trakt, ${out.size} with episodes" +
             if (noSeasons > 0) ", $noSeasons came without their seasons" else "")
         return out

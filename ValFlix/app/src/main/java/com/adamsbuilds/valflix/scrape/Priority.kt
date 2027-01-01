@@ -67,6 +67,13 @@ object SortPriority {
         return keep to cut
     }
 
+    /**
+     * Dolby Vision with no HDR10 picture under it (streaming services' own, profile 5), by its name or what a server
+     * says: pink and green on a screen without Dolby Vision. Blu-ray copies always have the HDR10 one, said or not.
+     */
+    fun dolbyOnly(s: Source): Boolean =
+        "DV" in s.tags && s.tags.none { it == "HDR" || it == "HDR10+" || it == "SDR" || it == "REMUX" || it == "BLURAY" }
+
     private val QUALITY = Release.QUALITY_ORDER
 
     /** Fits Autoplay's own limits: no higher than [maxQuality] ("" = any) and within [maxGb] (0 = any). */

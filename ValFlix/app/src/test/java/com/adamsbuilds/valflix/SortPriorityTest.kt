@@ -36,6 +36,16 @@ class SortPriorityTest {
         assertTrue("HDR10+" in Release.tags("Show.S01E01.2160p.WEB-DL.HDR10+.HEVC"))
     }
 
+    @Test fun dolbyVisionOnly() {
+        assertTrue(SortPriority.dolbyOnly(src("Dexter.Resurrection.S02E10.DV.2160p.WEB.h265-GRP")))
+        assertTrue(SortPriority.dolbyOnly(src("Movie.2024.2160p.WEB-DL.DoVi.DDP5.1.H.265-GRP")))
+        assertFalse(SortPriority.dolbyOnly(src("Movie.2024.2160p.WEB-DL.DV.HDR.DDP5.1.H.265-GRP")))
+        assertFalse(SortPriority.dolbyOnly(src("Movie.2024.2160p.WEB-DL.DV.HDR10+.H.265-GRP")))
+        assertFalse(SortPriority.dolbyOnly(src("Movie.2020.2160p.UHD.BluRay.REMUX.DV.HEVC.TrueHD-GRP")))
+        assertFalse(SortPriority.dolbyOnly(src("Movie.2024.2160p.WEB-DL.HDR.H.265-GRP")))
+        assertFalse(SortPriority.dolbyOnly(src("Movie.2024.1080p.WEB-DL.H.264-GRP")))
+    }
+
     @Test fun bestOfEachQualityCountsTorrentsNotRows() {
         val list = (1..7).flatMap { i ->
             // Each torrent is two rows (one per debrid) when Group sources is off.

@@ -320,6 +320,9 @@ class PunchPlay(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount,
     override suspend fun watchedShows(): Map<Int, Set<String>>? =
         hist()?.episodes?.mapValues { (_, eps) -> eps.keys.filter { !it.startsWith("0:") }.toSet() }?.filterValues { it.isNotEmpty() }
 
+    override suspend fun lastWatched(): Map<Int, Long> =
+        hist()?.episodes?.mapValues { (_, eps) -> eps.values.maxOrNull() ?: 0L }?.filterValues { it > 0 }.orEmpty()
+
     override suspend fun showWatchedEpisodes(tmdbId: Int, imdbId: String?): Set<String>? =
         hist()?.episodes?.get(tmdbId)?.keys ?: if (linked) emptySet() else null
 

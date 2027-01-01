@@ -71,6 +71,12 @@ class SourceEngine(
     /** Your debrid accounts' own files (Scrape debrid cloud, the cloud rows in Library). */
     val cloud = com.adamsbuilds.valflix.debrid.DebridCloud(prefs, debrids)
 
+    /** Whether Dolby Vision-only copies come out wrong here: no Dolby Vision on this TV, or it's set to play as HDR10. */
+    var noDolby: () -> Boolean = { false }
+
+    /** A copy this TV can't show right ([SortPriority.dolbyOnly]): Autoplay leaves it to you. */
+    fun wrongColours(s: Source): Boolean = SortPriority.dolbyOnly(s) && noDolby()
+
     init { scrapers.nzbPlayable = { torbox.linked } }
 
     fun linkedDebrids(): List<DebridService> = debrids.filter { it.linked }
@@ -231,7 +237,7 @@ class SourceEngine(
      * (the CAM, telesync and screener copies a movie only in theaters gets): those you pick yourself.
      */
     fun fitsAutoplay(s: Source, q: ScrapeQuery): Boolean =
-        prefs.qualityEnabled(s.quality) &&
+        prefs.qualityEnabled(s.quality) && !wrongColours(s) &&
         // A pack whose size may be the whole pack's isn't left out for it: the episode's is checked before it plays ([sizeToCheck]).
         SortPriority.fitsAutoplay(if (s.sizeUnsure) s.copy(sizeGb = 0.0) else s, prefs.autoplayMaxQuality, prefs.autoplaySizeGb(q.isMovie)) &&
             !(s.exactSize && prefs.sizeLimitGb(q.isMovie).let { it > 0 && s.sizeGb > it }) &&
@@ -440,6 +446,9 @@ class SourceEngine(
         // Best of each quality (when set): the rest go under "Hidden by settings" with everything else.
         val (shown, cut) = SortPriority.bestPerQuality(sort(split(filtered, linked), q.isAnime, q.originalLanguage), if (everything) 0 else prefs.perQuality)
         if (cut.isNotEmpty()) AppLog.i("search", "best ${prefs.perQuality} of each quality: ${cut.size} more under Hidden")
+        shown.filter { wrongColours(it) }.let { dv ->
+            if (dv.isNotEmpty()) AppLog.i("search", "Dolby Vision only, not for this TV: ${dv.size} kept from Autoplay (e.g. ${dv.first().name.take(70)})")
+        }
         // What went to the bottom for its language or an avoided word (with an example), so a log shows it.
         run {
             val wanted = wantedLanguages(q.originalLanguage)
@@ -566,8 +575,8 @@ class SourceEngine(
                 // others (whatever their quality): a Russian-only 1080p is no use to an English speaker.
                 unwanted = unwantedRank(s, wanted, avoid),
                 // Video this device can't decode smoothly (AV1 beyond its decoders, 10-bit H.264 on most TVs)
-                // goes below everything else that plays.
-                unsupported = if (Codecs.unsupportedReason(s.name) != null || s.hash.lowercase() in cantPlay) 1 else 0,
+                // goes below everything else that plays. So does Dolby Vision only, on a TV without it.
+                unsupported = if (Codecs.unsupportedReason(s.name) != null || s.hash.lowercase() in cantPlay || wrongColours(s)) 1 else 0,
                 dub = if (preference.isBlank()) 0 else AnimeAudio.rank(s.name, preference, s.about, prefs.audioLanguage.ifBlank { "en" } == "en"),
                 // Your audio, then video codec, then HDR order (each only once set), within a quality.
                 audio = SortPriority.audio(s, audio), codec = SortPriority.codec(s, codec), hdr = SortPriority.hdr(s, hdr),
@@ -610,7 +619,7 @@ class SourceEngine(
     }
 
     /** Can the source kept for a title be asked for before searching? */
-    fun canResume(saved: SavedSource): Boolean = saved.askable(linkedDebrids().map { it.id }).isNotEmpty()
+    fun canResume(saved: SavedSource): Boolean = saved.source?.let { wrongColours(it) } != true && saved.askable(linkedDebrids().map { it.id }).isNotEmpty()
 
     /**
      * "Resume with the same source": a link to the source played last time, without a search. Only once its

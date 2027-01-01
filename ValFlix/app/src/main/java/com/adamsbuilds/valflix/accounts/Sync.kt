@@ -72,6 +72,8 @@ interface WatchTracker {
      * (specials left out). Null when the service can't list them all at once.
      */
     suspend fun watchedShows(): Map<Int, Set<String>>? = null
+    /** When you last watched each show (TMDb id -> ms), from the same list; shows it has no time for are left out. */
+    suspend fun lastWatched(): Map<Int, Long> = emptyMap()
     /** Whether [watchedShows] is filled in (so a missing answer means it failed, worth trying again). */
     val listsWatchedShows: Boolean get() = false
     /**
