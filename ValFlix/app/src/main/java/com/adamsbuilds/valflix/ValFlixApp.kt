@@ -174,7 +174,7 @@ class AppGraph(context: Context) {
     }.also { e ->
         val app = context.applicationContext ?: context
         val tv by lazy { com.adamsbuilds.valflix.ui.isTelevision(app) }
-        e.noDolby = { prefs.dolbyVision == "hdr10" || tv && com.adamsbuilds.valflix.player.DiscSound.dolbyVision(app) == false }
+        e.noDolby = { prefs.dolbyVision == "hdr10" || tv && com.adamsbuilds.valflix.player.SoundSystem.dolbyVision(app) == false }
     }
 }
 
