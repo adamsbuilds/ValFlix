@@ -477,7 +477,7 @@ fun SourcesScreen(
         val pre = if (everything) null else PlaybackSession.takePrefetched(query)
         val ahead = kotlinx.coroutines.flow.MutableStateFlow(emptyList<Source>() to false)
         val finding = async { pre?.let { runCatching { it.await() }.getOrNull() } ?: engine.find(query, everything) { list, all -> ahead.value = list to all } }
-        val inCloud = async { if (everything) emptyList() else engine.findCloud(query) }
+        val inCloud = async { if (everything) emptyList<Source>() to null else engine.findCloud(query) }
         var cloud = emptyList<Source>()
         var cloudIn = false
         var serversIn = false
@@ -516,7 +516,7 @@ fun SourcesScreen(
             }
         }
         val watching = launch {
-            launch { cloud = inCloud.await(); cloudIn = true; soFar() }
+            launch { cloud = inCloud.await().first; cloudIn = true; soFar() }
             // One server that's slow or off doesn't hold up the others for long.
             launch { ahead.first { it.first.isNotEmpty() }; delay(3_000); serversIn = true; soFar() }
             // Autoplay has just run out of cloud files, with the servers' already here.
@@ -524,8 +524,17 @@ fun SourcesScreen(
             ahead.collect { if (it.second) serversIn = true; soFar() }
         }
         val found = finding.await()
-        cloud = inCloud.await()
+        cloud = inCloud.await().first
         watching.cancel()
+        // A cloud that was slow: its files go in the list when they come.
+        inCloud.await().second?.let { late ->
+            launch {
+                val more = late.await()
+                val now = result ?: return@launch
+                val new = more.filter { m -> now.sources.none { it.hash == m.hash } }
+                if (new.isNotEmpty()) result = now.copy(sources = new + now.sources, totalFound = now.totalFound + new.size)
+            }
+        }
         val r = if (cloud.isEmpty()) found else found.copy(sources = cloud + found.sources.filter { it.cloud == null }, totalFound = found.totalFound + cloud.size)
         result = r
         // Last time's source is already playing: the player's Sources button gets the list now it's in.
@@ -538,6 +547,20 @@ fun SourcesScreen(
             PlaybackSession.sources = r.sources.filter { (it.isDirect || it.cachedOn.isNotEmpty()) && it.key !in failed }
         }
         afterSearch(r)
+    }
+
+    // It's taking a while: what it's waiting for.
+    val pending by engine.waitingFor.collectAsState()
+    val waitOn = if (result?.partial == false && resolving == null) null else waitingLine(
+        resolving?.takeIf { it.server == null }?.let { s -> (s.pinned ?: s.cachedOn.firstOrNull())?.let { id -> graph.debrids.firstOrNull { it.id == id }?.name } },
+        pending.values.flatten().distinct(), statuses.filter { !it.done }.map { it.provider },
+    )
+    var waitLine by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(waitOn) {
+        waitLine = null
+        if (waitOn == null) return@LaunchedEffect
+        delay(2_000)
+        waitLine = waitOn
     }
 
     // The list is on screen: exact episode and pack sizes for what the search couldn't tell. Same rows, same order.
@@ -563,13 +586,13 @@ fun SourcesScreen(
                 Text(item.title, color = VF.Text, fontSize = l.pageTitle * 0.8f, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(subtitle, color = VF.TextDim, fontSize = l.meta, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(18.dp))
-                ScrapeStatusList(statuses, result, failed)
+                ScrapeStatusList(statuses, result, failed, waitLine)
             }
         }
 
         // Loading page: only the page, so nothing hidden under it can be pressed (Back still cancels).
         // OK on it stops Autoplay and shows the list.
-        if (tvStatic) LoadingPage(Tmdb.img(item.backdropPath, "w1280"), item.title, subtitle.orEmpty(), onChoose = {
+        if (tvStatic) LoadingPage(Tmdb.img(item.backdropPath, "w1280"), item.title, subtitle.orEmpty(), waiting = waitLine, onChoose = {
             resolveJob?.cancel()
             resolving = null
             autoIndex = -1
@@ -706,8 +729,16 @@ fun SourcesScreen(
 /** Nothing can be told to be cached: Hide uncached is on and only services that don't say are linked ([linked]: "RD", "AD"…). */
 internal fun cantTellCached(hideUncached: Boolean, linked: List<String>): Boolean = hideUncached && linked.isNotEmpty() && linked.all { it == "RD" || it == "AD" }
 
+/** What the search or the source being opened is waiting for; null when nothing is. */
+internal fun waitingLine(link: String?, debrids: List<String>, searching: List<String>): String? = when {
+    link != null -> "Waiting for $link…"
+    searching.isNotEmpty() -> "Waiting for ${com.adamsbuilds.valflix.scrape.Waits.names(searching)}…"
+    debrids.isNotEmpty() -> "Waiting for ${com.adamsbuilds.valflix.scrape.Waits.names(debrids)}…"
+    else -> null
+}
+
 @Composable
-private fun ScrapeStatusList(statuses: List<ScrapeStatus>, result: ScrapeResult?, failed: List<String>) {
+private fun ScrapeStatusList(statuses: List<ScrapeStatus>, result: ScrapeResult?, failed: List<String>, waiting: String? = null) {
     val l = LocalLayout.current
     val shown = result?.sources?.filter { it.key !in failed }.orEmpty()
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -735,6 +766,7 @@ private fun ScrapeStatusList(statuses: List<ScrapeStatus>, result: ScrapeResult?
             if (said && problem != null) Text(problem, color = VF.TextDim, fontSize = l.small, maxLines = 3, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(start = 20.dp))
         }
+        if (waiting != null) Text(waiting, color = VF.TextDim, fontSize = l.small, modifier = Modifier.padding(top = 4.dp))
         if (result != null) {
             Spacer(Modifier.height(6.dp))
             val from = result.checkedLine(shown)?.let { "\n$it" }.orEmpty()

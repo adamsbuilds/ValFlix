@@ -157,6 +157,24 @@ class ProvidersTest {
         assertFalse(w.episode(243200, 1, 1).watched)
     }
 
+    /** All of season 1 watched and TMDb still counts only that, but season 2 is in Next Episode: no check mark. */
+    @Test fun noCheckMarkWithAnEpisodeWaiting() = runBlocking {
+        trakt.on = true; p.afterLink("trakt")
+        trakt.shows = mapOf(5 to setOf("1:1", "1:2"), 6 to setOf("1:1"))
+        val w = com.adamsbuilds.valflix.accounts.WatchState(prefs, p, com.adamsbuilds.valflix.tmdb.Tmdb(prefs))
+        w.refresh(force = true)
+        @Suppress("UNCHECKED_CAST")
+        val aired = w.javaClass.getDeclaredField("aired").also { it.isAccessible = true }.get(w) as MutableMap<Int, Int>
+        aired[5] = 2; aired[6] = 1
+        assertTrue(w.show(5).watched && w.show(6).watched)
+        fun next(e: Int, progress: Float? = null) = com.adamsbuilds.valflix.accounts.RowEntry(MediaType.TV, 5, 2, e, progress)
+        w.nextEpisodes(listOf(next(1)))
+        assertFalse(w.show(5).watched); assertTrue(w.show(6).watched)
+        // A rewatch: the next episode is one you've seen.
+        w.nextEpisodes(listOf(com.adamsbuilds.valflix.accounts.RowEntry(MediaType.TV, 5, 1, 2)))
+        assertTrue(w.show(5).watched)
+    }
+
     /** Recently Watched has something the check marks don't: they're read again at once, and once only. */
     @Test fun recentlyWatchedBringsTheCheckMarksUpToDate() = runBlocking {
         fun ep(show: Int, s: Int, e: Int) = com.adamsbuilds.valflix.accounts.RowEntry(MediaType.TV, show, s, e)

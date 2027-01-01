@@ -9,6 +9,7 @@ import com.adamsbuilds.valflix.debrid.TorBox
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeoutOrNull
 
 data class ScrapeResult(
@@ -116,10 +117,24 @@ class SourceEngine(
         else -> s.cachedOn.minOfOrNull { priorityOf(it, order) } ?: 990
     }
 
-    /** Your own debrid cloud (Scrape debrid cloud): files there for this title, best first. */
-    suspend fun findCloud(q: ScrapeQuery): List<Source> {
-        if (!prefs.cloudScrape) return emptyList()
-        val found = withTimeoutOrNull(15_000L) { runCatching { cloud.find(q) }.getOrNull() }.orEmpty()
+    /** What a search is waiting for right now, by name ("TorBox"): your clouds, and the debrids' cached checks. */
+    val waitingFor = kotlinx.coroutines.flow.MutableStateFlow<Map<String, Set<String>>>(emptyMap())
+    private fun waiting(what: String, names: Set<String>) = waitingFor.update { if (names.isEmpty()) it - what else it + (what to names) }
+
+    /**
+     * Your own debrid clouds (Scrape debrid cloud): files there for this title, best first. One that takes longer than
+     * [Waits.CLOUD_MS] isn't waited for (autoplay can't start before this): its files are the second part, when they come.
+     */
+    suspend fun findCloud(q: ScrapeQuery): Pair<List<Source>, kotlinx.coroutines.Deferred<List<Source>>?> {
+        if (!prefs.cloudScrape) return emptyList<Source>() to null
+        val jobs = cloud.find(q)
+        val found = try { Waits.enough(jobs, Waits.CLOUD_MS, fromStart = true, waiting = { waiting("cloud", it) }) { true } } finally { waiting("cloud", emptySet()) }
+        val slow = jobs - found.keys
+        if (slow.isNotEmpty()) AppLog.w("cloud", "not waiting for ${slow.keys.joinToString()} any longer (${Waits.CLOUD_MS / 1000} s)")
+        return bestFirst(found.values.flatten(), q) to if (slow.isEmpty()) null else background.async { bestFirst(slow.values.flatMap { j -> runCatching { j.await() }.getOrDefault(emptyList()) }, q) }
+    }
+
+    private fun bestFirst(found: List<Source>, q: ScrapeQuery): List<Source> {
         // Several copies: ones only in other languages (or with a word you avoid) after the rest, whatever their quality.
         val wanted = wantedLanguages(q.originalLanguage)
         val avoid = AvoidWords.parse(prefs.avoidWords)
@@ -173,6 +188,7 @@ class SourceEngine(
         return answers
     }
     private val showLock = Any()
+    private val USENET = "usenet"
 
     /**
      * Files of another show with exactly the same name ("Crash" 2008 for the later "Crash"), told by the episode title
@@ -323,14 +339,22 @@ class SourceEngine(
         val hashes = found.filter { !it.isDirect && it.kind == SourceKind.TORRENT }.map { it.hash }
         val nzbs = found.filter { it.kind == SourceKind.NZB }.map { it.hash }
         val checking = System.currentTimeMillis()
-        val nzbCached = async {
-            if (nzbs.isEmpty() || !torbox.linked) emptySet()
-            else withTimeoutOrNull(20_000L) { runCatching { torbox.usenetCached(nzbs) }.getOrNull() } ?: emptySet()
+        // All at once; when one has found something the others get [Waits.CHECK_MS] more, so one that's having a slow
+        // evening doesn't hold up the list.
+        val checks: Map<String, kotlinx.coroutines.Deferred<Set<String>>> = buildMap {
+            if (hashes.isNotEmpty()) linked.forEach { d ->
+                put(d.id, background.async { withTimeoutOrNull(20_000L) { runCatching { d.checkCached(hashes, q) }.getOrNull() } ?: emptySet() })
+            }
+            if (nzbs.isNotEmpty() && torbox.linked) put(USENET, background.async { withTimeoutOrNull(20_000L) { runCatching { torbox.usenetCached(nzbs) }.getOrNull() } ?: emptySet() })
         }
-        val cacheMaps: Map<String, Set<String>> = if (hashes.isEmpty()) emptyMap() else linked.map { d ->
-            async { d.id to (withTimeoutOrNull(20_000L) { runCatching { d.checkCached(hashes, q) }.getOrNull() } ?: emptySet()) }
-        }.associate { it.await() }
-        val usenetReady = nzbCached.await()
+        fun nameOf(id: String) = if (id == USENET) torbox.name else linked.firstOrNull { it.id == id }?.name ?: id
+        val answers = try { Waits.enough(checks, Waits.CHECK_MS, waiting = { ids -> waiting("check", ids.map(::nameOf).toSet()) }) { it.isNotEmpty() } } finally { waiting("check", emptySet()) }
+        (checks.keys - answers.keys).let { slow ->
+            if (slow.isNotEmpty()) AppLog.w("search", "not waiting for ${slow.map(::nameOf).distinct().joinToString()} any longer (${System.currentTimeMillis() - checking} ms): what's cached there isn't marked")
+            slow.forEach { checks.getValue(it).cancel() }
+        }
+        val cacheMaps = answers - USENET
+        val usenetReady = answers[USENET].orEmpty()
         val checked = System.currentTimeMillis()
 
         val shows = named.await()

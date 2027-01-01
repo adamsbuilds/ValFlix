@@ -224,7 +224,12 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList(), ini
     }
     // Which of this season's episodes your own servers have, for their marks.
     LaunchedEffect(item.id, seasonNo) { if (item.type == MediaType.TV) runCatching { graph.servers.loadSeason(item.id, seasonNo) } }
-    LaunchedEffect(seasonNo, earlyFound) {
+    // Episodes that are out and have no picture yet: TVmaze may have them.
+    var picturesFound by remember(item.id) { mutableStateOf(0) }
+    LaunchedEffect(item.id, seasonNo) {
+        if (item.type == MediaType.TV && runCatching { graph.pictures.look(item.id, seasonNo) }.getOrDefault(false)) picturesFound++
+    }
+    LaunchedEffect(seasonNo, earlyFound, picturesFound) {
         if (item.type == MediaType.TV) graph.tmdb.season(item.id, seasonNo).takeIf { it.isNotEmpty() }?.let { episodes = it }
     }
     // Exact air times for this season's upcoming episodes (only asked for when there are some).
@@ -661,7 +666,7 @@ fun DetailsContent(d: Details, initialEpisodes: List<Episode> = emptyList(), ini
                                 onDispose { episodesOnScreen.remove(k) }
                             }
                             EpisodeCard(
-                                ep, graph.watch.episode(item.id, ep.season, ep.number),
+                                ep, graph.watch.episode(item.id, ep.season, ep.number), backdrop = item.backdropPath ?: d.item.backdropPath,
                                 upcoming = upcomingFor(ep, airTimes, d.lastAired),
                                 inCloud = graph.prefs.cloudScrape && graph.sources.cloud.version >= 0 && graph.sources.cloud.hasEpisode(item.id, ep.season, ep.number),
                                 onServers = if (graph.servers.version >= 0) graph.servers.episodeOn(item.id, ep.season, ep.number) else emptyList(),
@@ -862,6 +867,8 @@ private fun EpisodeCard(
     onFocus: (() -> Unit)? = null,
     /** TV and tablet: just the picture and the EPISODE line; the title and plot show at the top of the page. */
     compact: Boolean = false,
+    /** The show's own artwork, for an episode without a picture. */
+    backdrop: String? = null,
     onClick: () -> Unit,
 ) {
     val l = LocalLayout.current
@@ -870,8 +877,8 @@ private fun EpisodeCard(
     Column(Modifier.width(l.episodeWidth)) {
         Focusable(onClick = onClick, interactionSource = interaction, onLongClick = onLongClick, focusRequester = focusRequester, onFocus = onFocus, modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)) { _ ->
             Box(Modifier.fillMaxSize().background(VF.Card)) {
-                val url = Tmdb.img(ep.stillPath, "w500")
-                if (url != null) AsyncImage(url, ep.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                val url = Tmdb.img(ep.stillPath ?: backdrop, "w500")
+                if (url != null) AsyncImage(url, ep.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(), alpha = if (ep.stillPath == null) 0.55f else 1f)
                 if (upcoming != null) UpcomingOverlay(upcoming, dim = url != null) else WatchOverlay(mark)
                 CloudBadge(inCloud)
                 ServerBadge(onServers, place = if (inCloud) 1 else 0)

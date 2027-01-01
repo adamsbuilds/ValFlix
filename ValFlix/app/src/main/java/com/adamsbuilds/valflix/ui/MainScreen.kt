@@ -1,6 +1,11 @@
 package com.adamsbuilds.valflix.ui
 
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.Key
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
@@ -10,6 +15,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.Column
@@ -339,7 +345,8 @@ private fun BrowseTab(key: String, grabFocus: Boolean = false, onGrabbed: () -> 
         val loaded = Rows.loadEach(graph, Section.of(key)) { partial ->
             if (!returning) {
                 shelves = partial
-                if (hero == null) hero = partial.firstOrNull { it.items.isNotEmpty() }?.items?.firstOrNull()
+                // (Not while the first row is still loading: the page would open on another row's title.)
+                if (hero == null && partial.firstOrNull()?.waiting != true) hero = partial.firstOrNull { it.items.isNotEmpty() }?.items?.firstOrNull()
             }
         }
         var swapped = loaded
@@ -453,8 +460,8 @@ private fun BrowseTab(key: String, grabFocus: Boolean = false, onGrabbed: () -> 
         heroInfo = HeroInfo(item, d, ep)
         if (d == null || (epLoading != null && ep == null)) heroInfo = HeroInfo(item, d ?: loading.await(), ep ?: epLoading?.await())
     }
-    // (Not while the first row's place is only held; and if you've gone down to another row by then, you stay there.)
-    if (grabFocus && shelves != null && shelves?.firstOrNull()?.waiting != true && restoreKey == null) {
+    // (If you've gone down to another row by then, you stay there.)
+    if (grabFocus && !shelves.isNullOrEmpty() && restoreKey == null) {
         LaunchedEffect(Unit) {
             delay(150)
             if (focusRow == null) runCatching { firstFocus.requestFocus() }
@@ -530,7 +537,7 @@ private fun returnCard(shelves: List<Shelf>, key: String?, row: String?, index: 
 }
 
 /** Stateless Home/Movies/TV page: backdrop, hero info, then rows (just rows on phones and tablets). */
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun HomeLayout(
     shelves: List<Shelf>?,
@@ -592,6 +599,23 @@ fun HomeLayout(
                 val firstOnPage = remember { mutableStateMapOf<String, Boolean>() }
                 fun firstCardOf(index: Int): FocusRequester =
                     if (index == 0 && firstFocus != null) firstFocus else firstCards.getOrPut(rows[index].title) { FocusRequester() }
+                // You're on a row that's still loading ([heldOn], and its place on the page): when its cards come in, focus goes
+                // to the first. If nothing came and the row went, to the one now in its place.
+                val latest by rememberUpdatedState(rows)
+                var heldOn by remember { mutableStateOf<String?>(null) }
+                var heldAt by remember { mutableStateOf(0) }
+                LaunchedEffect(rows) {
+                    val held = heldOn ?: return@LaunchedEffect
+                    val at = rows.indexOfFirst { it.title == held }
+                    if (rows.isEmpty() || (at >= 0 && rows[at].waiting)) return@LaunchedEffect
+                    val to = if (at >= 0) at else heldAt.coerceIn(0, rows.lastIndex)
+                    var frames = 0
+                    while (frames++ < 60) {
+                        if (firstOnPage[rows[to].title] == true && runCatching { firstCardOf(to).requestFocus() }.isSuccess) break
+                        withFrameNanos { }
+                    }
+                    if (heldOn == held) heldOn = null
+                }
                 // Up/Down always goes to the very next row's first card, even when that row is short.
                 // Left to itself, Android TV prefers a card straight above, which skipped short rows.
                 fun goToRow(index: Int, up: Boolean) {
@@ -628,18 +652,38 @@ fun HomeLayout(
                 }
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize().wheelByRow(listState, rows.size, scope),
+                    modifier = Modifier.fillMaxSize().wheelByRow(listState, rows.size, scope)
+                        // Down from the tabs, with the page at its top: always the first row, even when it's short or still
+                        // loading. Left to itself Android TV takes the card straight below the tab, which can be a row further down.
+                        .focusProperties {
+                            enter = { d ->
+                                if (d == FocusDirection.Down && listState.firstVisibleItemIndex == 0 && rows.isNotEmpty() && firstOnPage[rows[0].title] == true) firstCardOf(0)
+                                else FocusRequester.Default
+                            }
+                        }
+                        .focusGroup(),
                     // TV: room below so the last row can pin to the top. Touch: just a little space at the end.
                     contentPadding = PaddingValues(bottom = if (showHero) l.screenH * 0.5f else 24.dp),
                 ) {
                     itemsIndexed(rows, key = { _, it -> it.title }) { index, shelf ->
-                        if (shelf.waiting) { WaitingRow(shelf.title); return@itemsIndexed }
+                        val onVerticalKey: (Boolean) -> Boolean = { up ->
+                            val target = if (up) index - 1 else index + 1
+                            when {
+                                target < 0 -> false // up from the first row: on to the tabs
+                                target > rows.lastIndex -> true // nothing below the last row
+                                else -> { goToRow(target, up); true }
+                            }
+                        }
                         // Cards inside a row scroll normally; only the rows themselves pin to the top.
                         CompositionLocalProvider(LocalBringIntoViewSpec provides rowSpec) {
                             Box(Modifier.onFocusChanged { f ->
                                 if (f.hasFocus) scope.launch { listState.smoothScrollToItem(index) }
+                                // You left it yourself. (When its cards come in it loses focus too, and that's taken care of above.)
+                                else if (heldOn == shelf.title && latest.any { it.title == shelf.title && it.waiting }) heldOn = null
                             }) {
-                            ShelfRow(
+                            if (shelf.waiting) WaitingRow(shelf.title, shelf.landscape, firstCardOf(index), { heldOn = shelf.title; heldAt = index },
+                                { firstOnPage[shelf.title] = it }, onVerticalKey)
+                            else ShelfRow(
                                 title = shelf.title,
                                 items = shelf.items,
                                 feed = shelf.feed,
@@ -669,14 +713,7 @@ fun HomeLayout(
                                 onPicked = onPicked,
                                 restoreIndex = if (restoreRow == shelf.title) restoreIndex else -1,
                                 restoreFirstVisible = if (restoreRow == shelf.title) restoreFirstVisible else -1,
-                                onVerticalKey = { up ->
-                                    val target = if (up) index - 1 else index + 1
-                                    when {
-                                        target < 0 || (up && rows[target].waiting) -> false // up from the first row: on to the tabs
-                                        target > rows.lastIndex -> true // nothing below the last row
-                                        else -> { goToRow(target, up); true }
-                                    }
-                                },
+                                onVerticalKey = onVerticalKey,
                             )
                             }
                         }
@@ -701,13 +738,33 @@ private val heroEpisodes = java.util.concurrent.ConcurrentHashMap<String, com.ad
  */
 data class HeroInfo(val item: MediaItem, val details: Details?, val episode: com.adamsbuilds.valflix.tmdb.Episode? = null)
 
-/** A row that's still loading: its name and about the height it will have. */
+/** A row that's still loading: its name and the outline of its cards, the first of which takes focus like a card. */
 @Composable
-private fun WaitingRow(title: String) {
+private fun WaitingRow(title: String, landscape: Boolean, focus: FocusRequester, onFocus: () -> Unit, onAttached: (Boolean) -> Unit, onVerticalKey: (Boolean) -> Boolean) {
     val l = LocalLayout.current
-    Column(Modifier.fillMaxWidth()) {
-        Text(title, color = VF.TextDim, fontSize = l.rowTitle, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = l.edge))
-        Box(Modifier.fillMaxWidth().height(if (l.isTv) l.screenH * 0.28f else 150.dp)) { Loading(Modifier.align(Alignment.Center)) }
+    val posters = if (landscape && LocalContext.current.graph.prefs.progressRowsLandscape) false else l.posters
+    val size = if (posters) Modifier.width(l.posterWidth).aspectRatio(2f / 3f) else Modifier.width(l.cardWidth).aspectRatio(16f / 9f)
+    androidx.compose.runtime.DisposableEffect(Unit) { onAttached(true); onDispose { onAttached(false) } }
+    Column(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+        Text(title, color = VF.Text, fontSize = l.rowTitle, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = l.edge, top = 4.dp))
+        Row(
+            Modifier.padding(horizontal = l.edge, vertical = 12.dp).onPreviewKeyEvent { e ->
+                if (e.type != KeyEventType.KeyDown) false else when (e.key) {
+                    Key.DirectionUp -> onVerticalKey(true)
+                    Key.DirectionDown -> onVerticalKey(false)
+                    Key.DirectionLeft, Key.DirectionRight -> true // nothing beside it yet
+                    else -> false
+                }
+            },
+            horizontalArrangement = Arrangement.spacedBy(l.gap),
+        ) {
+            Focusable(onClick = {}, modifier = size, focusRequester = focus, onFocus = onFocus) {
+                Box(Modifier.fillMaxSize().background(VF.Card), contentAlignment = Alignment.Center) { Loading() }
+            }
+            repeat(if (l.isPhone) 1 else 2) { Box(size.clip(RoundedCornerShape(10.dp)).background(VF.Card.copy(alpha = 0.5f))) }
+        }
+        // The line under the cards.
+        Text("", fontSize = l.small)
     }
 }
 

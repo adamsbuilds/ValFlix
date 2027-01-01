@@ -516,6 +516,8 @@ class Tmdb(private val prefs: Prefs) {
      * used for every season, last aired episode and aired count given out here.
      */
     var earlyDates: (Int) -> Map<Pair<Int, Int>, EarlyOut> = { emptyMap() }
+    /** Pictures for episodes that have none here, by season and episode ([com.adamsbuilds.valflix.accounts.EpisodePictures]). */
+    var episodePictures: (Int) -> Map<Pair<Int, Int>, String> = { emptyMap() }
 
     /** An episode out before TMDb's date: since when, and TVmaze's picture of it (TMDb often has none yet). */
     data class EarlyOut(val date: String, val picture: String = "")
@@ -711,7 +713,8 @@ class Tmdb(private val prefs: Prefs) {
     /** A season's episodes. One that's out before TMDb's date has the earlier date (see [earlyDates]). */
     suspend fun season(tvId: Int, season: Int): List<Episode> {
         val sooner = earlyDates(tvId)
-        return seasonAsDated(tvId, season).map { e ->
+        val pictures = episodePictures(tvId)
+        return seasonAsDated(tvId, season).map { e -> if (e.stillPath != null) e else e.copy(stillPath = pictures[e.season to e.number]) }.map { e ->
             val out = sooner[e.season to e.number]
             if (out != null && (e.airDate.isBlank() || out.date < e.airDate))
                 e.copy(airDate = out.date, early = true, stillPath = e.stillPath ?: out.picture.ifBlank { null }) else e

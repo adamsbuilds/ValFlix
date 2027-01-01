@@ -25,19 +25,23 @@ object AppLog {
     private var written = 0L
     private const val MAX_FILE = 600_000L
 
-    /** At app start: this session's files become "previous", and a new session starts. */
+    /** At app start: the last session's files are kept ([Sessions]), and a new session starts. */
     fun init(context: Context) = runCatching {
         val d = java.io.File(context.filesDir, "applog").apply { mkdirs() }
         dir = d
-        for (name in listOf("app", "system")) {
-            val cur = java.io.File(d, "$name.log")
-            val prev = java.io.File(d, "$name-previous.log")
-            if (cur.exists() && cur.length() > 0) { prev.delete(); cur.renameTo(prev) } else cur.delete()
-        }
+        Sessions.rotate(d)
         out = java.io.FileWriter(java.io.File(d, "app.log"), true).buffered()
         written = 0
-        i("app", "session started · ${com.adamsbuilds.valflix.update.Updater.versionLabel}")
+        i("app", "session started · ${com.adamsbuilds.valflix.update.Updater.versionLabel} · ${SimpleDateFormat("EEE MMM d", Locale.US).format(Date())} · log 2")
         lastExit(context)
+    }
+
+    @Volatile private var seen = false
+    /** ValFlix is on screen: this session is one to keep. */
+    fun opened() {
+        if (seen) return
+        seen = true
+        i("app", Sessions.OPENED.substringAfter(": "))
     }
 
     /**
@@ -77,8 +81,8 @@ object AppLog {
         proc.inputStream.bufferedReader().useLines { seq -> seq.joinToString("\n") { redact(it) } }
     }.getOrElse { "(not available: ${it.message})" }
 
-    private fun previous(name: String): String? =
-        dir?.let { java.io.File(it, "$name-previous.log") }?.takeIf { it.exists() }?.readText()?.ifBlank { null }
+    private fun previous(name: String, back: Int = 1): String? =
+        dir?.let { Sessions.file(it, name, back) }?.takeIf { it.exists() }?.readText()?.ifBlank { null }
 
     fun i(tag: String, msg: String) = add("I", tag, msg)
     fun w(tag: String, msg: String) = add("W", tag, msg)
@@ -188,6 +192,11 @@ object AppLog {
             sb.appendLine("== ValFlix log (previous session)")
             sb.appendLine(it.lines().takeLast(MAX).joinToString("\n"))
         }
+        for (back in 2..Sessions.KEEP) previous("app", back)?.let {
+            sb.appendLine()
+            sb.appendLine("== ValFlix log ($back sessions ago)")
+            sb.appendLine(it.lines().takeLast(500).joinToString("\n"))
+        }
         previous("system")?.let {
             sb.appendLine()
             sb.appendLine("== System log (previous session)")
@@ -208,8 +217,8 @@ object AppLog {
     suspend fun send(issue: String, report: String): String? {
         val note = issue.trim().take(2_000)
         val text = "Issue: $note\n\n$report"
-        // The drop takes up to 1 MB: keep the start (setup, issue) and the newest part of the log.
-        val body = if (text.length > 900_000) text.take(60_000) + "\n…\n" + text.takeLast(820_000) else text
+        // The drop takes up to 1 MB. The newest is first, the oldest (the last session's system log) at the end.
+        val body = if (text.length > 880_000) text.take(880_000) + "\n…" else text
         val headers = mapOf(
             "Content-Type" to "text/plain; charset=utf-8",
             "X-ValFlix-Key" to DROP_KEY,

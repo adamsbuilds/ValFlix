@@ -115,10 +115,14 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
 
     // ---------------------------------------------------------------- Scraping
 
-    /** Files in your clouds for this movie or episode. */
-    suspend fun find(q: ScrapeQuery): List<Source> = coroutineScope {
-        active().map { d -> async { runCatching { findIn(d, q) }.getOrDefault(emptyList()) } }.awaitAll().flatten()
-            .also { if (it.isNotEmpty()) AppLog.i("cloud", "found in your cloud: " + it.take(5).joinToString(" · ") { s -> "${s.name.take(60)} (${s.cachedOn.first()})" }) }
+    /** Files in your clouds for this movie or episode, each cloud by its debrid's name, as it answers. */
+    fun find(q: ScrapeQuery): Map<String, kotlinx.coroutines.Deferred<List<Source>>> = active().associate { d ->
+        // (Not cut short when the search stops waiting for it: what it finds is still added to the list.)
+        d.name to scope.async {
+            val found = kotlinx.coroutines.withTimeoutOrNull(15_000L) { runCatching { findIn(d, q) }.getOrDefault(emptyList()) }.orEmpty()
+            if (found.isNotEmpty()) AppLog.i("cloud", "found in your cloud: " + found.take(5).joinToString(" · ") { s -> "${s.name.take(60)} (${s.cachedOn.first()})" })
+            found
+        }
     }
 
     private suspend fun findIn(d: DebridService, q: ScrapeQuery): List<Source> {

@@ -56,6 +56,7 @@ object AppVisibility : android.app.Application.ActivityLifecycleCallbacks {
 
     private fun isPlayer(a: android.app.Activity) = a is com.adamsbuilds.valflix.player.PlayerActivity
     override fun onActivityCreated(a: android.app.Activity, b: android.os.Bundle?) {
+        com.adamsbuilds.valflix.core.AppLog.opened()
         if (!isPlayer(a)) return
         players++
         // The player opening closes any long-press menu, so it isn't still open when playback ends.
@@ -130,6 +131,8 @@ class AppGraph(context: Context) {
         watch.onShows = e::check
         e.onChange = { shows -> watch.recountAired(shows); com.adamsbuilds.valflix.ui.Rows.invalidatePersonal() }
     }
+    /** TVmaze's pictures for episodes TMDb has none of yet. */
+    val pictures = com.adamsbuilds.valflix.accounts.EpisodePictures(tmdb).also { p -> tmdb.episodePictures = p::of }
     /** When the episodes in Continue Watching and Next Episode came out, kept on the device. */
     val airDates = com.adamsbuilds.valflix.accounts.AirDates(
         java.io.File(prefs.filesDir, "air_dates.txt"),

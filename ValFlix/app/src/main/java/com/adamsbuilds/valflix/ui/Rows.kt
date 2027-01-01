@@ -560,50 +560,43 @@ object Rows {
     }
 
     /**
-     * Loads a section's shown rows all at once, handing over the rows that are in so far (in their
-     * order) as each one finishes, once the first row is in, so a slow row doesn't hold up the page.
-     * A personal first row (Continue Watching, usually) that takes over 2 seconds has its place held
-     * ([Shelf.waiting]) and the others show meanwhile: nothing moves when it comes in.
+     * Loads a section's shown rows all at once. If they aren't all in after a moment, the page shows with every
+     * row in its place, the ones still loading as [Shelf.waiting], and [onUpdate] gets each as it comes: nothing
+     * moves, and you can go through the rows meanwhile. A row that was empty last time isn't held a place (it
+     * would only show up to go away again); it's put in if it has something now.
      * Returns the full set at the end, and logs how long the slowest rows took.
      */
     suspend fun loadEach(graph: AppGraph, section: Section, onUpdate: (List<Shelf>) -> Unit): List<Shelf> = coroutineScope {
         val ids = layout(graph, section).filter { it.second }.map { it.first }
         val started = System.currentTimeMillis()
         val done = arrayOfNulls<List<Shelf>>(ids.size)
+        val failed = java.util.Collections.synchronizedSet(HashSet<String>())
         val took = LongArray(ids.size)
         val lock = Any()
-        // (Only once there's something else to show.)
-        var late = false
-        fun shown(): List<Shelf> = (if (late && done[0] == null) listOf(Shelf(rowTitle(graph, ids[0], section), emptyList(), waiting = true)) else emptyList<Shelf>())
-            .plus(done.filterNotNull().flatten())
-            .filter { it.waiting || it.items.isNotEmpty() || !it.lists.isNullOrEmpty() || !it.collections.isNullOrEmpty() }
-            .distinctBy { it.title }
+        val empty = emptyRows(graph, section)
+        var showing = false
+        fun shown(): List<Shelf> = RowPlaces.put(ids, done.toList(), empty) { id -> Shelf(rowTitle(graph, id, section), emptyList(), waiting = true, landscape = id in episodeRows) }
         ids.mapIndexed { i, id ->
             async {
                 val t0 = System.currentTimeMillis()
-                val rows = runCatching { loadRow(graph, id, section) }.getOrDefault(emptyList())
+                val rows = runCatching { loadRow(graph, id, section) }.onFailure { failed += id }.getOrDefault(emptyList())
                 val update = synchronized(lock) {
                     done[i] = rows
                     took[i] = System.currentTimeMillis() - t0
-                    // Wait for the first row (the one focus lands on), then show what's in as it comes.
-                    if (done[0] != null || late) shown().takeIf { l -> l.any { !it.waiting } } else null
+                    if (showing) shown() else null
                 }
                 if (update != null) onUpdate(update)
             }
         }.also { rows ->
-            if (ids.size < 2 || kindsOf(ids[0]) == null) return@also
-            val hold = launch {
-                kotlinx.coroutines.delay(FIRST_ROW_MS)
-                val update = synchronized(lock) {
-                    if (done[0] != null) return@launch
-                    late = true
-                    shown().takeIf { l -> l.any { !it.waiting } }
-                }
-                com.adamsbuilds.valflix.core.AppLog.i("rows", "${section.label}: ${rowTitle(graph, ids[0], section)} is taking a while, the other rows show meanwhile")
-                if (update != null) onUpdate(update)
+            val show = launch {
+                kotlinx.coroutines.delay(SHOW_MS)
+                val update = synchronized(lock) { showing = true; shown() }
+                if (update.isNotEmpty()) onUpdate(update)
             }
-            rows[0].invokeOnCompletion { hold.cancel() }
-        }.forEach { it.await() }
+            rows.forEach { it.await() }
+            show.cancel()
+        }
+        rememberEmpty(graph, section, ids.filterIndexed { i, id -> id !in failed && done[i].orEmpty().none(RowPlaces::filled) } + empty.filter { it in failed })
         logOrder(graph, section, ids, done)
         val total = System.currentTimeMillis() - started
         if (total >= 400) {
@@ -614,7 +607,13 @@ object Rows {
         shown()
     }
 
-    private const val FIRST_ROW_MS = 2_000L
+    private const val SHOW_MS = 300L
+
+    private fun emptyRows(graph: AppGraph, section: Section): Set<String> = graph.prefs.str("device.rows_empty.${section.key}").split('|').filter { it.isNotBlank() }.toSet()
+    private fun rememberEmpty(graph: AppGraph, section: Section, ids: List<String>) {
+        val now = ids.distinct().joinToString("|")
+        if (graph.prefs.str("device.rows_empty.${section.key}") != now) graph.prefs.set("device.rows_empty.${section.key}", now)
+    }
 
     /** A row's name. */
     private fun rowTitle(graph: AppGraph, id: String, section: Section): String =
@@ -778,6 +777,7 @@ object Rows {
             UiCache.get(key, maxAgeMs = 2 * 60_000L)?.let { return it }
             val t0 = System.currentTimeMillis()
             val entries = merged(kinds.map { graph.personal.load(it) })
+            if (RowKind.SHOWS_NEXT in kinds || RowKind.CONTINUE in kinds) graph.watch.nextEpisodes(entries)
             if (RowKind.SHOWS_RECENT in kinds || RowKind.MOVIES_RECENT in kinds) graph.watch.recentlyWatched(entries)
             val listMs = System.currentTimeMillis() - t0
             val loadAll = if (kinds.any { it in growingKinds }) suspend { merged(kinds.map { graph.personal.loadAll(it) }) } else null

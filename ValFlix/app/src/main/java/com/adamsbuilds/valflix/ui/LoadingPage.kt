@@ -51,7 +51,9 @@ import androidx.compose.ui.unit.dp
  * OK (or a tap) stops Autoplay and shows the source list ([onChoose]); Back cancels, as everywhere.
  */
 @Composable
-fun LoadingPage(backdropUrl: String?, title: String, line: String, onChoose: (() -> Unit)?, modifier: Modifier = Modifier) {
+fun LoadingPage(backdropUrl: String?, title: String, line: String, onChoose: (() -> Unit)?, modifier: Modifier = Modifier,
+    /** What's taking the time ("Waiting for TorBox…"), in place of "Loading…". */
+    waiting: String? = null) {
     val l = LocalLayout.current
     val context = LocalContext.current
     val still = remember {
@@ -97,7 +99,7 @@ fun LoadingPage(backdropUrl: String?, title: String, line: String, onChoose: (()
                     )
                 }
             }
-            Text("Loading…", color = VF.TextDim, fontSize = l.meta,
+            Text(waiting ?: "Loading…", color = VF.TextDim, fontSize = l.meta,
                 modifier = Modifier.padding(top = 6.dp).graphicsLayer { alpha = if (still) 1f else breathe })
         }
         if (onChoose != null) Text(

@@ -542,85 +542,117 @@ class ScreenshotTest {
         it.epList = Fake.episodes; it.epIndex = 2; it.epCurrent = Fake.episodes[1]
     }
 
-    /**
-     * The first row still loading, its place held: the remote goes down past it, up goes to the tabs and not into it,
-     * and when it comes in the card you're on keeps focus and stays where it is. Then up goes to it.
-     */
+    /** Home with rows that can change, keys, and where focus is ([on]: "row place"; "tabs"; "" on a row still loading). */
     @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
-    @Test fun settingsHomeFirstRowLate() {
-        val waiting = listOf(Shelf("Continue Watching", emptyList(), waiting = true)) + Fake.shelves.drop(1)
-        var rows by mutableStateOf(waiting)
-        var on = "none"
+    private inner class RowsPage(first: List<Shelf>) {
+        var rows by mutableStateOf(first)
+        var on = ""
         val fr = FocusRequester()
-        compose.setContent {
-            ValFlixTheme(forceTv = true) {
-                CompositionLocalProvider(LocalNav provides Nav(remember { mutableStateListOf<Screen>(Screen.Main) })) {
-                    val input = LocalInputModeManager.current
-                    LaunchedEffect(Unit) { input.requestInputMode(InputMode.Keyboard) }
-                    Box(Modifier.fillMaxSize()) {
-                        HomeLayout(rows, Fake.shelves[1].items[0], HeroInfo(Fake.shelves[1].items[0], Fake.details(MediaType.MOVIE)), {}, {},
-                            onFocusAt = { r, i -> on = "$r $i" }, firstFocus = fr)
-                        TopTabs(0) {}
+        val tabs = List(10) { FocusRequester() }
+        val k = androidx.compose.ui.input.key.Key
+        init {
+            compose.setContent {
+                ValFlixTheme(forceTv = true) {
+                    CompositionLocalProvider(LocalNav provides Nav(remember { mutableStateListOf<Screen>(Screen.Main) })) {
+                        val input = LocalInputModeManager.current
+                        LaunchedEffect(Unit) { input.requestInputMode(InputMode.Keyboard) }
+                        Box(Modifier.fillMaxSize()) {
+                            HomeLayout(rows, null, null, {}, {}, onFocusAt = { r, i -> on = "$r $i" }, firstFocus = fr)
+                            TopTabs(3, focus = tabs, onFocused = { if (it) on = "tabs" }) {}
+                        }
                     }
                 }
             }
+            settle()
         }
         fun settle() { compose.waitForIdle(); compose.mainClock.advanceTimeBy(1200); compose.waitForIdle() }
         fun press(key: androidx.compose.ui.input.key.Key) { compose.onRoot().performKeyInput { pressKey(key) }; settle() }
-        fun top(): Float = compose.onNode(androidx.compose.ui.test.isFocused()).fetchSemanticsNode().boundsInRoot.top
-        val k = androidx.compose.ui.input.key.Key
-        settle()
+        fun fill(to: List<Shelf>) { compose.runOnIdle { rows = to }; settle() }
+        fun focus(f: FocusRequester) { compose.runOnIdle { f.requestFocus() }; settle() }
+        fun bounds() = compose.onNode(androidx.compose.ui.test.isFocused()).fetchSemanticsNode().boundsInRoot
+    }
+    private fun place(title: String) = Shelf(title, emptyList(), waiting = true)
+
+    /** You start on a row that's still loading; when its cards come in you're on the first. */
+    @Test fun settingsHomeLandsOnALoadingRow() {
+        val p = RowsPage(Fake.shelves.map { place(it.title) })
+        p.focus(p.fr)
+        saveWindow(compose, "home_rows_loading")
+        val at = p.bounds()
+        // The others come in first: nothing moves.
+        p.fill(listOf(place("Continue Watching")) + Fake.shelves.drop(1))
         saveWindow(compose, "home_first_row_late")
-        var tries = 0
-        while (on == "none" && tries++ < 4) press(k.DirectionDown)
-        org.junit.Assert.assertEquals("Trending This Week 0", on)
-        press(k.DirectionRight)
-        org.junit.Assert.assertEquals("Trending This Week 1", on)
-        val at = top()
-        compose.runOnIdle { rows = Fake.shelves }
-        settle()
-        org.junit.Assert.assertEquals("the card you're on keeps focus", "Trending This Week 1", on)
-        org.junit.Assert.assertEquals("and doesn't move", at, top(), 2f)
-        press(k.DirectionUp)
-        org.junit.Assert.assertEquals("Continue Watching 0", on)
-        press(k.DirectionDown)
-        org.junit.Assert.assertTrue(on, on.startsWith("Trending This Week"))
+        org.junit.Assert.assertEquals("", p.on)
+        org.junit.Assert.assertEquals(at, p.bounds())
+        p.fill(Fake.shelves)
+        org.junit.Assert.assertEquals("Continue Watching 0", p.on)
+        org.junit.Assert.assertEquals(at.top, p.bounds().top, 3f)
+        p.press(p.k.DirectionRight)
+        org.junit.Assert.assertEquals("Continue Watching 1", p.on)
     }
 
-    /** Nothing came for the first row after all: it goes, and what you're on stays. */
-    @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+    /** You went on to another row while the first was loading: the card you're on keeps focus and stays where it is. */
+    @Test fun settingsHomeFirstRowLate() {
+        val p = RowsPage(listOf(place("Continue Watching")) + Fake.shelves.drop(1))
+        p.focus(p.fr)
+        p.press(p.k.DirectionDown)
+        org.junit.Assert.assertEquals("Trending This Week 0", p.on)
+        p.press(p.k.DirectionRight)
+        val at = p.bounds().top
+        p.fill(Fake.shelves)
+        org.junit.Assert.assertEquals("the card you're on keeps focus", "Trending This Week 1", p.on)
+        org.junit.Assert.assertEquals("and doesn't move", at, p.bounds().top, 2f)
+        p.press(p.k.DirectionUp)
+        org.junit.Assert.assertEquals("Continue Watching 0", p.on)
+        p.press(p.k.DirectionUp)
+        org.junit.Assert.assertEquals("tabs", p.on)
+    }
+
+    /** Up into a row that's still loading and back, and nothing pulls you away from where you went. */
+    @Test fun settingsHomeUpToALoadingRow() {
+        val p = RowsPage(listOf(place("Continue Watching")) + Fake.shelves.drop(1))
+        p.focus(p.fr)
+        p.press(p.k.DirectionDown); p.press(p.k.DirectionUp)
+        p.press(p.k.DirectionUp)
+        org.junit.Assert.assertEquals("tabs", p.on)
+        p.fill(Fake.shelves)
+        org.junit.Assert.assertEquals("on the tabs you stay there", "tabs", p.on)
+    }
+
+    /** Nothing came for the row you're on: it goes, and you're on the one now in its place. */
     @Test fun settingsHomeFirstRowNeverCame() {
-        var rows by mutableStateOf(listOf(Shelf("Continue Watching", emptyList(), waiting = true)) + Fake.shelves.drop(1))
-        var on = "none"
-        val fr = FocusRequester()
-        compose.setContent {
-            ValFlixTheme(forceTv = true) {
-                CompositionLocalProvider(LocalNav provides Nav(remember { mutableStateListOf<Screen>(Screen.Main) })) {
-                    val input = LocalInputModeManager.current
-                    LaunchedEffect(Unit) { input.requestInputMode(InputMode.Keyboard) }
-                    Box(Modifier.fillMaxSize()) {
-                        HomeLayout(rows, Fake.shelves[1].items[0], null, {}, {}, onFocusAt = { r, i -> on = "$r $i" }, firstFocus = fr)
-                        TopTabs(0) {}
-                    }
-                }
-            }
-        }
-        fun settle() { compose.waitForIdle(); compose.mainClock.advanceTimeBy(1200); compose.waitForIdle() }
-        fun press(key: androidx.compose.ui.input.key.Key) { compose.onRoot().performKeyInput { pressKey(key) }; settle() }
-        val k = androidx.compose.ui.input.key.Key
-        settle()
-        var tries = 0
-        while (on == "none" && tries++ < 4) press(k.DirectionDown)
-        press(k.DirectionRight)
-        compose.runOnIdle { rows = Fake.shelves.drop(1) }
-        settle()
-        org.junit.Assert.assertEquals("Trending This Week 1", on)
-        press(k.DirectionRight)
-        org.junit.Assert.assertEquals("Trending This Week 2", on)
-        press(k.DirectionDown)
-        org.junit.Assert.assertTrue(on, on.startsWith("Popular Shows"))
-        press(k.DirectionUp)
-        org.junit.Assert.assertTrue(on, on.startsWith("Trending This Week"))
+        val p = RowsPage(listOf(place("Continue Watching")) + Fake.shelves.drop(1))
+        p.focus(p.fr)
+        p.fill(Fake.shelves.drop(1))
+        org.junit.Assert.assertEquals("Trending This Week 0", p.on)
+        p.press(p.k.DirectionDown)
+        org.junit.Assert.assertTrue(p.on, p.on.startsWith("Popular Shows"))
+    }
+
+    /** The same with you on a row further down. */
+    @Test fun settingsHomeFirstRowNeverCameBelow() {
+        val p = RowsPage(listOf(place("Continue Watching")) + Fake.shelves.drop(1))
+        p.focus(p.fr); p.press(p.k.DirectionDown); p.press(p.k.DirectionRight)
+        p.fill(Fake.shelves.drop(1))
+        org.junit.Assert.assertEquals("Trending This Week 1", p.on)
+        p.press(p.k.DirectionRight)
+        org.junit.Assert.assertEquals("Trending This Week 2", p.on)
+    }
+
+    /** Down from a tab goes to the first row, also when that has one card, far from under the tab, or is still loading. */
+    @Test fun settingsHomeDownFromTheTabs() {
+        val short = Fake.shelves[0].copy(items = Fake.shelves[0].items.take(1))
+        val p = RowsPage(listOf(short) + Fake.shelves.drop(1))
+        p.focus(p.tabs[3])
+        org.junit.Assert.assertEquals("tabs", p.on)
+        p.press(p.k.DirectionDown)
+        org.junit.Assert.assertEquals("Continue Watching 0", p.on)
+        p.fill(listOf(place("Continue Watching")) + Fake.shelves.drop(1))
+        p.focus(p.tabs[3])
+        p.press(p.k.DirectionDown)
+        org.junit.Assert.assertEquals("on the loading row, not the one below it", "tabs", p.on)
+        p.fill(Fake.shelves)
+        org.junit.Assert.assertEquals("Continue Watching 0", p.on)
     }
 
     /** Only Real-Debrid linked and everything hidden as uncached: it says why, and OK shows them. */

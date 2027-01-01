@@ -199,6 +199,15 @@ class WatchState(private val prefs: Prefs, private val providers: WatchProviders
         }
     }
 
+    /** Show id -> the episode waiting in Next Episode ("season:episode"). */
+    private var waitingNext by mutableStateOf<Map<Int, String>>(emptyMap())
+
+    /** Next Episode (or Continue Watching) just came in. */
+    fun nextEpisodes(entries: List<RowEntry>) {
+        waitingNext = entries.filter { it.type == MediaType.TV && it.progress == null && (it.season ?: 0) > 0 && it.episode != null }
+            .associate { it.tmdbId to "${it.season}:${it.episode}" }
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     /** What Recently Watched had that the check marks didn't, when that was last looked into. */
     private var lookedInto: Set<String> = emptySet()
@@ -255,9 +264,11 @@ class WatchState(private val prefs: Prefs, private val providers: WatchProviders
     /**
      * A show's check mark: every episode aired so far (specials aside) is watched. A new episode
      * airing takes it away again. Shows started but not finished get nothing for now.
+     * Nor does one with an episode waiting in Next Episode: TMDb's own count can be hours behind a new season.
      */
     fun show(tmdbId: Int): WatchMark {
         val watched = watchedShows[tmdbId] ?: return WatchMark.NONE
+        if (waitingNext[tmdbId]?.let { it !in watched } == true) return WatchMark.NONE
         val total = aired[tmdbId] ?: return WatchMark.NONE
         return if (total > 0 && watched.size >= total) WatchMark(true, null) else WatchMark.NONE
     }
