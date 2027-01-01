@@ -55,19 +55,24 @@ object TvMaze {
  * Only ever makes an episode available sooner, never later, and only once the earlier date has come. TMDb's own
  * season answers get the earlier date (see [Tmdb.earlyDates]), so everything that asks "is it out?" agrees.
  * A watch provider won't name such an episode as your next one yet, so for shows you're caught up on it's
- * worked out here ([ready]) and added to Next Episode and Continue Watching.
+ * worked out here ([ready]) and added to Next Episode and Continue Watching. It stays there past the official
+ * date too, and so does any other episode that came out lately ([justOut]): a provider can take days to name it,
+ * and the show would be gone from the rows just when everyone has the episode.
  */
 class EarlyAir(private val prefs: Prefs, private val tmdb: Tmdb) {
-    /** What's known of a show: when TMDb and TVmaze were last asked, and TMDb's next episode date. */
-    private data class Known(val tmdbAt: Long, val next: String, val season: Int, val ended: Boolean, val mazeAt: Long)
+    /** What's known of a show: when TMDb and TVmaze were last asked, TMDb's next episode date, and its newest episode out. */
+    private data class Known(val tmdbAt: Long, val next: String, val season: Int, val ended: Boolean, val mazeAt: Long,
+        val last: String = "", val lastEpisode: String = "")
     data class Ready(val season: Int, val episode: Int)
 
     private val known = ConcurrentHashMap<Int, Known>()
     /** Show -> episodes out early, with the earlier date. */
     private val early = ConcurrentHashMap<Int, Map<Pair<Int, Int>, Tmdb.EarlyOut>>()
-    /** Your next episode in shows where it's out early, and the watch provider that was worked out for. */
+    /** Your next episode in shows where it's out early or just came out, and the watch provider that was worked out for. */
     @Volatile private var ready: Pair<String, Map<Int, Ready>> = "" to emptyMap()
     @Volatile private var checking = false
+    /** Asked for again while a check was running: done once more after it, with these. */
+    @Volatile private var again: Pair<String, Map<Int, Set<String>>>? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val file get() = java.io.File(prefs.filesDir, "early_air.json")
 
@@ -88,7 +93,8 @@ class EarlyAir(private val prefs: Prefs, private val tmdb: Tmdb) {
      * out already (TVmaze)? Each show is asked about at most every so often, so most runs ask nothing.
      */
     fun check(provider: String, watched: Map<Int, Set<String>>) {
-        if (checking || watched.isEmpty()) return
+        if (watched.isEmpty()) return
+        if (checking) { again = provider to watched; return }
         checking = true
         scope.launch {
             try {
@@ -99,6 +105,7 @@ class EarlyAir(private val prefs: Prefs, private val tmdb: Tmdb) {
                 AppLog.w("early", "check failed: ${e.javaClass.simpleName} ${e.message.orEmpty().take(120)}")
             } finally {
                 checking = false
+                again?.let { (p, w) -> again = null; check(p, w) }
             }
         }
     }
@@ -117,15 +124,24 @@ class EarlyAir(private val prefs: Prefs, private val tmdb: Tmdb) {
             if (askMaze(id)) changed += id
         }
         val next = HashMap<Int, Ready>()
-        for ((id, dates) in early) {
-            val seen = watched[id] ?: continue
-            if (dates.isNotEmpty()) nextEarly(id, seen, dates)?.let { next[id] = it }
-        }
         val before = ready
+        val today = LocalDate.now()
+        for ((id, seen) in watched) {
+            val dates = dates(id)
+            val k = known[id]
+            // Only shows with something out lately that you haven't watched: the others need no look at their seasons.
+            val lately = k != null && k.lastEpisode !in seen && justOut(k.last, today, true)
+            if (dates.isEmpty() && !lately) continue
+            nextOut(id, seen, dates, today, before.second[id])?.let { next[id] = it }
+        }
+        val late = next.count { (id, r) -> (r.season to r.episode) !in dates(id) }
         ready = provider to next
         if (due.isNotEmpty() || asked > 0 || before != ready) save()
         if (due.isNotEmpty() || asked > 0) AppLog.i("early", "${watched.size} shows · ${due.size} asked on TMDb · ${soon.size} with an episode due soon · " +
-            "$asked asked on TVmaze · your next episode is out early in ${next.size} (${System.currentTimeMillis() - started} ms)")
+            "$asked asked on TVmaze · your next episode is out early in ${next.size - late}, just out in $late (${System.currentTimeMillis() - started} ms)")
+        (next - before.second.keys).forEach { (id, r) ->
+            AppLog.i("early", "show $id S${r.season}E${r.episode} is your next episode (${if ((r.season to r.episode) in dates(id)) "out early" else "just out"}): in Next Episode if ${provider} doesn't list it")
+        }
         if (changed.isNotEmpty() || (before.second != next && (before.first == provider || next.isNotEmpty()))) tell(changed)
     }
 
@@ -154,7 +170,8 @@ class EarlyAir(private val prefs: Prefs, private val tmdb: Tmdb) {
 
     private suspend fun askTmdb(id: Int) {
         val a = runCatching { tmdb.airing(id) }.getOrNull() ?: return
-        known[id] = Known(System.currentTimeMillis(), a.next?.airDate.orEmpty(), a.next?.season ?: 0, a.ended, known[id]?.mazeAt ?: 0L)
+        known[id] = Known(System.currentTimeMillis(), a.next?.airDate.orEmpty(), a.next?.season ?: 0, a.ended, known[id]?.mazeAt ?: 0L,
+            a.last?.airDate.orEmpty(), a.last?.let { "${it.season}:${it.episode}" }.orEmpty())
     }
 
     /** TMDb has its next episode in the coming weeks (or had, and an early date was found: until that's past). */
@@ -185,12 +202,13 @@ class EarlyAir(private val prefs: Prefs, private val tmdb: Tmdb) {
         return now != was
     }
 
-    /** Your next episode of the show, if it's one that's out early. */
-    private suspend fun nextEarly(id: Int, watched: Set<String>, dates: Map<Pair<Int, Int>, Tmdb.EarlyOut>): Ready? {
+    /** Your next episode of the show, if it's one that's out early or came out lately. [was]: what it was last time. */
+    private suspend fun nextOut(id: Int, watched: Set<String>, dates: Map<Pair<Int, Int>, Tmdb.EarlyOut>, today: LocalDate, was: Ready?): Ready? {
         val last = watched.mapNotNull { w -> w.split(":").mapNotNull { it.toIntOrNull() }.takeIf { it.size == 2 && it[0] > 0 }?.let { it[0] to it[1] } }
             .maxWithOrNull(compareBy({ it.first }, { it.second })) ?: return null
         val next = NextUp.following(listOf(last.first, last.first + 1), { n -> tmdb.season(id, n) }, last.first, last.second) ?: return null
-        return Ready(next.season, next.number).takeIf { (next.season to next.number) in dates }
+        val r = Ready(next.season, next.number)
+        return r.takeIf { (next.season to next.number) in dates || justOut(next.airDate, today, r == was) }
     }
 
     private fun load() {
@@ -199,7 +217,8 @@ class EarlyAir(private val prefs: Prefs, private val tmdb: Tmdb) {
             o.optJSONObject("known")?.let { k ->
                 k.keys().forEach { id ->
                     val a = k.getJSONArray(id)
-                    known[id.toInt()] = Known(a.getLong(0), a.getString(1), a.getInt(2), a.getBoolean(3), a.getLong(4))
+                    // Saved by an earlier version, without the newest episode: asked again.
+                    known[id.toInt()] = Known(if (a.length() < 7) 0L else a.getLong(0), a.getString(1), a.getInt(2), a.getBoolean(3), a.getLong(4), a.optString(5), a.optString(6))
                 }
             }
             o.optJSONObject("early")?.let { m ->
@@ -218,7 +237,7 @@ class EarlyAir(private val prefs: Prefs, private val tmdb: Tmdb) {
     @Synchronized private fun save() {
         runCatching {
             val k = JSONObject()
-            known.forEach { (id, v) -> k.put("$id", JSONArray().put(v.tmdbAt).put(v.next).put(v.season).put(v.ended).put(v.mazeAt)) }
+            known.forEach { (id, v) -> k.put("$id", JSONArray().put(v.tmdbAt).put(v.next).put(v.season).put(v.ended).put(v.mazeAt).put(v.last).put(v.lastEpisode)) }
             val m = JSONObject()
             early.forEach { (id, eps) -> m.put("$id", JSONObject().also { o -> eps.forEach { (e, d) -> o.put("${e.first}:${e.second}", JSONArray().put(d.date).put(d.picture)) } }) }
             val r = JSONObject()
@@ -238,6 +257,18 @@ class EarlyAir(private val prefs: Prefs, private val tmdb: Tmdb) {
         private const val RETRY = HOUR / 2
         /** How far ahead (TMDb's date) an episode is looked into, and the most the two dates may differ. */
         private const val SOON_DAYS = 30L
+        /** How long after its date an episode counts as one that came out lately. */
+        private const val LATELY_DAYS = 30L
+
+        /**
+         * Whether an episode dated [date] came out lately. Not on the day itself, when it may only be on tonight
+         * (the provider names it once it has aired), unless it was [already] out.
+         */
+        fun justOut(date: String, today: LocalDate, already: Boolean): Boolean {
+            val d = runCatching { LocalDate.parse(date.take(10)) }.getOrNull() ?: return false
+            val days = ChronoUnit.DAYS.between(d, today)
+            return days in (if (already) 0L else 1L)..LATELY_DAYS
+        }
 
         fun parse(episodes: JSONArray): List<MazeEpisode> = (0 until episodes.length()).mapNotNull { i ->
             val e = episodes.optJSONObject(i) ?: return@mapNotNull null

@@ -256,7 +256,11 @@ class WatchState(private val prefs: Prefs, private val providers: WatchProviders
             if (from == p.id) {
                 showEpisodes[tmdbId] = it
                 // Fresher than the all-shows list: keeps the show's check mark right straight away.
-                watchedShows = watchedShows + (tmdbId to it.filter { e -> !e.startsWith("0:") }.toSet())
+                val now = it.filter { e -> !e.startsWith("0:") }.toSet()
+                val differs = watchedShows[tmdbId].orEmpty() != now
+                watchedShows = watchedShows + (tmdbId to now)
+                // Something marked here just now: what's next in the show is worked out straight away.
+                if (differs) onShows?.invoke(providers.current.id, watchedShows)
             }
         }
     }

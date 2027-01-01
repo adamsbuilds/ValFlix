@@ -1127,6 +1127,8 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                 item(key = "a:cache") {
                     SettingRow("Refresh home rows", "", detail = "Reloads TMDb and account rows") {
                         UiCache.clear()
+                        // The watch provider's lists too, not the ones kept from a while ago.
+                        Rows.invalidatePersonal()
                         Toast.makeText(context, "Rows will reload", Toast.LENGTH_SHORT).show()
                     }
                 }

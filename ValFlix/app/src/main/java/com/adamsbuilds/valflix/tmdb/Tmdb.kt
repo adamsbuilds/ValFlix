@@ -503,12 +503,13 @@ class Tmdb(private val prefs: Prefs) {
         return com.adamsbuilds.valflix.accounts.airedCount(seasons, last?.season, last?.episode)
     }
 
-    /** A show's next episode by TMDb, if it has one dated, and whether the show is over. */
-    data class Airing(val next: AirMark?, val ended: Boolean)
+    /** A show's next and newest episodes by TMDb, where it has them dated, and whether the show is over. */
+    data class Airing(val next: AirMark?, val ended: Boolean, val last: AirMark? = null)
 
     suspend fun airing(id: Int): Airing? {
         val json = call("${MediaType.TV.path}/$id", ttlMs = 12 * 60 * 60_000L) ?: return null
-        return Airing(airMark(json.optJSONObject("next_episode_to_air")), json.optString("status") in setOf("Ended", "Canceled"))
+        return Airing(airMark(json.optJSONObject("next_episode_to_air")), json.optString("status") in setOf("Ended", "Canceled"),
+            airMark(json.optJSONObject("last_episode_to_air")))
     }
 
     /**

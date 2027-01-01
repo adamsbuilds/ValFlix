@@ -35,6 +35,22 @@ class EarlyAirTest {
     @Test fun aPremiereStreamingNineDaysEarlyIsOut() =
         assertEquals(mapOf((3 to 1) to Tmdb.EarlyOut("2026-12-21")), out(mayfair, mayfairMaze))
 
+    /** Mayfair Witches: out early on the 21st, official on the 30th. It has to stay your next episode after that. */
+    @Test fun anEpisodeOutEarlyStaysPastItsOfficialDate() {
+        assertTrue(EarlyAir.justOut("2026-12-30", LocalDate.of(2026, 12, 30), already = true))
+        assertTrue(EarlyAir.justOut("2026-12-30", LocalDate.of(2027, 1, 1), already = false))
+    }
+
+    @Test fun oneOnTonightWaitsForTheProvider() {
+        assertFalse(EarlyAir.justOut("2026-12-30", LocalDate.of(2026, 12, 30), already = false))
+        assertFalse(EarlyAir.justOut("2027-01-06", LocalDate.of(2027, 1, 1), already = true))
+    }
+
+    @Test fun anOldEpisodeIsNotJustOut() {
+        assertFalse(EarlyAir.justOut("2025-03-02", LocalDate.of(2027, 1, 1), already = true))
+        assertFalse(EarlyAir.justOut("", LocalDate.of(2027, 1, 1), already = true))
+    }
+
     @Test fun notBeforeTheEarlierDateItself() = assertTrue(out(mayfair, mayfairMaze, LocalDate.of(2026, 12, 20)).isEmpty())
 
     /** TVmaze fills in coming weeks with "TBA" and a guessed date: not believed when that day comes. */
