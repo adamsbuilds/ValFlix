@@ -2,6 +2,7 @@ package com.adamsbuilds.valflix.player
 
 import android.content.Context
 import android.os.Handler
+import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
@@ -48,6 +49,29 @@ object AudioDecoders {
      */
     fun plainEac3(format: Format): Format =
         if (format.sampleMimeType == MimeTypes.AUDIO_E_AC3_JOC) format.buildUpon().setSampleMimeType(MimeTypes.AUDIO_E_AC3).build() else format
+
+    /**
+     * TrueHD and DTS-HD passed through with a small buffer: set when the usual one was turned down, which can be for
+     * the memory it takes. Kept until ValFlix is closed, since the next film would be turned down the same way.
+     */
+    @Volatile var smallBuffer = false
+
+    /** The formats the player asks a big buffer for, without trying a smaller one itself. */
+    fun bigBuffer(mime: String): Boolean = mime == MimeTypes.AUDIO_TRUEHD || mime == MimeTypes.AUDIO_DTS_HD
+
+    /** What Kodi asks for, for TrueHD: two of the 61,440-byte blocks it goes over HDMI in. */
+    const val SMALL_BYTES = 122_880
+
+    /** [usual] bytes, or the small size for TrueHD and DTS-HD once it's [small]; never under what Android needs ([least]). */
+    fun bufferBytes(encoding: Int, usual: Int, least: Int, small: Boolean = smallBuffer): Int =
+        if (small && (encoding == C.ENCODING_DOLBY_TRUEHD || encoding == C.ENCODING_DTS_HD)) minOf(usual, SMALL_BYTES).coerceAtLeast(least) else usual
+
+    /** Of the [tracks] in a file, the Dolby Digital+ Atmos one in the language of [playing]: what keeps Atmos when TrueHD won't pass. */
+    fun atmosInstead(playing: Format, tracks: List<Format>): Int? = tracks.indexOfFirst {
+        (it.language ?: "und") == (playing.language ?: "und") &&
+            (it.sampleMimeType == MimeTypes.AUDIO_E_AC3_JOC ||
+                it.sampleMimeType == MimeTypes.AUDIO_E_AC3 && it.label.orEmpty().contains("atmos", ignoreCase = true))
+    }.takeIf { it >= 0 }
 
     fun reset(mode: String) {
         avoidDevice.clear()
@@ -133,6 +157,11 @@ class SyncedRenderersFactory(context: Context, private val audioMode: String = "
             .setEnableFloatOutput(enableFloatOutput)
             .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
             .setAudioProcessors(arrayOf(SoundProcessor()))
+            .setAudioTrackBufferSizeProvider { least, encoding, mode, frame, rate, bitrate, speed ->
+                val usual = androidx.media3.exoplayer.audio.DefaultAudioSink.AudioTrackBufferSizeProvider.DEFAULT
+                    .getBufferSizeInBytes(least, encoding, mode, frame, rate, bitrate, speed)
+                AudioDecoders.bufferBytes(encoding, usual, least)
+            }
             .build()
         return object : ForwardingAudioSink(sink) {
             override fun getCurrentPositionUs(sourceEnded: Boolean): Long {

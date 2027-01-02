@@ -62,8 +62,28 @@ object SoundSystem {
                     " · takes " + names.ifEmpty { "plain sound only" } +
                     " · plain sound up to $channels channels · listening on: ${Listening.on.label}",
             )
+            if (log) AppLog.i("player", "sound system, HDMI says: " + hdmiWords(context, devices, plug))
             "${names.ifEmpty { "Ordinary sound only" }} · up to $channels channels"
         }.onFailure { AppLog.w("player", "sound system: couldn't be asked (${it.message})") }.getOrDefault("Couldn't be asked")
+    }
+
+    /** For the log: what the HDMI end says it takes (sound rates and formats), and the device's own surround setting, which can turn formats off. */
+    private fun hdmiWords(context: Context, devices: Array<AudioDeviceInfo>, plug: android.content.Intent?): String = runCatching {
+        val hdmi = devices.filter { it.type == AudioDeviceInfo.TYPE_HDMI || it.type == AudioDeviceInfo.TYPE_HDMI_ARC || it.type == 29 }
+        val rates = hdmi.flatMap { it.sampleRates.toList() }.distinct().sorted().joinToString(", ") { "${it / 1000.0}" }
+        val formats = (hdmi.flatMap { it.encodings.toList() } + (plug?.getIntArrayExtra(AudioManager.EXTRA_ENCODINGS)?.toList().orEmpty()))
+            .distinct().sorted().joinToString(", ") { format(it) }
+        fun setting(name: String) = runCatching { android.provider.Settings.Global.getString(context.contentResolver, name) }.getOrNull()
+        val surround = when (val v = setting("encoded_surround_output")) { null, "0" -> "automatic"; "1" -> "never"; "2" -> "always"; "3" -> "chosen by hand"; else -> v }
+        val chosen = setting("encoded_surround_output_enabled_formats")?.takeIf { it.isNotBlank() }
+            ?.split(",")?.joinToString(", ") { f -> f.trim().toIntOrNull()?.let { format(it) } ?: f }
+        "rates ${rates.ifEmpty { "not said" }} kHz · formats ${formats.ifEmpty { "not said" }} · this device's surround setting: $surround" + (chosen?.let { " ($it)" } ?: "")
+    }.getOrElse { "couldn't be asked (${it.message})" }
+
+    /** Android's number for a sound format, in words where it's one that matters here. */
+    private fun format(n: Int): String = when (n) {
+        2, 3, 4, 21, 22 -> "PCM $n"; 5 -> "Dolby Digital"; 6 -> "Dolby Digital+"; 7 -> "DTS"; 8 -> "DTS-HD"; 13 -> "IEC 61937"; 14 -> "TrueHD"
+        17 -> "AC-4"; 18 -> "Dolby Digital+ Atmos"; 19 -> "Dolby MAT"; else -> "format $n"
     }
 
     /** The HDR kinds the screen says it shows, in a line for Settings. */

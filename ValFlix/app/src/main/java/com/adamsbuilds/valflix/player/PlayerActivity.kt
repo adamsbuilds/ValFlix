@@ -274,7 +274,7 @@ class PlayerActivity : ComponentActivity() {
             }
             override fun onAudioSinkError(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, audioSinkError: Exception) {
                 if (audioSinkError is androidx.media3.exoplayer.audio.AudioSink.InitializationException && soundFailedAt == 0L) soundFailedAt = System.currentTimeMillis()
-                if (sinkErrorAt == 0L) { sinkErrorAt = System.currentTimeMillis(); AppLog.i("player", "sound: ${SoundReleases.words()}") }
+                if (sinkErrorAt == 0L) { sinkErrorAt = System.currentTimeMillis(); AppLog.i("player", "sound: ${SoundReleases.words()}"); androidsReason() }
                 noteAudioEvent("audio output error: ${audioSinkError.javaClass.simpleName} ${audioSinkError.message?.take(80).orEmpty()}")
             }
             override fun onAudioTrackInitialized(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, audioTrackConfig: androidx.media3.exoplayer.audio.AudioSink.AudioTrackConfig) {
@@ -2082,16 +2082,34 @@ class PlayerActivity : ComponentActivity() {
     private fun recoverAudio(error: PlaybackException): Boolean {
         if (trailer) return false
         if (player is MpvPlayer) return false
-        val mime = AudioDecoders.failedAudio(error, exoPlayer?.audioFormat?.sampleMimeType) ?: return false
+        val mime = AudioDecoders.failedAudio(error, exoPlayer?.let { it.audioFormat?.sampleMimeType ?: pickedAudio(it) }) ?: return false
         return nextSound(mime, error.errorCodeName)
     }
+
+    /** The format of the audio track that's picked, known even when its sound never started. */
+    private fun pickedAudio(p: Player): String? = p.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+        ?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it).sampleMimeType } }
 
     /** The next way of playing the sound ([recoverAudio]), from the same point. False when there's none left. */
     private fun nextSound(mime: String, why: String): Boolean {
         val exo = player ?: return false
         val pos = exo.currentPosition
         val name = mime.substringAfter('/').ifBlank { "audio" }
-        when {
+        // First the ways that keep it untouched: a smaller buffer, then the file's Dolby Digital+ Atmos track.
+        val kept = when {
+            AudioDecoders.bigBuffer(mime) && !AudioDecoders.smallBuffer && !AudioDecoders.pcmOnly && mime !in AudioDecoders.avoidDevice -> {
+                AudioDecoders.smallBuffer = true
+                AppLog.w("player", "audio ($name) turned down ($why): trying it with a smaller buffer at ${formatMs(pos)}")
+                true
+            }
+            mime == MimeTypes.AUDIO_TRUEHD && mime !in AudioDecoders.avoidDevice && playAtmosInstead(exo) -> {
+                AppLog.w("player", "audio ($name) turned down ($why): the file's Dolby Digital+ Atmos track instead at ${formatMs(pos)}")
+                Toast.makeText(this, "TrueHD wouldn't play, so this is the Dolby Digital+ Atmos track", Toast.LENGTH_LONG).show()
+                true
+            }
+            else -> false
+        }
+        if (!kept) when {
             audioStep == 0 && mime.isNotBlank() && mime !in AudioDecoders.avoidDevice &&
                 graph.prefs.audioDecoders != "device_only" && AudioDecoders.ffmpegDecodes(mime) -> {
                 AudioDecoders.avoidDevice += mime
@@ -2104,12 +2122,41 @@ class PlayerActivity : ComponentActivity() {
             }
             else -> return false
         }
-        audioStep++
-        Toast.makeText(this, "Audio problem. Trying another audio decoder…", Toast.LENGTH_SHORT).show()
+        if (!kept) {
+            audioStep++
+            Toast.makeText(this, "Audio problem. Trying another audio decoder…", Toast.LENGTH_SHORT).show()
+        }
+        // Handled: what opens next gets its own time, not what's left of this one's.
+        soundFailedAt = 0L
+        startWait.reset()
         // Still waiting, not failed: it has to stop first to start over (it keeps its place).
         if (exo.playbackState != Player.STATE_IDLE) exo.stop()
+        if (mime == MimeTypes.AUDIO_TRUEHD && TrueHdCheck.due) {
+            // The output has to be free for it, so it goes before the next try.
+            scope.launch {
+                val check = CoroutineScope(Dispatchers.IO).launch { TrueHdCheck.run() }
+                kotlinx.coroutines.withTimeoutOrNull(3_000) { check.join() }
+                if (isFinishing || player !== exo) return@launch
+                exo.prepare()
+                exo.playWhenReady = true
+            }
+            return true
+        }
         exo.prepare()
         exo.playWhenReady = true
+        return true
+    }
+
+    /** Switches from TrueHD to the file's Dolby Digital+ Atmos track in the same language. False without one, or with Atmos off the table. */
+    private fun playAtmosInstead(exo: Player): Boolean {
+        if (AudioDecoders.pcmOnly || Sound.changesSound) return false
+        val all = exo.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+            .flatMap { g -> (0 until g.length).filter { g.isTrackSupported(it) }.map { g to it } }
+        val playing = all.firstOrNull { (g, i) -> g.isTrackSelected(i) }?.let { (g, i) -> g.getTrackFormat(i) } ?: return false
+        if (playing.sampleMimeType != MimeTypes.AUDIO_TRUEHD) return false
+        val pool = all.filter { (g, i) -> !trackKind(g, i).sideAudio }
+        val (g, i) = AudioDecoders.atmosInstead(playing, pool.map { (g, i) -> g.getTrackFormat(i) })?.let { pool[it] } ?: return false
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon().setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i)).build()
         return true
     }
 
@@ -2796,6 +2843,20 @@ class PlayerActivity : ComponentActivity() {
     private var sinkErrorAt = 0L
     private var releaseSaid = false
 
+    /** For the log: why Android turned the sound output down (not enough memory for it, a format it won't open...). The player isn't told. */
+    private fun androidsReason() {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            kotlinx.coroutines.delay(150)
+            val lines = runCatching {
+                val proc = Runtime.getRuntime().exec(arrayOf("logcat", "-d", "-v", "brief", "-t", "300", "--pid=${android.os.Process.myPid()}"))
+                proc.inputStream.bufferedReader().useLines { seq ->
+                    seq.filter { it.length > 2 && it[0] in "EW" && ("AudioTrack" in it || "AudioSystem" in it) && "ioConfigChanged" !in it }.toList()
+                }
+            }.getOrDefault(emptyList())
+            lines.takeLast(4).distinct().forEach { AppLog.i("player", "sound, Android says: ${it.take(200)}") }
+        }
+    }
+
     /** After a sound output failed: the player tries it again once earlier ones are let go of, if it knows they are ([SoundReleases]). */
     private fun checkReleases(now: Long) {
         if (sinkErrorAt == 0L || now - sinkErrorAt < 500) return
@@ -2824,7 +2885,7 @@ class PlayerActivity : ComponentActivity() {
         // the next way of playing the sound, as if it had.
         if (soundFailedAt > 0L && System.currentTimeMillis() - soundFailedAt >= SOUND_WAIT_MS) {
             soundFailedAt = 0L
-            if (nextSound(p.audioFormat?.sampleMimeType.orEmpty(), "never set up")) return true
+            if (nextSound(p.audioFormat?.sampleMimeType ?: pickedAudio(p).orEmpty(), "never set up")) return true
         }
         val s = startWait.over(elapsed, p.totalBufferedDuration) ?: return false
         startWait.reset()
@@ -3515,8 +3576,15 @@ class PlayerActivity : ComponentActivity() {
         logFrames(if (superseded) "closed, replaced by a newer player" else "end of playback")
         if (current?.get() === this) current = null
         runCatching { (getSystemService(AUDIO_SERVICE) as android.media.AudioManager).unregisterAudioDeviceCallback(audioDevices) }
+        // A player that's slow to close has gone on to crash the app: what the system said is kept while it's there.
+        val closing = android.os.SystemClock.elapsedRealtime()
         player?.release()
         player = null
+        val took = android.os.SystemClock.elapsedRealtime() - closing
+        if (took >= 300) {
+            AppLog.w("player", "closing the player took $took ms (picture: ${videoDecoderName ?: "?"}, sound: ${audioDecoderName ?: "untouched"})")
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { AppLog.saveSystemLog() }
+        }
         super.onDestroy()
         // Offcloud items added only to make this link are removed now that playback is over
         // (including the old source's, if a switch was still starting).
