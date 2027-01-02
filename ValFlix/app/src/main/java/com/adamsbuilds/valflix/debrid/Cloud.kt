@@ -186,6 +186,7 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
         val before = items(d)
         if (before.any { it.hash != null && it.hash.equals(source.hash, true) }) {
             AppLog.i("cloud", "${d.name}: already in your cloud: ${source.name.take(100)}")
+            if (why != "pack") PackCleaner.forget(prefs, d.id, source.hash)
             return true
         }
         // One left over from making a link becomes yours (Real-Debrid adds a new one each time instead).
@@ -194,6 +195,9 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
         val ok = runCatching { d.keepInCloud(source) }.getOrDefault(false)
         AppLog.i("cloud", "${d.name}: ${if (why == "added") "" else "$why "}${if (ok) "kept in your cloud" else "couldn't be added" + (d.lastCloudError?.let { " ($it)" } ?: "")}: ${source.name.take(100)}")
         if (ok) {
+            // Noted for Remove finished packs; one you add yourself is yours.
+            if (why == "pack" && q != null && q.tmdbId > 0) PackCleaner.added(prefs, PackCleaner.Pack(d.id, source.hash.lowercase(), null, q.tmdbId, q.title, System.currentTimeMillis(), watchedNow(q.tmdbId)))
+            else PackCleaner.forget(prefs, d.id, source.hash)
             // One that was removed and is added again could come back under the same id (some ids are a folder's name):
             // what was removed here is shown again a minute from now if it's still listed (straight away outside TorBox).
             val soon = if (d.id == "tb") System.currentTimeMillis() - 14 * 60_000L else 0L
@@ -309,6 +313,7 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
                 // Lists without hashes: anything new.
                 val item = now.firstOrNull { it.hash != null && it.hash.equals(hash, true) }
                     ?: now.takeIf { l -> l.none { it.hash != null } }?.firstOrNull { it.id !in before }
+                if (item != null) PackCleaner.found(prefs, d.id, hash, item.id)
                 if (item != null) marksTmdb?.takeIf { prefs.cloudScrape }?.let { t -> runCatching { catalog(t, d) } }
                 // Listed a little before its files are: once more for those.
                 if (item != null && item.files?.isEmpty() != true) return@launch
@@ -331,7 +336,37 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
         marksTmdb = tmdb
         scope.launch { TempItems.sweep(prefs, debrids) }
         if (!prefs.cloudScrape) return
-        scope.launch { active().forEach { d -> runCatching { catalog(tmdb, d) } } }
+        scope.launch {
+            active().forEach { d -> runCatching { catalog(tmdb, d) } }
+            runCatching {
+                PackCleaner.check(
+                    prefs, this@DebridCloud, { watchedOf(it) },
+                    season = { show, n ->
+                        val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+                        tmdb.seasonAsDated(show, n).map { PackCleaner.Ep(it.season, it.number, it.airDate.isNotBlank() && it.airDate <= today) }.ifEmpty { null }
+                    },
+                    tell = { words -> scope.launch(Dispatchers.Main) { android.widget.Toast.makeText(prefs.appContext, words, android.widget.Toast.LENGTH_LONG).show() } },
+                )
+            }.onFailure { AppLog.w("cloud", "finished packs: ${it.message}") }
+        }
+    }
+
+    /** A show's watched episodes, null while they aren't known (set on start). */
+    @Volatile var watchedOf: suspend (Int) -> Set<String>? = { null }
+    private suspend fun watchedNow(show: Int): Set<String>? = runCatching { watchedOf(show) }.getOrNull()
+
+    /**
+     * The episodes in an item by its files' names, or by its own name when the files aren't listed. "?" when a video
+     * in it has no episode number.
+     */
+    suspend fun episodesIn(item: CloudItem): Set<String> {
+        val d = service(item.service)
+        val files = item.files?.takeIf { it.isNotEmpty() } ?: d?.let { runCatching { it.cloudFiles(item) }.getOrNull() }
+        val guess = CloudNames.guess(item.name)
+        val videos = files.orEmpty().filter { FilePick.isVideo(it.path) && !Regex("(?i)sample|trailer|extras?[/\\]|featurette").containsMatchIn(it.path) }
+        if (videos.isEmpty()) return episodeMarks(null, guess, emptySet())
+        return videos.flatMap { episodeMarks(listOf(it), guess?.copy(episode = null), emptySet()) }
+            .map { if (it.endsWith(":*")) "?" else it }.toSet()
     }
 
     /** Which episodes of a show an item holds: its files' names, the ledger, else its own name. */
@@ -465,7 +500,7 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
         if (done.isNotEmpty()) AppLog.i("cloud", "${d.name}: removed ${names(done)}")
         if (already.isNotEmpty()) AppLog.i("cloud", "${d.name}: already gone: ${names(already)}")
         if (failed.isNotEmpty()) AppLog.w("cloud", "${d.name}: couldn't remove ${names(failed)}")
-        (done + already).forEach { gone["${d.id}:${it.id}"] = System.currentTimeMillis() }
+        (done + already).forEach { gone["${d.id}:${it.id}"] = System.currentTimeMillis(); PackCleaner.forget(prefs, d.id, it.hash, it.id) }
         changedNow(d)
         return failed.isEmpty()
     }

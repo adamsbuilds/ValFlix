@@ -172,6 +172,7 @@ class AppGraph(context: Context) {
     }, episodeTitles = { id, season -> tmdb.seasonAsDated(id, season).map { it.name } }) { id ->
         com.adamsbuilds.valflix.ui.Watchable.outAtHome(tmdb, prefs.filesDir, id)
     }.also { e ->
+        e.cloud.watchedOf = { id -> watch.surelyWatched(id) }
         val app = context.applicationContext ?: context
         val tv by lazy { com.adamsbuilds.valflix.ui.isTelevision(app) }
         e.noDolby = { prefs.dolbyVision == "hdr10" || tv && com.adamsbuilds.valflix.player.SoundSystem.dolbyVision(app) == false }

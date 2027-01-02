@@ -12,6 +12,9 @@ abstract class DebridService : Linkable {
     /** Returns the subset of [hashes] that this service can play instantly. */
     abstract suspend fun checkCached(hashes: List<String>, q: ScrapeQuery): Set<String>
 
+    /** This account's key, for a server that looks up what's cached here ([com.adamsbuilds.valflix.scrape.CacheChecker]). */
+    open suspend fun checkerKey(): String? = null
+
     /** A cached torrent's files with their sizes, without adding anything to the account (null: this service can't). */
     open suspend fun look(source: Source): List<CloudFile>? = null
 

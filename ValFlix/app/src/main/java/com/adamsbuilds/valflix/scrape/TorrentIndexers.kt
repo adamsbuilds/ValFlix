@@ -141,13 +141,23 @@ class TorrentIndexers(private val prefs: Prefs) {
     fun indexers(): List<TorrentIndexer> = (1..SLOTS).map(::indexer)
     fun active(): List<TorrentIndexer> = if (!enabled) emptyList() else indexers().filter { it.configured && it.on }
     fun save(slot: Int, label: String, url: String, key: String) {
+        // Agreed to for the server it was: another one starts with it off.
+        if (CacheChecker.server(normalize(url)) != CacheChecker.server(prefs.str("tzn$slot.url"))) prefs.remove("tzn$slot.check")
         prefs.set("tzn$slot.label", label.trim())
         prefs.set("tzn$slot.url", normalize(url))
         prefs.set("tzn$slot.key", key.trim())
         prefs.set("tzn$slot.on", true)
     }
+    /** The server to ask what's cached ([CacheChecker]), for an indexer that can say. */
+    fun checker(slot: Int): String? = CacheChecker.server(prefs.str("tzn$slot.url"))?.takeIf(CacheChecker::safe)
+    /** Switched on for this indexer, whether or not it's also searched. */
+    fun checks(slot: Int): Boolean = prefs.bool("tzn$slot.check", false) && checker(slot) != null
+    fun setChecks(slot: Int, on: Boolean) = prefs.set("tzn$slot.check", on)
+    /** The servers to ask, each once. */
+    fun checkers(): List<String> = (1..SLOTS).filter(::checks).mapNotNull(::checker).distinct()
+
     fun setOn(slot: Int, on: Boolean) = prefs.set("tzn$slot.on", on)
-    fun remove(slot: Int) = prefs.remove("tzn$slot.label", "tzn$slot.url", "tzn$slot.key", "tzn$slot.on")
+    fun remove(slot: Int) = prefs.remove("tzn$slot.label", "tzn$slot.url", "tzn$slot.key", "tzn$slot.on", "tzn$slot.check")
 
     private fun apiUrl(base: String, key: String, params: String) =
         "${normalize(base)}/api?$params" + if (key.isNotBlank()) "&apikey=${NameSearch.enc(key.trim())}" else ""

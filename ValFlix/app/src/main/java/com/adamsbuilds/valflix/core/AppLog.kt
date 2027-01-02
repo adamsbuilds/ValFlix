@@ -147,7 +147,8 @@ object AppLog {
             sb.appendLine("Debrid: " + graph.debrids.joinToString { "${it.name} ${if (it.needsRelink) "linked (sign-in refused, needs relinking)" else if (it.linked) "linked" else "-"}" })
             RateGuard.allowances().takeIf { it.isNotEmpty() }?.let { sb.appendLine("Daily allowances: " + it.joinToString(" · ")) }
             RateGuard.requestSummary().forEach { sb.appendLine("Requests · $it") }
-            sb.appendLine("Scrapers on: " + graph.scrapers.enabledNames().joinToString().ifBlank { "none" })
+            sb.appendLine("Scrapers on: " + graph.scrapers.enabledNames().joinToString().ifBlank { "none" } +
+                graph.scrapers.torrents.checkers().let { c -> if (c.isEmpty()) "" else " · cache checker: " + c.joinToString { com.adamsbuilds.valflix.servers.ServerAddress.host(it) } })
             // Each add-on in its order: its name and the site it is on, nothing else of its address (no settings or keys).
             graph.scrapers.customAddons().forEachIndexed { i, base ->
                 val off = if (graph.scrapers.isAddonOn(base)) "" else " (turned off)"

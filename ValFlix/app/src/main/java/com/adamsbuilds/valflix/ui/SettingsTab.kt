@@ -66,6 +66,8 @@ private sealed interface SettingsDialog {
     data class Link(val target: Linkable) : SettingsDialog
     data object SendSettings : SettingsDialog
     data object ReceiveSettings : SettingsDialog
+    data object SaveBackup : SettingsDialog
+    data object RestoreBackup : SettingsDialog
     data class Unlink(val target: Linkable) : SettingsDialog
     data class Input(val title: String, val help: String, val initial: String, val long: Boolean = false, val submit: suspend (String) -> String?) : SettingsDialog
     data class Confirm(val title: String, val message: String, val confirm: String, val action: () -> Unit) : SettingsDialog
@@ -243,6 +245,8 @@ fun SettingsTab(start: Int = 0) {
             is SettingsDialog.Confirm -> ConfirmDialog(d.title, d.message, d.confirm, onConfirm = d.action, onDismiss = { dialog = DialogChain.next; DialogChain.next = null })
             is SettingsDialog.Update -> UpdateDialog(onDismiss = { dialog = null })
             is SettingsDialog.SendSettings -> SendSettingsDialog(onDismiss = { dialog = null })
+            is SettingsDialog.SaveBackup -> SaveBackupDialog(onDismiss = { dialog = null })
+            is SettingsDialog.RestoreBackup -> RestoreBackupDialog(onDismiss = { dialog = null })
             is SettingsDialog.ReceiveSettings -> ReceiveSettingsDialog(onDismiss = { dialog = null })
             is SettingsDialog.Changelog -> ChangelogDialog(onDismiss = { dialog = null })
             is SettingsDialog.Licence -> LicenceDialog(onDismiss = { dialog = null })
@@ -633,11 +637,12 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                         detail = "Your own Jackett or Prowlarr (Torznab); torrents play through your debrid",
                     ) { tz.enabled = !tz.enabled }
                 }
-                if (tz.enabled) tz.indexers().forEach { ix ->
+                // (With searching off, one that checks what's cached still shows: that goes on working.)
+                tz.indexers().filter { tz.enabled || tz.checks(it.slot) }.forEach { ix ->
                     item(key = "tzn:${ix.slot}") {
                         SettingRow(
                             if (ix.configured) ix.name else "Torrent indexer ${ix.slot}",
-                            when { !ix.configured -> "Add"; ix.on -> "On"; else -> "Off" },
+                            when { !ix.configured -> "Add"; ix.on && tz.enabled -> "On"; else -> "Off" },
                             detail = if (ix.configured) ix.url.removePrefix("https://").removePrefix("http://").take(70) else "Jackett or Prowlarr: its Torznab feed address",
                         ) {
                             val add = SettingsDialog.Input(
@@ -663,6 +668,21 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                                     "remove" -> tz.remove(ix.slot)
                                 }
                             })
+                        }
+                    }
+                    if (ix.configured && tz.checker(ix.slot) != null) item(key = "tzn:${ix.slot}:check") {
+                        val on = tz.checks(ix.slot)
+                        SettingRow(
+                            "${ix.name}: check what's cached", if (on) "On" else "Off",
+                            detail = "Marks what's cached on Real-Debrid and AllDebrid, whichever source it's from. Works even with this indexer off",
+                        ) {
+                            if (on) tz.setChecks(ix.slot, false)
+                            else open(SettingsDialog.Confirm(
+                                "Check what's cached with ${ix.name}?",
+                                "Real-Debrid and AllDebrid don't say what they have cached, so ValFlix will ask this server after each search. " +
+                                    "It needs to see your subscription, so your Real-Debrid sign-in and AllDebrid key are sent to ${com.adamsbuilds.valflix.servers.ServerAddress.host(ix.url)}, for the ones you've linked. Only turn this on for a server you trust.",
+                                "Turn on",
+                            ) { tz.setChecks(ix.slot, true) })
                         }
                     }
                 }
@@ -871,6 +891,12 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                             "   Add packs to cloud", if (prefs.cloudAddPacks) "On" else "Off",
                             detail = "A season or show pack you play is kept in that debrid's cloud, so the next episodes come from there. Autoplay picks the fullest one when packs are otherwise alike",
                         ) { prefs.cloudAddPacks = !prefs.cloudAddPacks }
+                    }
+                    if (prefs.cloudAddPacks) item(key = "p:cloud_packs_remove") {
+                        SettingRow(
+                            "   Remove finished packs", if (prefs.cloudRemovePacks) "On" else "Off",
+                            detail = "A pack ValFlix added is removed from the cloud a day after you've watched all of it, once the season is over. Packs you added yourself stay",
+                        ) { prefs.cloudRemovePacks = !prefs.cloudRemovePacks }
                     }
                 }
                 item(key = "p:cloud_notify") {
@@ -1290,6 +1316,13 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                     var show by remember { mutableStateOf(false) }
                     SettingRow("Send log", "", detail = "Describe a problem and send it with ValFlix's log to the developer") { show = true }
                     if (show) SendLogDialog { show = false }
+                }
+                header("Backup")
+                item(key = "b:save") {
+                    SettingRow("Save a backup", "", detail = "Everything you've set up, sign-ins included, in a file on this device, locked with a password") { open(SettingsDialog.SaveBackup) }
+                }
+                item(key = "b:restore") {
+                    SettingRow("Restore a backup", "", detail = "Puts a saved backup back. Replaces this device's settings") { open(SettingsDialog.RestoreBackup) }
                 }
                 header("Move to another device")
                 item(key = "t:note") {

@@ -386,8 +386,13 @@ class SourceEngine(
         // All at once; when one has found something the others get [Waits.CHECK_MS] more, so one that's having a slow
         // evening doesn't hold up the list.
         val checks: Map<String, kotlinx.coroutines.Deferred<Set<String>>> = buildMap {
+            val checkers = scrapers.torrents.checkers()
             if (hashes.isNotEmpty()) linked.forEach { d ->
-                put(d.id, background.async { withTimeoutOrNull(20_000L) { runCatching { d.checkCached(hashes, q) }.getOrNull() } ?: emptySet() })
+                put(d.id, background.async { withTimeoutOrNull(20_000L) { runCatching {
+                    if (d.id !in CacheChecker.SERVICES || checkers.isEmpty()) d.checkCached(hashes, q)
+                    // These don't say what they have: the user's cache checker does.
+                    else d.checkerKey()?.let { key -> checkers.flatMap { CacheChecker.check(it, d.id, key, hashes) }.toSet() }
+                }.getOrNull() } ?: emptySet() })
             }
             if (nzbs.isNotEmpty() && torbox.linked) put(USENET, background.async { withTimeoutOrNull(20_000L) { runCatching { torbox.usenetCached(nzbs) }.getOrNull() } ?: emptySet() })
         }
@@ -720,6 +725,8 @@ class SourceEngine(
         val linked = linkedDebrids().let { l -> if (order.isEmpty()) l else l.sortedBy { priorityOf(it.id, order) } }
             .let { l -> source.pinned?.let { p -> l.filter { it.id == p } } ?: l }
         val cached = linked.filter { it.id in source.cachedOn }
+            // With no order of yours: the ones that say so themselves before one only the cache checker marked.
+            .let { l -> if (order.isEmpty()) l.sortedBy { CacheChecker.isMarked(it.id, source.hash) } else l }
         // Several movies in one torrent: never downloaded unless you said yes to it, so not on another debrid either
         // when the one that has it can't play it.
         val whole = source.pack == Collections.PACK
@@ -737,6 +744,7 @@ class SourceEngine(
             // Found the episode, and it's over the limit: the same file on any other debrid.
             if (com.adamsbuilds.valflix.debrid.FilePick.overLimit) return null
             val url = tried.getOrNull()
+            CacheChecker.turnedOut(d.id, d.name, source.hash, played = !url.isNullOrBlank())
             if (!url.isNullOrBlank()) return url to d.name
             // Why this debrid gave no link: what it refused with, or that it answered without a playable file.
             val why = tried.exceptionOrNull()?.let { "error ${it.javaClass.simpleName} ${it.message.orEmpty().take(120)}" }

@@ -101,8 +101,11 @@ class RealDebrid(private val prefs: Prefs) : DebridService(), DeviceLinkable {
             if (until.isNotBlank()) " until $until" else ""
     }
 
+    // (Lasts about an hour, unlike a permanent key.)
+    override suspend fun checkerKey(): String? = token()
+
     // Real-Debrid has no cache check of its own any more: sources show as cached on it when one of the
-    // user's add-ons (set up with their Real-Debrid key) marks them so.
+    // user's add-ons (set up with their Real-Debrid key) or their cache checker marks them so.
     override suspend fun checkCached(hashes: List<String>, q: ScrapeQuery): Set<String> = emptySet()
 
     /**
@@ -394,7 +397,9 @@ class AllDebrid(private val prefs: Prefs) : DebridService(), DeviceLinkable {
         return u.optString("username") + if (date.isNotBlank()) " · Premium until $date" else ""
     }
 
-    // Same as Real-Debrid: cached marks come from the user's add-ons.
+    override suspend fun checkerKey(): String? = key.ifBlank { null }
+
+    // Same as Real-Debrid: cached marks come from the user's add-ons or cache checker.
     override suspend fun checkCached(hashes: List<String>, q: ScrapeQuery): Set<String> = emptySet()
 
     private fun flatten(arr: JSONArray?, prefix: String, out: MutableList<Triple<String, Long, String>>) {

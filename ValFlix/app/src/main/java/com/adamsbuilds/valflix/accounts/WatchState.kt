@@ -322,6 +322,18 @@ class WatchState(private val prefs: Prefs, private val providers: WatchProviders
         if (showTmdbId != null) showEpisodes.remove(showTmdbId)
     }
 
+    /**
+     * Every episode of a show that's watched, or null while it isn't known: nothing read from the provider yet, or it
+     * couldn't be asked. Kept by ValFlix itself: the ones finished on this device.
+     */
+    suspend fun surelyWatched(showTmdbId: Int): Set<String>? {
+        if (providers.showsLocalProgress) return prefs.allProgress()
+            .filter { it.key.startsWith("e:$showTmdbId:") && it.durationMs > 0 && it.positionMs >= it.durationMs * 0.9 }
+            .map { it.key.removePrefix("e:$showTmdbId:") }.toSet()
+        showEpisodes[showTmdbId]?.let { return it }
+        return attempt { provider().showWatchedEpisodes(showTmdbId, null) }
+    }
+
     fun watchedEpisodes(showTmdbId: Int): Set<String> = showEpisodes[showTmdbId].orEmpty()
 
     /** In-progress episodes of a show on the provider: (season, episode) -> percent. */

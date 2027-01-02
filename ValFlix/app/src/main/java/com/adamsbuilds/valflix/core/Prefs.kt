@@ -355,6 +355,11 @@ class Prefs(context: Context) {
         get() = bool("cloud.add_packs", false)
         set(v) = set("cloud.add_packs", v)
 
+    /** A pack ValFlix added is removed a day after you finish it ([com.adamsbuilds.valflix.debrid.PackCleaner]; off until switched on). */
+    var cloudRemovePacks: Boolean
+        get() = bool("cloud.remove_packs", false)
+        set(v) = set("cloud.remove_packs", v)
+
     /** Best results kept for each quality (3, 5 or 10); 0 = show them all. */
     var perQuality: Int
         get() = int("sources.per_quality", 0)
@@ -409,25 +414,96 @@ class Prefs(context: Context) {
     fun exportForTransfer(): org.json.JSONObject {
         val out = org.json.JSONObject()
         val values = org.json.JSONObject()
-        for ((k, v) in sp.all) {
-            if (!transferable(k) || v == null) continue
-            val entry = org.json.JSONObject()
-            when (v) {
-                is String -> entry.put("t", "s").put("v", str(k))
-                is Boolean -> entry.put("t", "b").put("v", v)
-                is Int -> entry.put("t", "i").put("v", v)
-                is Long -> entry.put("t", "l").put("v", v)
-                is Float -> entry.put("t", "f").put("v", v.toDouble())
-                is Set<*> -> entry.put("t", "ss").put("v", org.json.JSONArray(v.map { it.toString() }))
-                else -> continue
-            }
-            values.put(k, entry)
-        }
+        for ((k, v) in sp.all) if (transferable(k)) entry(k, v)?.let { values.put(k, it) }
         out.put("prefs", values)
         val prog = org.json.JSONObject()
         for ((k, v) in progress.all) if (v is String) prog.put(k, v)
         out.put("progress", prog)
         return out
+    }
+
+    /** A setting with its kind, as it goes in a copy (logins readable: the copy itself is encrypted). */
+    private fun entry(k: String, v: Any?): org.json.JSONObject? {
+        val o = org.json.JSONObject()
+        when (v) {
+            is String -> o.put("t", "s").put("v", str(k))
+            is Boolean -> o.put("t", "b").put("v", v)
+            is Int -> o.put("t", "i").put("v", v)
+            is Long -> o.put("t", "l").put("v", v)
+            is Float -> o.put("t", "f").put("v", v.toDouble())
+            is Set<*> -> o.put("t", "ss").put("v", org.json.JSONArray(v.map { it.toString() }))
+            else -> return null
+        }
+        return o
+    }
+
+    private fun apply(e: SharedPreferences.Editor, k: String, entry: org.json.JSONObject) {
+        when (entry.optString("t")) {
+            "s" -> put(e, k, entry.optString("v"))
+            "b" -> e.putBoolean(k, entry.optBoolean("v"))
+            "i" -> e.putInt(k, entry.optInt("v"))
+            "l" -> e.putLong(k, entry.optLong("v"))
+            "f" -> e.putFloat(k, entry.optDouble("v").toFloat())
+            "ss" -> e.putStringSet(k, entry.optJSONArray("v")?.let { a -> (0 until a.length()).map { a.optString(it) }.toSet() } ?: emptySet())
+        }
+        plain.remove(k)
+    }
+
+    // ---- Backup file ----
+
+    /**
+     * For a backup file ([Backup]): everything another device would get, plus what only makes sense on this one:
+     * its Visual Style, what it's plugged into, its ids with services, and the sign-ins that renew themselves.
+     */
+    fun exportForBackup(): org.json.JSONObject = exportForTransfer().apply {
+        val own = org.json.JSONObject(); val signIns = org.json.JSONObject()
+        for ((k, v) in sp.all) when {
+            SAME_DEVICE.matches(k) -> entry(k, v)?.let { own.put(k, it) }
+            RENEWING.matches(k) && !k.endsWith(".rejected") && !k.endsWith(".dead") -> entry(k, v)?.let { signIns.put(k, it) }
+        }
+        put("own", own).put("signins", signIns)
+    }
+
+    /**
+     * Puts a backup back: settings it has replace these, and ones it doesn't have go back to how they start.
+     * An account that's linked now is left as it is, whatever the backup has for it: this one is newer. Servers of
+     * yours: the ones here stay and the backup's are added. Sign-ins that renew themselves only come back on the device
+     * they're from ([sameDevice]), since two devices holding one would sign each other out. Resume points: the newer of each.
+     */
+    fun restoreBackup(o: org.json.JSONObject, sameDevice: Boolean) {
+        val values = o.optJSONObject("prefs") ?: return
+        val e = sp.edit()
+        val linked = ACCOUNTS.filter { a -> listOf("token", "key", "pass").any { str("$a.$it").isNotBlank() } }.toSet()
+        val here = serverIds(str("servers.list"))
+        // What belongs to an account, or a server, that's set up here already.
+        fun stays(k: String): Boolean = ACCOUNT_KEY.matchEntire(k)?.let { it.groupValues[1] in linked } == true ||
+            k.startsWith("server.") && k.split('.').getOrNull(1) in here
+        for (k in sp.all.keys) if (transferable(k) && !values.has(k) && !stays(k) && !(k == "servers.list" && here.isNotEmpty())) { e.remove(k); plain.remove(k) }
+        for (k in values.keys()) if (transferable(k) && !stays(k)) values.optJSONObject(k)?.let { v ->
+            if (k == "servers.list" && here.isNotEmpty()) put(e, k, bothServers(str(k), v.optString("v"))) else apply(e, k, v)
+        }
+        if (sameDevice) {
+            o.optJSONObject("own")?.let { own -> for (k in own.keys()) if (SAME_DEVICE.matches(k)) own.optJSONObject(k)?.let { apply(e, k, it) } }
+            o.optJSONObject("signins")?.let { all ->
+                for (k in all.keys()) if (RENEWING.matches(k) && k.substringBefore('.') !in linked) all.optJSONObject(k)?.let { apply(e, k, it) }
+            }
+        }
+        e.commit()
+        o.optJSONObject("progress")?.let { prog ->
+            fun at(v: String?) = v?.split("|", limit = 4)?.getOrNull(2)?.toLongOrNull() ?: 0L
+            val pe = progress.edit()
+            for (k in prog.keys()) { val v = prog.optString(k); if (at(v) >= at(progress.getString(k, null))) pe.putString(k, v) }
+            pe.commit()
+        }
+        touched()
+    }
+
+    private fun servers(list: String): List<org.json.JSONObject> =
+        runCatching { org.json.JSONArray(list).let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } } }.getOrDefault(emptyList())
+    private fun serverIds(list: String): Set<String> = servers(list).map { it.optString("id") }.toSet()
+    private fun bothServers(here: String, backup: String): String {
+        val ids = serverIds(here)
+        return org.json.JSONArray().apply { (servers(here) + servers(backup).filter { it.optString("id") !in ids }).forEach { put(it) } }.toString()
     }
 
     /** Applies what another device sent, over this device's own settings (its own sign-ins stay). */
@@ -436,16 +512,7 @@ class Prefs(context: Context) {
         val e = sp.edit()
         for (k in values.keys()) {
             if (!transferable(k)) continue
-            val entry = values.optJSONObject(k) ?: continue
-            when (entry.optString("t")) {
-                "s" -> put(e, k, entry.optString("v"))
-                "b" -> e.putBoolean(k, entry.optBoolean("v"))
-                "i" -> e.putInt(k, entry.optInt("v"))
-                "l" -> e.putLong(k, entry.optLong("v"))
-                "f" -> e.putFloat(k, entry.optDouble("v").toFloat())
-                "ss" -> e.putStringSet(k, entry.optJSONArray("v")?.let { a -> (0 until a.length()).map { a.optString(it) }.toSet() } ?: emptySet())
-            }
-            plain.remove(k)
+            values.optJSONObject(k)?.let { apply(e, k, it) }
         }
         e.commit()
         val prog = o.optJSONObject("progress")
@@ -464,6 +531,13 @@ class Prefs(context: Context) {
         // Visual Style stays with each device: a phone's Touch Device style sent to a TV (or the other way)
         // would leave it unusable. What a device is plugged into (Listening on, HDR) is its own too. A media server tells devices apart by their id: two with the same one would sign each other out. PunchPlay's change-feed cursor belongs to this install's sign-in.
         private val DEVICE_ONLY = Regex("""^(update|wn|cast|signin|cloudmatch|cloudpos|transfer|device|temp)\..*|^punchplay\.(device_id|changes)$|^servers\.device$|^ui\.style$|^play\.(listening|hdr)$""")
+
+        /** Accounts you link, and what's kept for each. */
+        private val ACCOUNTS = listOf("trakt", "simkl", "punchplay", "wetrakr", "mdblist", "rd", "pm", "ad", "tb", "oc", "opensubtitles", "easynews", "plex")
+        private val ACCOUNT_KEY = Regex("^(" + ACCOUNTS.joinToString("|") + """)\.(token|refresh|expires|client|client_id|secret|key|user|username|pass|base|status|status_at)$""")
+
+        /** Of those, what a backup puts back on the device it's from. */
+        private val SAME_DEVICE = Regex("""^punchplay\.device_id$|^servers\.device$|^ui\.style$|^play\.(listening|hdr)$""")
 
         fun transferable(key: String): Boolean = !RENEWING.matches(key) && !DEVICE_ONLY.matches(key)
     }
