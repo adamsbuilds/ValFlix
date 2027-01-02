@@ -74,7 +74,9 @@ class Easynews(private val prefs: Prefs) {
     /** Follows Easynews' redirect to the actual file, which plays without the password. */
     suspend fun resolve(url: String): String? = withContext(Dispatchers.IO) {
         runCatching {
-            val req = Request.Builder().url(url).header("Authorization", authHeader()).header("User-Agent", Http.USER_AGENT).get().build()
+            val req = Request.Builder().url(url).header("Authorization", authHeader()).header("User-Agent", Http.USER_AGENT)
+                // Only where it leads: asked for the whole file and hung up on, the server can be busy with that when the player comes.
+                .header("Range", "bytes=0-0").get().build()
             Http.client.newCall(req).execute().use { r -> if (r.isSuccessful) r.request.url.toString() else null }
         }.getOrNull()
     }

@@ -44,6 +44,10 @@ class PassOverTest {
         assertEquals(1, rank("Show.S01E01.avi"))
         assertEquals(0, rank("Show.S01E01.avi", fine = true))
         assertEquals(2, rank("Movie.2026.PL.1080p.WEB-DL.mkv"))
+        // DTS-UHD and nothing else: no sound here.
+        assertEquals(1, rank("Shang-Chi.2021.IMAX.2160p.DSNP.WEB-DL.DTS-UHD9.1.DV.H.265-HHWEB.mkv"))
+        assertEquals(0, rank("Shang-Chi.2021.IMAX.2160p.DSNP.WEB-DL.DTS-UHD.DDP5.1.Atmos.DV.H.265-X.mkv"))
+        assertEquals(0, rank("Movie.2026.2160p.UHD.BluRay.DTS-X.7.1.mkv"))
         // A Spanish film named as Spanish.
         assertEquals(0, rank("El.Laberinto.2006.SPANISH.1080p.mkv", wanted = setOf("en", "es")))
         assertEquals(0, rank("Some.Film.1994.CHINESE.1080p.mkv", wanted = setOf("en", "cn")))

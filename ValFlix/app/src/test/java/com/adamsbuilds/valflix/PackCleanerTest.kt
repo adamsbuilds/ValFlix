@@ -43,11 +43,14 @@ class PackCleanerTest {
     }
 
     @Test
-    fun aSeasonStillGoingStays() {
-        val going = mapOf(1 to one.getValue(1) + Ep(1, 4, false))
-        assertFalse(done(seasons = going))
-        // Out, but not in the pack and not watched yet.
-        assertFalse(done(seasons = mapOf(1 to one.getValue(1) + Ep(1, 4, true))))
+    fun onlyWhatIsInItCounts() {
+        // The season goes on past it, out already or still to come.
+        assertTrue(done(seasons = mapOf(1 to one.getValue(1) + Ep(1, 4, true))))
+        assertTrue(done(seasons = mapOf(1 to one.getValue(1) + Ep(1, 4, false))))
+        assertTrue(done(seasons = emptyMap()))
+        // Files not known, only that it's the season: all of that.
+        assertFalse(done(holds = setOf("1:*"), seasons = mapOf(1 to one.getValue(1) + Ep(1, 4, true))))
+        assertFalse(done(holds = setOf("1:*"), seasons = mapOf(1 to one.getValue(1) + Ep(1, 4, false))))
     }
 
     @Test
@@ -74,7 +77,7 @@ class PackCleanerTest {
         assertFalse(done(holds = pack + "?"))
         assertFalse(done(holds = setOf("*")))
         assertFalse(done(holds = pack + "1:24"))
-        assertFalse(done(seasons = emptyMap()))
-        assertFalse(done(seasons = mapOf(1 to emptyList())))
+        assertFalse(done(holds = setOf("1:*"), seasons = emptyMap()))
+        assertFalse(done(holds = setOf("1:*"), seasons = mapOf(1 to emptyList())))
     }
 }

@@ -24,6 +24,29 @@ class StartWaitTest {
         assertEquals(20L, gaveUp(w) { 0 })
     }
 
+    /** When it connected again, and when it then gave up, with [came] bytes in at each moment. */
+    private fun quiet(loaded: (Long) -> Long = { 0 }, came: (Long) -> Long): Pair<Long?, Long?> {
+        val w = StartWait(); var at: Long? = null
+        for (i in 1..480) {
+            val t = i * 250L
+            if (w.over(250, loaded(t)) != null) return at to t / 1000
+            if (w.reconnect(came(t))) { assertNull(at); at = t / 1000 }
+        }
+        return at to null
+    }
+
+    @Test fun aQuietServerIsConnectedToAgainOnce() {
+        assertEquals(7L to 27L, quiet { 0 })
+        // It sent a little first.
+        assertEquals(8L to 28L, quiet { if (it >= 1_000) 400 else 0 })
+    }
+
+    /** Still sending (looking for its place in a big file), or video is in and something else holds it up. */
+    @Test fun notWhileAnythingComesIn() {
+        assertEquals(null to 20L, quiet { it })
+        assertEquals(null to 20L, quiet(loaded = { 4_000 }) { 5_000 })
+    }
+
     /** A long gap between two looks (the device was asleep) isn't 20 seconds of waiting. */
     @Test fun aGapIsNotAWait() = assertNull(StartWait().over(600_000, 0))
 }

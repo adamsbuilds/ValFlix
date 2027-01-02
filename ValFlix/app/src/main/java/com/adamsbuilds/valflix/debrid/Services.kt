@@ -445,8 +445,13 @@ class AllDebrid(private val prefs: Prefs) : DebridService(), DeviceLinkable {
     override val hasCloud: Boolean get() = true
 
     override suspend fun cloudList(): List<CloudItem>? {
-        val o = Http.get(url("magnet/status", "&status=ready"), timeoutSec = 25).obj() ?: return null
-        if (o.optString("status") != "success") return null
+        // (v4's own was replaced by this one.)
+        val r = Http.postForm("https://api.alldebrid.com/v4.1/magnet/status?agent=$agent&apikey=${key.urlEncode()}", listOf("status" to "ready"))
+        val o = r.obj()
+        if (o?.optString("status") != "success") {
+            com.adamsbuilds.valflix.core.AppLog.w("cloud", "AllDebrid's answer: HTTP ${r.code} ${o?.optJSONObject("error")?.str("code")?.take(40) ?: ""}")
+            return null
+        }
         val data = o.optJSONObject("data")
         val magnets = data?.optJSONArray("magnets")?.objects() ?: data?.optJSONObject("magnets")?.let { listOf(it) }.orEmpty()
         return magnets.filter { it.optInt("statusCode", 4) == 4 }.map { m ->

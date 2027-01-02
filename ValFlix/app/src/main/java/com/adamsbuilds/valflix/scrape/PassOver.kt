@@ -18,6 +18,11 @@ object PassOver {
     private val oldVideo = Regex("""(?i)(?<![a-z0-9])(xvid|divx)(?![a-z])|\.(avi|divx|wmv|asf|flv|rm|rmvb|ogm|mpg|mpeg|vob)$""")
     fun isOldVideo(name: String): Boolean = oldVideo.containsMatchIn(name.substringBefore('?').trim())
 
+    /** Sound only as DTS-UHD (DTS:X on IMAX Enhanced copies), which nothing here decodes; not when another kind is named too. */
+    private val newDtsName = Regex("""(?i)(?<![a-z0-9])dts[ ._-]?(uhd|x[ ._-]?p2)(?![a-z])""")
+    private val otherSound = Regex("""(?i)(?<![a-z0-9])(ddp?a?|ddpa|dd\+|e-?ac-?3|ac-?3|truehd|aac|flac|opus|atmos|dts[ ._-]?hd)""")
+    fun newDts(name: String): Boolean = newDtsName.containsMatchIn(name) && !otherSound.containsMatchIn(name)
+
     /** The same language under one name: "es-419" and "spa" are "spa"; "cn" (TMDb's Cantonese) and "zh" are Chinese. */
     fun code(language: String): String {
         val l = language.lowercase().replace('_', '-').substringBefore('-')
@@ -68,7 +73,7 @@ object PassOver {
         return when {
             wanted.isNotEmpty() && (ReleaseLanguage.foreignOnly(name, wanted) ||
                 why != null && why != BACKUP && why.split(',').none { code(it) in fine }) -> 2
-            !backupIsFine && (why == BACKUP || isOldVideo(name)) -> 1
+            !backupIsFine && (why == BACKUP || isOldVideo(name) || newDts(name)) -> 1
             else -> 0
         }
     }

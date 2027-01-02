@@ -7,7 +7,7 @@ import org.json.JSONObject
 
 /**
  * Remove finished packs (Settings › Sources): a pack that Add packs to cloud put in a debrid's cloud goes again a day
- * after all of it has been watched, and only once its season is over. Packs are noted here as they're added, whether
+ * after everything in it has been watched. Packs are noted here as they're added, whether
  * or not it's switched on; anything that isn't noted (yours, or there already) is never touched.
  */
 object PackCleaner {
@@ -64,21 +64,27 @@ object PackCleaner {
     data class Ep(val season: Int, val number: Int, val out: Boolean) { val key get() = "$season:$number" }
 
     /**
-     * Whether a pack is finished with. [holds]: what's in it ("2:5", or "2:*" for a whole season by its name);
-     * [seasons]: every episode TMDb has of those seasons; [watched]: the show's watched episodes; [playedAt]: when an
-     * episode was last finished on this device. No whenever something isn't sure: an unnumbered file, an episode TMDb
-     * doesn't have, a season that's still going. Its last episode has to have been watched since the pack was added,
-     * so starting a show over doesn't count as being done with it.
+     * Whether a pack is finished with: every episode in it watched. It never gets more, so a season that's still going, or
+     * goes on past the pack, doesn't keep it. [holds]: what's in it ("2:5", or "2:*" for a whole season by its name, when
+     * its files aren't known: then all of [seasons], TMDb's episodes of it, have to be out and watched); [watched]: the
+     * show's watched episodes; [playedAt]: when an episode was last finished on this device. No whenever something isn't
+     * sure, like a file with no number. Its last episode has to have been watched since the pack was added, so starting a
+     * show over doesn't count as being done with it.
      */
     fun finished(holds: Set<String>, seasons: Map<Int, List<Ep>>, watched: Set<String>, before: Set<String>?, addedAt: Long, playedAt: (String) -> Long): Boolean {
         val inIt = holds.filterNot { it.startsWith("0:") }
-        if (inIt.isEmpty() || inIt.any { ':' !in it }) return false
-        val numbers = inIt.mapNotNull { it.substringBefore(':').toIntOrNull() }.toSet()
-        val all = numbers.flatMap { n -> seasons[n]?.takeIf { it.isNotEmpty() } ?: return false }
-        if (all.any { !it.out || it.key !in watched }) return false
-        val known = all.map { it.key }.toSet()
-        if (inIt.any { !it.endsWith(":*") && it !in known }) return false
-        val last = all.maxWith(compareBy({ it.season }, { it.number })).key
+        if (inIt.isEmpty()) return false
+        val all = HashSet<Pair<Int, Int>>()
+        for (h in inIt) {
+            val n = h.substringBefore(':').toIntOrNull() ?: return false
+            if (h.endsWith(":*")) {
+                val eps = seasons[n]?.takeIf { it.isNotEmpty() } ?: return false
+                if (eps.any { !it.out }) return false
+                eps.forEach { all += n to it.number }
+            } else all += n to (h.substringAfter(':', "").toIntOrNull() ?: return false)
+        }
+        if (all.any { (n, e) -> "$n:$e" !in watched }) return false
+        val last = all.maxWith(compareBy({ it.first }, { it.second })).let { (n, e) -> "$n:$e" }
         return playedAt(last) > addedAt || before != null && last !in before
     }
 
@@ -111,7 +117,7 @@ object PackCleaner {
                 val numbers = holds.mapNotNull { it.substringBefore(':').toIntOrNull() }.filter { it > 0 }.toSet()
                 val played = prefs.allProgress().filter { it.key.startsWith("e:${p.show}:") }.associateBy { it.key.removePrefix("e:${p.show}:") }
                 val over = finished(
-                    holds, numbers.associateWith { n -> season(p.show, n).orEmpty() }, seen, p.before, p.addedAt,
+                    holds, numbers.filter { "$it:*" in holds }.associateWith { n -> season(p.show, n).orEmpty() }, seen, p.before, p.addedAt,
                     playedAt = { k -> played[k]?.takeIf { it.durationMs > 0 && it.positionMs >= it.durationMs * 0.9 }?.updated ?: 0L },
                 )
                 if (!over) { if (p.doneAt > 0) done(prefs, p, 0L); continue }

@@ -8,9 +8,25 @@ class StartWait {
     private var waited = 0L
     private var grewAt = 0L
     private var loaded = 0L
+    private var bytes = 0L
+    private var bytesAt = 0L
+    private var again = false
 
     /** Another copy is opening. */
-    fun reset() { waited = 0L; grewAt = 0L; loaded = 0L }
+    fun reset() { waited = 0L; grewAt = 0L; loaded = 0L; bytes = 0L; bytesAt = 0L; again = false }
+
+    /**
+     * Whether to hang up and connect again, once per copy: no video is in, and the server hasn't sent anything at all for
+     * [QUIET_MS], though it answered. It often sends right away on a new connection. The wait starts over with it.
+     * [total]: bytes that came in so far.
+     */
+    fun reconnect(total: Long): Boolean {
+        if (total != bytes) { bytes = total; bytesAt = waited }
+        if (again || loaded > 0 || waited - bytesAt < QUIET_MS) return false
+        again = true
+        waited = 0L; bytesAt = 0L
+        return true
+    }
 
     /**
      * [elapsed] more ms of waiting for it (time it isn't trying, paused or in the background, isn't counted), with
@@ -27,6 +43,7 @@ class StartWait {
     companion object {
         const val LONG_MS = 20_000L
         const val MOST_MS = 60_000L
+        const val QUIET_MS = 7_000L
         private const val COMING_MS = 5_000L
     }
 }

@@ -895,7 +895,7 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                     if (prefs.cloudAddPacks) item(key = "p:cloud_packs_remove") {
                         SettingRow(
                             "   Remove finished packs", if (prefs.cloudRemovePacks) "On" else "Off",
-                            detail = "A pack ValFlix added is removed from the cloud a day after you've watched all of it, once the season is over. Packs you added yourself stay",
+                            detail = "A pack ValFlix added is removed from the cloud a day after you've watched every episode in it. Packs you added yourself stay",
                         ) { prefs.cloudRemovePacks = !prefs.cloudRemovePacks }
                     }
                 }

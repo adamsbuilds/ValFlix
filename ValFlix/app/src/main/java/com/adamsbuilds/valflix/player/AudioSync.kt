@@ -56,6 +56,14 @@ object AudioDecoders {
      */
     @Volatile var smallBuffer = false
 
+    /**
+     * TrueHD goes out packed by ValFlix ([TrueHdPacker]), for a device that turns it down as it is. Found out the first
+     * time it's turned down ([TrueHdCheck]), and remembered for as long as the same things are connected.
+     */
+    @Volatile var packTrueHd = false
+    /** It's what's going out right now: the player itself takes it for PCM. */
+    @Volatile var packedNow = false
+
     /** The formats the player asks a big buffer for, without trying a smaller one itself. */
     fun bigBuffer(mime: String): Boolean = mime == MimeTypes.AUDIO_TRUEHD || mime == MimeTypes.AUDIO_DTS_HD
 
@@ -152,18 +160,69 @@ class SyncedRenderersFactory(context: Context, private val audioMode: String = "
 
     override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink? {
         // Same as the default sink, plus Sound's processor (inactive unless Dialogue boost or Night mode is on).
-        @Suppress("DEPRECATION")
-        val sink = androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
-            .setEnableFloatOutput(enableFloatOutput)
-            .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-            .setAudioProcessors(arrayOf(SoundProcessor()))
+        val outputs = androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider.Builder(context)
             .setAudioTrackBufferSizeProvider { least, encoding, mode, frame, rate, bitrate, speed ->
                 val usual = androidx.media3.exoplayer.audio.DefaultAudioSink.AudioTrackBufferSizeProvider.DEFAULT
                     .getBufferSizeInBytes(least, encoding, mode, frame, rate, bitrate, speed)
                 AudioDecoders.bufferBytes(encoding, usual, least)
             }
+            .apply {
+                // The player counts packed TrueHD as PCM, which its clock is right for; Android has to be told what it is.
+                if (android.os.Build.VERSION.SDK_INT >= 24) setAudioTrackBuilderModifier { track, config ->
+                    if (AudioDecoders.packedNow) track.setAudioFormat(
+                        android.media.AudioFormat.Builder().setEncoding(android.media.AudioFormat.ENCODING_IEC61937)
+                            .setSampleRate(config.sampleRate).setChannelMask(config.channelMask).build(),
+                    )
+                }
+            }
+            .build()
+        val sink = androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+            .setEnableFloatOutput(enableFloatOutput)
+            .setEnableAudioOutputPlaybackParameters(enableAudioTrackPlaybackParams)
+            .setAudioProcessors(arrayOf(SoundProcessor()))
+            .setAudioOutputProvider(object : androidx.media3.exoplayer.audio.ForwardingAudioOutputProvider(outputs) {
+                override fun getAudioOutput(config: androidx.media3.exoplayer.audio.AudioOutputProvider.OutputConfig): androidx.media3.exoplayer.audio.AudioOutput {
+                    if (!AudioDecoders.packedNow) return super.getAudioOutput(config)
+                    val least = android.media.AudioTrack.getMinBufferSize(config.sampleRate, config.channelMask, android.media.AudioFormat.ENCODING_IEC61937)
+                        .coerceAtLeast(2 * TrueHdPacker.BLOCK)
+                    // Twice what Android needs, for a busy moment; just that when it's too much.
+                    return try { super.getAudioOutput(config.buildUpon().setBufferSize(least * 2).build()) }
+                    catch (e: androidx.media3.exoplayer.audio.AudioOutputProvider.InitializationException) { super.getAudioOutput(config.buildUpon().setBufferSize(least).build()) }
+                }
+            })
             .build()
         return object : ForwardingAudioSink(sink) {
+            private val packed = PackedTrueHd()
+            private var packing = false
+            private var speed = androidx.media3.common.PlaybackParameters.DEFAULT
+            private var skipSilence = false
+
+            override fun handleBuffer(buffer: java.nio.ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
+                if (!packing) return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
+                if (!packed.taken) packed.take(buffer, presentationTimeUs)
+                while (true) {
+                    val b = packed.first() ?: break
+                    if (!super.handleBuffer(b.data, b.timeUs, 1)) return false
+                    packed.sent()
+                }
+                packed.done()
+                buffer.position(buffer.limit())
+                return true
+            }
+
+            override fun flush() { packed.reset(); super.flush() }
+            override fun reset() { packed.reset(); super.reset() }
+
+            // Packed sound can't be sped up or have its silences cut: changing one bit of it leaves only noise.
+            override fun setPlaybackParameters(playbackParameters: androidx.media3.common.PlaybackParameters) {
+                speed = playbackParameters
+                super.setPlaybackParameters(if (packing) androidx.media3.common.PlaybackParameters.DEFAULT else playbackParameters)
+            }
+            override fun setSkipSilenceEnabled(skipSilenceEnabled: Boolean) {
+                skipSilence = skipSilenceEnabled
+                super.setSkipSilenceEnabled(skipSilenceEnabled && !packing)
+            }
+
             override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
                 val p = super.getCurrentPositionUs(sourceEnded)
                 if (p == AudioSink.CURRENT_POSITION_NOT_SET) return p
@@ -181,6 +240,20 @@ class SyncedRenderersFactory(context: Context, private val audioMode: String = "
                 if (passthroughBlocked(format)) AudioSink.SINK_FORMAT_UNSUPPORTED else super.getFormatSupport(AudioDecoders.plainEac3(format))
 
             override fun configure(inputFormat: Format, specifiedBufferSize: Int, outputChannels: IntArray?) {
+                val pack = AudioDecoders.packTrueHd && inputFormat.sampleMimeType == MimeTypes.AUDIO_TRUEHD
+                if (pack != packing) {
+                    packing = pack
+                    setPlaybackParameters(speed)
+                    setSkipSilenceEnabled(skipSilence)
+                }
+                AudioDecoders.packedNow = pack
+                if (pack) {
+                    packed.start(inputFormat.sampleRate)
+                    val carrier = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW).setPcmEncoding(C.ENCODING_PCM_16BIT)
+                        .setChannelCount(8).setSampleRate(TrueHdPacker.lineRate(inputFormat.sampleRate)).build()
+                    super.configure(carrier, 0, null)
+                    return
+                }
                 super.configure(AudioDecoders.plainEac3(inputFormat), specifiedBufferSize, outputChannels)
             }
         }
