@@ -116,6 +116,8 @@ fun SourcesScreen(
     var autoplayed by remember { mutableStateOf(false) }
     // Autoplay ran out of cloud files while the scrapers were still searching: it carries on once they're in.
     var autoplayWaiting by remember { mutableStateOf(false) }
+    // Wait for a better match: your own copies are in, but none is just what you prefer, so every source is checked first.
+    var wantsBetter by remember { mutableStateOf(false) }
     // Rows that couldn't play, by Source.key (one torrent can be a row per debrid).
     val failed = remember { mutableStateListOf<String>() }
     // The list a source was picked from (All, or a debrid / scraper filter): if it fails, the next
@@ -229,7 +231,12 @@ fun SourcesScreen(
         // Autoplay's own limits (quality, size); the list keeps everything else.
         // One that might be another show isn't played by itself while there are sure ones.
         val sure = playable.any { !it.isDirect && it.sureTitle }
-        val candidates = engine.autoplayOrder(playable, q)
+        val searching = result?.partial == true
+        val candidates = engine.autoplayOrder(playable, q, searching)
+        val held = if (searching && candidates.isEmpty() && graph.prefs.autoplayWaitBetter) playable.filter { engine.fitsAutoplay(it, q) } else emptyList()
+        if (held.isNotEmpty() && !wantsBetter) com.adamsbuilds.valflix.core.AppLog.i("resolve",
+            "autoplay: your own copies aren't just what you prefer (${held.first().name.take(70)}, ${held.first().quality}), checking every source first")
+        wantsBetter = held.isNotEmpty() || wantsBetter && searching
         if (candidates.isEmpty() && playable.isNotEmpty() && result?.partial != true) {
             autoIndex = -1
             tvStatic = false
@@ -558,11 +565,11 @@ fun SourcesScreen(
         pending.values.flatten().distinct(), statuses.filter { !it.done }.map { it.provider },
     )
     var waitLine by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(waitOn) {
-        waitLine = null
+    LaunchedEffect(waitOn, wantsBetter) {
+        waitLine = if (wantsBetter && result?.partial != false) BETTER else null
         if (waitOn == null) return@LaunchedEffect
         delay(2_000)
-        waitLine = waitOn
+        waitLine = if (wantsBetter && result?.partial != false) "$BETTER $waitOn" else waitOn
     }
 
     // The list is on screen: exact episode and pack sizes for what the search couldn't tell. Same rows, same order.
@@ -730,6 +737,8 @@ fun SourcesScreen(
 
 /** Nothing can be told to be cached: Hide uncached is on and only services that don't say are linked ([linked]: "RD", "AD"…). */
 internal fun cantTellCached(hideUncached: Boolean, linked: List<String>): Boolean = hideUncached && linked.isNotEmpty() && linked.all { it == "RD" || it == "AD" }
+
+private const val BETTER = "Checking for a better copy…"
 
 /** What the search or the source being opened is waiting for; null when nothing is. */
 internal fun waitingLine(link: String?, debrids: List<String>, searching: List<String>): String? = when {

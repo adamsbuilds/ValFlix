@@ -371,6 +371,16 @@ class Prefs(context: Context) {
         get() = str("sort.hdr").split(',').filter { it.isNotBlank() }
         set(v) = set("sort.hdr", v.joinToString(","))
 
+    /** Wait for a better match: Autoplay plays your cloud's and servers' copies straight away only when they're what you prefer. */
+    var autoplayWaitBetter: Boolean
+        get() = bool("autoplay.wait_better", false)
+        set(v) = set("autoplay.wait_better", v)
+
+    /** IMAX copies first within a quality (by the file's name). */
+    var preferImax: Boolean
+        get() = bool("sort.imax", false)
+        set(v) = set("sort.imax", v)
+
     /** Autoplay's own limits (the list can still show more): highest quality ("" = any) and sizes in GB (0 = any). */
     var autoplayMaxQuality: String
         get() = str("autoplay.max_quality")

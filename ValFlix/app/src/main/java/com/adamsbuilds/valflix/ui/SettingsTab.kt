@@ -777,6 +777,12 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                         open(SettingsDialog.Order("HDR priority", "Top first: after audio and codec, sources with this picture come first. Reset turns it off.", SortPriority.HDR, prefs.hdrPriority) { prefs.hdrPriority = it })
                     }
                 }
+                item(key = "p:imax") {
+                    SettingRow(
+                        "Prefer IMAX", if (prefs.preferImax) "On" else "Off",
+                        detail = "Within a quality, copies with IMAX in their name come first, before audio, codec and HDR. Only when sorting by quality",
+                    ) { prefs.preferImax = !prefs.preferImax }
+                }
                 item(key = "p:group") {
                     SettingRow(
                         "Group sources", if (prefs.groupSources) "On" else "Off",
@@ -921,6 +927,13 @@ private fun SettingsList(graph: AppGraph, section: Int, version: Int, firstSetti
                             open(SettingsDialog.Choice("Autoplay: max size for episodes", opts, cur) { prefs.set("autoplay.size_episode", it) })
                         }
                     }
+                }
+                if (prefs.autoplay) item(key = "p:auto_better") {
+                    SettingRow(
+                        "   Wait for a better match", if (prefs.autoplayWaitBetter) "On" else "Off",
+                        detail = if (prefs.autoplayWaitBetter) "Your cloud and server copies play right away only when they match your top quality, priorities and Prefer IMAX. Otherwise Autoplay checks every source first, which takes longer"
+                        else "Your cloud and server copies play right away, without checking whether another source has a better one",
+                    ) { prefs.autoplayWaitBetter = !prefs.autoplayWaitBetter }
                 }
                 item(key = "p:remember") {
                     SettingRow("Resume with the same source", if (prefs.rememberSource) "On" else "Off", detail = "When you come back to something you started, plays the same file as last time, without waiting for the search") { prefs.rememberSource = !prefs.rememberSource }

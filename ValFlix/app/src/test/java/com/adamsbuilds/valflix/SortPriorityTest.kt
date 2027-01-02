@@ -46,6 +46,29 @@ class SortPriorityTest {
         assertFalse(SortPriority.dolbyOnly(src("Movie.2024.1080p.WEB-DL.H.264-GRP")))
     }
 
+    @Test fun hdrSaidAsUhdrIsNotDolbyOnly() {
+        val s = src("Movie (2026) UHDR+DV cz en.mkv")
+        assertTrue(s.tags.toString(), "HDR" in s.tags && "DV" in s.tags)
+        assertFalse(SortPriority.dolbyOnly(s))
+    }
+
+    @Test fun imaxByName() {
+        for (n in listOf("Movie.2026.IMAX.2160p.WEB-DL.HDR", "Movie 2026 iMAX. WEB-DL 2160p", "Movie.2026.IMAX-Enhanced.2160p.WEB", "Movie (2026) [IMAX] 1080p"))
+            assertTrue(n, "IMAX" in Release.tags(n))
+        assertFalse("IMAX" in Release.tags("Climax.2018.1080p.BluRay"))
+        val imax = src("Movie.2026.IMAX.2160p.WEB-DL.HDR"); val other = src("Movie.2026.2160p.WEB-DL.HDR")
+        assertEquals(listOf(0, 1), listOf(imax, other).map { SortPriority.imax(it, true) })
+        assertEquals(listOf(0, 0), listOf(imax, other).map { SortPriority.imax(it, false) })
+    }
+
+    /** Plex says plain HDR for an HDR10+ file; the name says which. Not for one it says has Dolby Vision alone. */
+    @Test fun aServersHdr10PlusIsKept() {
+        val name = "Movie.2026.IMAX.2160p.WEB-DL.DDP5.1.Atmos.HDR10Plus.H.265-GRP.mkv"
+        fun tags(hdr: List<String>?) = com.adamsbuilds.valflix.servers.FileFacts.tags(name, "hevc", hdr, "eac3", "", 6)
+        assertTrue(tags(listOf("HDR")).containsAll(listOf("HDR", "HDR10+")))
+        assertFalse("HDR10+" in tags(listOf("DV")))
+    }
+
     @Test fun bestOfEachQualityCountsTorrentsNotRows() {
         val list = (1..7).flatMap { i ->
             // Each torrent is two rows (one per debrid) when Group sources is off.

@@ -24,6 +24,9 @@ object SortPriority {
     fun audio(s: Source, order: List<String>): Int = if (order.isEmpty()) 0 else rank(s.tags, order)
     fun codec(s: Source, order: List<String>): Int = if (order.isEmpty()) 0 else rank(s.tags, order)
 
+    /** Prefer IMAX ([on]): copies with IMAX in their name before the rest. */
+    fun imax(s: Source, on: Boolean): Int = if (on && "IMAX" !in s.tags) 1 else 0
+
     /** No HDR tag counts as SDR. */
     fun hdr(s: Source, order: List<String>): Int {
         if (order.isEmpty()) return 0
@@ -74,7 +77,20 @@ object SortPriority {
     fun dolbyOnly(s: Source): Boolean =
         "DV" in s.tags && s.tags.none { it == "HDR" || it == "HDR10+" || it == "SDR" || it == "REMUX" || it == "BLURAY" }
 
+    /**
+     * Just what you prefer: quality [best], your first choice of audio, codec and HDR (empty lists: none set), and
+     * IMAX when you prefer it. Nothing better could turn up.
+     */
+    fun justRight(s: Source, best: String, audio: List<String>, codec: List<String>, hdr: List<String>, imax: Boolean): Boolean =
+        s.quality == best && audio(s, audio) == 0 && codec(s, codec) == 0 && hdr(s, hdr) == 0 && imax(s, imax) == 0
+
     private val QUALITY = Release.QUALITY_ORDER
+
+    /** The best quality Autoplay may play: the highest one shown that's within [maxQuality] ("" = any). */
+    fun bestAllowed(maxQuality: String, shown: (String) -> Boolean): String {
+        val cap = QUALITY.indexOf(maxQuality).coerceAtLeast(0)
+        return QUALITY.drop(cap).firstOrNull(shown) ?: QUALITY[cap]
+    }
 
     /** Fits Autoplay's own limits: no higher than [maxQuality] ("" = any) and within [maxGb] (0 = any). */
     fun fitsAutoplay(s: Source, maxQuality: String, maxGb: Double): Boolean {

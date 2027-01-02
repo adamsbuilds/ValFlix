@@ -161,7 +161,7 @@ object AppLog {
                     "autoplay max ${p.autoplayMaxQuality.ifBlank { "any" }}, movies ${p.autoplaySizeGb(true).takeIf { it > 0 } ?: "any"} / episodes ${p.autoplaySizeGb(false).takeIf { it > 0 } ?: "any"} GB · " +
                     "qualities shown ${com.adamsbuilds.valflix.scrape.Release.QUALITY_ORDER.filter { p.qualityEnabled(it) }.joinToString(",")} · " +
                     "best of each ${if (p.perQuality == 0) "off" else p.perQuality} · sort ${p.sortMode} · priorities audio ${p.audioPriority.ifEmpty { listOf("off") }.joinToString(">")}, " +
-                    "codec ${p.codecPriority.ifEmpty { listOf("off") }.joinToString(">")}, hdr ${p.hdrPriority.ifEmpty { listOf("off") }.joinToString(">")} · " +
+                    "codec ${p.codecPriority.ifEmpty { listOf("off") }.joinToString(">")}, hdr ${p.hdrPriority.ifEmpty { listOf("off") }.joinToString(">")}, prefer IMAX ${p.preferImax} · wait for a better match ${p.autoplayWaitBetter} · " +
                     "hide uncached ${p.hideUncached} · cloud ${if (p.cloudScrape) "on" else "off"}${if (p.cloudAddPacks) " + packs" else ""} · " +
                     "anime audio ${p.animeAudio.ifBlank { "no preference" }}",
             )

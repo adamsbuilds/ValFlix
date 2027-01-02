@@ -291,10 +291,29 @@ class SourceEngine(
     }
 
     /** What Autoplay may try, in order: within its own limits, and nothing that might be another show while there are sure ones. */
-    fun autoplayOrder(playable: List<Source>, q: ScrapeQuery): List<Source> {
+    fun autoplayOrder(playable: List<Source>, q: ScrapeQuery, searching: Boolean = false): List<Source> {
         val sure = playable.any { !it.isDirect && it.sureTitle }
-        return fullerPacksFirst(playable.filter { fitsAutoplay(it, q) && (!sure || it.sureTitle) }, q)
+        val fits = playable.filter { fitsAutoplay(it, q) && (!sure || it.sureTitle) }
+        if (!prefs.autoplayWaitBetter) return fullerPacksFirst(fits, q)
+        // Wait for a better match: while the search is on, only your own copies that are just right.
+        if (searching) return fits.filter { justRight(it) }
+        return fullerPacksFirst(onMerit(fits, q), q)
     }
+
+    /** A copy with everything you prefer ([SortPriority.justRight]). */
+    fun justRight(s: Source): Boolean = SortPriority.justRight(
+        s, SortPriority.bestAllowed(prefs.autoplayMaxQuality) { prefs.qualityEnabled(it) },
+        prefs.audioPriority, prefs.codecPriority, prefs.hdrOrder, prefs.preferImax,
+    )
+
+    /** The best first wherever it's from; of copies that are as good, your cloud's, then your servers', then the rest. */
+    private fun onMerit(list: List<Source>, q: ScrapeQuery): List<Source> =
+        sortKeys(list, q.isAnime, q.originalLanguage).sortedWith(
+            compareByDescending<SortKey> { it.playable }.thenBy { it.doubt }.thenBy { maxOf(it.unwanted, it.cloudCopy) }.thenBy { it.unsupported }
+                .thenBy { it.s.qualityRank }.thenBy { it.collection }.thenBy { it.dub }.thenBy { it.imax }
+                .thenBy { it.audio }.thenBy { it.codec }.thenBy { it.hdr }
+                .thenBy { it.cloud }.thenBy { it.service }.thenByDescending { it.s.sizeGb },
+        ).map { it.s }
 
     /** Left out of Autoplay for its size or quality limit, and nothing else. */
     fun overAutoplayLimit(s: Source, q: ScrapeQuery): Boolean =
@@ -501,7 +520,7 @@ class SourceEngine(
     /** A source's place in the order, worked out once (see [sort]). */
     private class SortKey(
         val s: Source, val cloud: Int, val cloudCopy: Int, val playable: Boolean, val unwanted: Int, val unsupported: Int,
-        val dub: Int, val audio: Int, val codec: Int, val hdr: Int, val service: Int, val collection: Int, val doubt: Int,
+        val dub: Int, val imax: Int, val audio: Int, val codec: Int, val hdr: Int, val service: Int, val collection: Int, val doubt: Int,
     )
 
     /**
@@ -524,7 +543,7 @@ class SourceEngine(
         val byMode = when (prefs.sortMode) {
             1 -> cachedFirst.thenBy { it.collection }.thenByDescending { it.s.sizeGb }.thenBy { it.service }
             2 -> cachedFirst.thenBy { it.collection }.thenByDescending { it.s.seeders }.thenBy { it.service }
-            else -> playable.thenBy { it.s.qualityRank }.thenBy { it.collection }.thenBy { it.dub }.then(priorities).thenBy { it.service }.thenByDescending { it.s.sizeGb }
+            else -> playable.thenBy { it.s.qualityRank }.thenBy { it.collection }.thenBy { it.dub }.thenBy { it.imax }.then(priorities).thenBy { it.service }.thenByDescending { it.s.sizeGb }
         }
         // Files from your own debrid cloud always come first, then your own servers' (the first key).
         return keys.sortedWith(byMode).map { it.s }
@@ -546,7 +565,7 @@ class SourceEngine(
             val x = keys.getValue(a); val y = keys.getValue(b)
             a.quality == b.quality && SortPriority.hdr(a, hdrs) == SortPriority.hdr(b, hdrs) &&
                 x.cloud == y.cloud && x.cloudCopy == y.cloudCopy && x.playable == y.playable && x.doubt == y.doubt && x.unwanted == y.unwanted &&
-                x.unsupported == y.unsupported && x.dub == y.dub && x.audio == y.audio && x.codec == y.codec && x.hdr == y.hdr &&
+                x.unsupported == y.unsupported && x.dub == y.dub && x.imax == y.imax && x.audio == y.audio && x.codec == y.codec && x.hdr == y.hdr &&
                 x.service == y.service && x.collection == y.collection && kept(a) && kept(b)
         }
         if (out.first() !== list.first()) AppLog.i("search", "autoplay: a fuller pack first: ${out.first().name.take(60)} (${out.first().packVideos} episodes, not ${list.first().packVideos})")
@@ -578,6 +597,8 @@ class SourceEngine(
                 // goes below everything else that plays. So does Dolby Vision only, on a TV without it.
                 unsupported = if (Codecs.unsupportedReason(s.name) != null || s.hash.lowercase() in cantPlay || wrongColours(s)) 1 else 0,
                 dub = if (preference.isBlank()) 0 else AnimeAudio.rank(s.name, preference, s.about, prefs.audioLanguage.ifBlank { "en" } == "en"),
+                // Prefer IMAX: within a quality, before the priorities.
+                imax = SortPriority.imax(s, prefs.preferImax),
                 // Your audio, then video codec, then HDR order (each only once set), within a quality.
                 audio = SortPriority.audio(s, audio), codec = SortPriority.codec(s, codec), hdr = SortPriority.hdr(s, hdr),
                 // Service priority (only once you've set one): ranks sources of the same quality.

@@ -173,6 +173,8 @@ object FileFacts {
             !(v != null && t in videoTags) && !(hdr != null && t in hdrTags) && !(a != null && t in audioTags) && !(ch != null && t in channelTags)
         }.toMutableList()
         hdr?.let { out += it }
+        // Plex calls HDR10+ plain HDR: the file's name knows better.
+        if (hdr != null && "HDR" in hdr && "HDR10+" in named) out += "HDR10+"
         v?.let { out += it }
         if (a != null && ("atmos" in text || "ATMOS" in named)) out += "ATMOS"
         a?.let { out += it }
