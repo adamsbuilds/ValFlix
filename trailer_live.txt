@@ -1,0 +1,1 @@
+resolved: false YouTube is blocking trailers on this connection until it signs in (this often happens on a VPN).
