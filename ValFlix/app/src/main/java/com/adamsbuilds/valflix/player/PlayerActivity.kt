@@ -70,6 +70,8 @@ private const val SKIP_SHOW_MS = 10_000L
 
 /** How long a picked source gets to start before ValFlix stops waiting for it. */
 private const val SWITCH_WAIT_MS = 45_000L
+/** How long the sound gets to come right by itself after it couldn't be set up. */
+private const val SOUND_WAIT_MS = 4_000L
 /** Seconds between tries when your own server stops answering partway. */
 private val SERVER_WAITS = listOf(3, 7, 12, 20, 30)
 /** How many copies are tried in a row, when the one playing stops working, before it's left to you. */
@@ -271,10 +273,13 @@ class PlayerActivity : ComponentActivity() {
                 noteAudioEvent("audio ran dry (buffer ${bufferSizeMs} ms, ${elapsedSinceLastFeedMs} ms since last fed)")
             }
             override fun onAudioSinkError(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, audioSinkError: Exception) {
+                if (audioSinkError is androidx.media3.exoplayer.audio.AudioSink.InitializationException && soundFailedAt == 0L) soundFailedAt = System.currentTimeMillis()
+                if (sinkErrorAt == 0L) { sinkErrorAt = System.currentTimeMillis(); AppLog.i("player", "sound: ${SoundReleases.words()}") }
                 noteAudioEvent("audio output error: ${audioSinkError.javaClass.simpleName} ${audioSinkError.message?.take(80).orEmpty()}")
             }
             override fun onAudioTrackInitialized(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, audioTrackConfig: androidx.media3.exoplayer.audio.AudioSink.AudioTrackConfig) {
                 val enc = audioTrackConfig.encoding
+                soundFailedAt = 0L
                 val how = if (enc == C.ENCODING_PCM_16BIT || enc == C.ENCODING_PCM_FLOAT || enc == C.ENCODING_PCM_24BIT || enc == C.ENCODING_PCM_32BIT) "as PCM"
                 else "passed through to the TV/receiver (${audioEncodingName(enc)})"
                 AppLog.i("player", "audio out: ${Integer.bitCount(audioTrackConfig.channelConfig)} ch at ${audioTrackConfig.sampleRate} Hz, $how")
@@ -397,6 +402,7 @@ class PlayerActivity : ComponentActivity() {
         firstUrl = url
         if (!trailer) playingVia = graph.sources.lastVia
         AppLog.i("player", "start \"$title\" $subtitle on ${runCatching { android.net.Uri.parse(url).host }.getOrNull()}")
+        AppLog.i("player", "sound: ${SoundReleases.words()}")
         val audioUrl = intent.getStringExtra("audioUrl")
         val hls = intent.getBooleanExtra("hls", false)
         progressKey = graph.prefs.progressKey(tmdbId, season, episode)
@@ -1044,10 +1050,12 @@ class PlayerActivity : ComponentActivity() {
         if (moves > 0 && movingTo == null && p.isPlaying && now - switchAt > 60_000) moves = 0
         if (osd.visible && p.isPlaying && osd.scrubTo == null && now > hideAt && !osd.tracksOpen && !osd.episodesOpen && !osd.sourcesOpen && !osd.subsOpen && !osd.infoOpen) hideOsd()
         if (osd.infoOpen && now - infoAt >= 1000) { infoAt = now; osd.info = buildInfo() }
+        checkReleases(now)
         // Waiting for another copy to be picked: nothing's playing to look after.
         if (stoppedHere) return
         stillStalled(p, now)
         if (p is ExoPlayer && stuckWithData(p, now)) return
+        if (neverStarted(p, elapsed)) return
         // A picked source that hasn't even got as far as its length in 45 s isn't going to start.
         if (switchBack != null && p is ExoPlayer && now - switchAt > SWITCH_WAIT_MS && p.duration == C.TIME_UNSET && p.playerError == null) {
             if (revertSwitch("nothing came in for ${SWITCH_WAIT_MS / 1000} s")) return
@@ -2075,6 +2083,11 @@ class PlayerActivity : ComponentActivity() {
         if (trailer) return false
         if (player is MpvPlayer) return false
         val mime = AudioDecoders.failedAudio(error, exoPlayer?.audioFormat?.sampleMimeType) ?: return false
+        return nextSound(mime, error.errorCodeName)
+    }
+
+    /** The next way of playing the sound ([recoverAudio]), from the same point. False when there's none left. */
+    private fun nextSound(mime: String, why: String): Boolean {
         val exo = player ?: return false
         val pos = exo.currentPosition
         val name = mime.substringAfter('/').ifBlank { "audio" }
@@ -2082,17 +2095,19 @@ class PlayerActivity : ComponentActivity() {
             audioStep == 0 && mime.isNotBlank() && mime !in AudioDecoders.avoidDevice &&
                 graph.prefs.audioDecoders != "device_only" && AudioDecoders.ffmpegDecodes(mime) -> {
                 AudioDecoders.avoidDevice += mime
-                AppLog.w("player", "audio ($name) failed on the TV's decoder (${error.errorCodeName}): using ValFlix's decoder at ${formatMs(pos)}")
+                AppLog.w("player", "audio ($name) failed on the TV's decoder ($why): using ValFlix's decoder at ${formatMs(pos)}")
             }
             !AudioDecoders.pcmOnly -> {
                 AudioDecoders.pcmOnly = true
                 if (mime.isNotBlank() && graph.prefs.audioDecoders != "device_only" && AudioDecoders.ffmpegDecodes(mime)) AudioDecoders.avoidDevice += mime
-                AppLog.w("player", "audio ($name) failed again (${error.errorCodeName}): passthrough off, plain PCM at ${formatMs(pos)}")
+                AppLog.w("player", "audio ($name) failed again ($why): passthrough off, plain PCM at ${formatMs(pos)}")
             }
             else -> return false
         }
         audioStep++
         Toast.makeText(this, "Audio problem. Trying another audio decoder…", Toast.LENGTH_SHORT).show()
+        // Still waiting, not failed: it has to stop first to start over (it keeps its place).
+        if (exo.playbackState != Player.STATE_IDLE) exo.stop()
         exo.prepare()
         exo.playWhenReady = true
         return true
@@ -2175,6 +2190,8 @@ class PlayerActivity : ComponentActivity() {
         playUrl = url
         // Downloaded subtitles belonged to the last file.
         wasReady = false
+        startWait.reset()
+        soundFailedAt = 0L
         DolbyVision.converted = null
         loadedSub = null
         pendingSubLabel = null
@@ -2773,6 +2790,53 @@ class PlayerActivity : ComponentActivity() {
             val hz = "%.2f Hz".format(java.util.Locale.US, windowManager.defaultDisplay.refreshRate)
             AppLog.i("player", "frames ($why): ${c.droppedBufferCount} dropped of $total, worst run ${c.maxConsecutiveDroppedBufferCount} · video $fps on a $hz screen")
         }
+    }
+
+    /** When the sound output last failed, until it's known whether earlier ones were in the way; 0: it hasn't. */
+    private var sinkErrorAt = 0L
+    private var releaseSaid = false
+
+    /** After a sound output failed: the player tries it again once earlier ones are let go of, if it knows they are ([SoundReleases]). */
+    private fun checkReleases(now: Long) {
+        if (sinkErrorAt == 0L || now - sinkErrorAt < 500) return
+        if ((SoundReleases.open() ?: 0) > 0) {
+            if (!releaseSaid && now - sinkErrorAt > 3_000) { releaseSaid = true; AppLog.w("player", "sound: ${SoundReleases.words()} after 3 s") }
+            return
+        }
+        val left = SoundReleases.tidy()
+        if (left > 0) AppLog.w("player", "sound: the player was waiting for $left earlier output(s) that are already released; cleared, so it's tried again")
+        sinkErrorAt = 0L
+        releaseSaid = false
+    }
+
+    private val startWait = StartWait()
+    /** When the TV or receiver turned the sound down (TrueHD, say) before anything played; 0: it hasn't. */
+    private var soundFailedAt = 0L
+
+    /**
+     * A copy that opened but never starts ([StartWait]): given up on like one that failed. Autoplay goes on to the
+     * next; one you picked takes you back to what was playing, or to the list.
+     */
+    private fun neverStarted(p: Player, elapsed: Long): Boolean {
+        if (trailer || wasReady || recovering || p !is ExoPlayer || castTarget != null || isFinishing) return false
+        if (p.playbackState != Player.STATE_BUFFERING || !p.playWhenReady || p.playerError != null || away) return false
+        // The sound couldn't be set up and the player is still waiting on it, without ever calling it an error:
+        // the next way of playing the sound, as if it had.
+        if (soundFailedAt > 0L && System.currentTimeMillis() - soundFailedAt >= SOUND_WAIT_MS) {
+            soundFailedAt = 0L
+            if (nextSound(p.audioFormat?.sampleMimeType.orEmpty(), "never set up")) return true
+        }
+        val s = startWait.over(elapsed, p.totalBufferedDuration) ?: return false
+        startWait.reset()
+        val why = "didn't start in $s s"
+        AppLog.w("player", "this copy $why (${p.totalBufferedDuration / 1000} s loaded, length ${if (p.duration > 0) "known" else "not known yet"}, on ${runCatching { java.net.URI(playUrl).host }.getOrNull()})")
+        if (revertSwitch(why) || copyDied(why)) return true
+        p.stop()
+        PlaybackEvents.lastFailedUrl = playUrl
+        // Autoplay says nothing and tries the next one.
+        if (!(autoplay && playUrl == firstUrl)) Toast.makeText(this, "This copy didn't start, so try another.", Toast.LENGTH_LONG).show()
+        finish()
+        return true
     }
 
     /** A wait that doesn't end gets logged while it's happening (it might never recover on its own). */
