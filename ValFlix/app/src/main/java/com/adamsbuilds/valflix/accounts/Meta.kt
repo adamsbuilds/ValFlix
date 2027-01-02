@@ -284,10 +284,12 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
      * which TMDb doesn't have. Needs no sign-in, only ValFlix's own Client ID.
      */
     suspend fun airTimes(tmdbId: Int): Map<Pair<Int, Int>, Long>? {
-        val found = Http.get("${api}search/tmdb/$tmdbId?type=show", headers(false)).arr() ?: return null
-        val traktId = (0 until found.length()).firstNotNullOfOrNull { i ->
-            found.optJSONObject(i)?.optJSONObject("show")?.optJSONObject("ids")?.optInt("trakt")?.takeIf { it > 0 }
+        val found = Http.get("${api}search/tmdb/$tmdbId?type=show&extended=full", headers(false)).arr() ?: return null
+        val show = (0 until found.length()).firstNotNullOfOrNull { i ->
+            found.optJSONObject(i)?.optJSONObject("show")?.takeIf { (it.optJSONObject("ids")?.optInt("trakt") ?: 0) > 0 }
         } ?: return null
+        val traktId = show.optJSONObject("ids")!!.optInt("trakt")
+        val zone = runCatching { java.time.ZoneId.of(show.optJSONObject("airs")!!.optString("timezone")) }.getOrElse { java.time.ZoneId.of("America/New_York") }
         val res = Http.get("${api}shows/$traktId/seasons?extended=full,episodes", headers(false))
         val seasons = res.arr() ?: return null
         val out = HashMap<Pair<Int, Int>, Long>()
@@ -296,7 +298,7 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
             for (e in s.optJSONArray("episodes")?.objects().orEmpty()) {
                 val number = e.optInt("number", -1).takeIf { it > 0 } ?: continue
                 val at = e.optString("first_aired").takeIf { it.isNotBlank() && it != "null" } ?: continue
-                runCatching { java.time.Instant.parse(at).toEpochMilli() }.getOrNull()?.let { out[season to number] = it }
+                runCatching { java.time.Instant.parse(at) }.getOrNull()?.takeIf { !AirTimes.noTimeKnown(it, zone) }?.let { out[season to number] = it.toEpochMilli() }
             }
         }
         return out

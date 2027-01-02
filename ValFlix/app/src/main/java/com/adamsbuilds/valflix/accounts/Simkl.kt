@@ -156,7 +156,7 @@ class Simkl(private val prefs: Prefs, private val tmdb: Tmdb) : MetaAccount, Dev
             val season = e.optInt("season", -1).takeIf { it > 0 } ?: continue
             val number = e.optInt("episode", -1).takeIf { it > 0 } ?: continue
             val at = e.optString("date").takeIf { it.isNotBlank() && it != "null" } ?: continue
-            runCatching { java.time.OffsetDateTime.parse(at).toInstant().toEpochMilli() }.getOrNull()?.let { out[season to number] = it }
+            runCatching { java.time.OffsetDateTime.parse(at) }.getOrNull()?.takeIf { !AirTimes.noTimeKnown(it.toInstant(), it.offset) }?.let { out[season to number] = it.toInstant().toEpochMilli() }
         }
         return out
     }

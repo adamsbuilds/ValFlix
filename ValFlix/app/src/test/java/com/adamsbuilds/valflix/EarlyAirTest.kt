@@ -108,6 +108,16 @@ class EarlyAirTest {
         assertTrue(out(listOf(tmdb(1, 1, "Pilot Light", "2026-12-30")), listOf(maze(1, 1, "Pilot Light", "2026-06-01"))).isEmpty())
     }
 
+    /** Crossroad Springs: streamed from October, on the TV channel from January. TMDb was changed to the channel's dates. */
+    @Test fun aSeasonThatStreamedMonthsBeforeTheChannelIsOut() {
+        val titles = listOf("Best Laid Plans", "Waiting at the Station", "Showdown at the Fair", "Unfinished Business", "The Future is Calling")
+        val ours = listOf(tmdb(2, 5, "The Waiting Game", "2026-10-03")) + titles.mapIndexed { i, n -> tmdb(2, 6 + i, n, LocalDate.of(2027, 1, 3).plusWeeks(i.toLong()).toString()) }
+        val theirs = listOf(maze(2, 5, "The Waiting Game", "2026-10-03")) + titles.mapIndexed { i, n -> maze(2, 6 + i, n, LocalDate.of(2026, 10, 18).plusWeeks(i.toLong()).toString()) }
+        assertEquals((6..10).map { 2 to it }.toSet(), out(ours, theirs, LocalDate.of(2027, 1, 2)).keys)
+        // Without a title to go by, that far apart proves nothing.
+        assertTrue(out(ours.map { it.copy(name = "Episode ${it.number}") }, theirs, LocalDate.of(2027, 1, 2)).isEmpty())
+    }
+
     @Test fun names() {
         assertTrue(EarlyAir.sameName("Salem Coven: Witch City", "Witch City"))
         assertTrue(EarlyAir.sameName("Blood & Bone", "Blood and Bone"))

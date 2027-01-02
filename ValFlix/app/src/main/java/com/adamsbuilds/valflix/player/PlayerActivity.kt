@@ -75,7 +75,7 @@ private const val SWITCH_WAIT_MS = 45_000L
 private const val SOUND_WAIT_MS = 4_000L
 
 /** What was connected when TrueHD turned out to need packing. (Names starting "device." stay on this device.) */
-private const val PACKED = "device.truehd_packed"
+private const val PACKED = "device.truehd_packs"
 /** Packed TrueHD failed too: not tried again until ValFlix is opened again. */
 @Volatile private var refusedPacked = false
 /** The day, and what was connected, when TrueHD couldn't be sent out either way ([AudioDecoders.noTrueHd]). */
@@ -292,6 +292,7 @@ class PlayerActivity : ComponentActivity() {
             override fun onAudioTrackInitialized(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, audioTrackConfig: androidx.media3.exoplayer.audio.AudioSink.AudioTrackConfig) {
                 val enc = if (AudioDecoders.packedNow) C.ENCODING_DOLBY_TRUEHD else audioTrackConfig.encoding
                 soundFailedAt = 0L
+                if (SoundGate.ranOut) AppLog.w("player", "sound: waited ${SoundGate.LIMIT_MS / 1000} s for its track and the screen, then opened anyway")
                 val how = if (enc == C.ENCODING_PCM_16BIT || enc == C.ENCODING_PCM_FLOAT || enc == C.ENCODING_PCM_24BIT || enc == C.ENCODING_PCM_32BIT) "as PCM"
                 else "passed through to the TV/receiver (${audioEncodingName(enc)}${if (AudioDecoders.packedNow) ", packed by ValFlix" else ""})"
                 AppLog.i("player", "audio out: ${Integer.bitCount(audioTrackConfig.channelConfig)} ch at ${audioTrackConfig.sampleRate} Hz, $how")
@@ -451,6 +452,7 @@ class PlayerActivity : ComponentActivity() {
         }
         DolbyVision.converted = null
         FileRate.fps = 0f
+        if (trailer) SoundGate.open() else SoundGate.shut()
         val exo = newExo(videoSource, url)
         player = exo
         runCatching { (getSystemService(AUDIO_SERVICE) as android.media.AudioManager).registerAudioDeviceCallback(audioDevices, handler) }
@@ -639,6 +641,7 @@ class PlayerActivity : ComponentActivity() {
                         if (fps > 0f) { measuredFps = fps; matchFrameRate(fps, "from the file") } else measureFrameRate()
                     }
                 }
+                openSound(tracks)
                 // Video this device can't decode (AV1 on a SHIELD, say) would play as sound over a black
                 // screen: treat it as a failed source, so autoplay moves on to the next one.
                 val video = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
@@ -1345,10 +1348,16 @@ class PlayerActivity : ComponentActivity() {
                 .filter { it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight }
                 .filter { it.refreshRate >= fps - 0.5f && error(it.refreshRate) < 0.02f }
                 .sortedWith(compareBy({ error(it.refreshRate) }, { it.refreshRate }))
-                .firstOrNull() ?: return
-            if (best.modeId == current.modeId) return
-            AppLog.i("player", "switching display ${current.refreshRate} Hz → ${best.refreshRate} Hz")
-            window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
+                .firstOrNull()
+            if (best == null) {
+                // Nothing divides into it: the TV's usual rate, when it's still on the last source's.
+                if (window.attributes.preferredDisplayModeId == 0) return
+                AppLog.i("player", "no rate on this TV fits: back from ${current.refreshRate} Hz to its usual one")
+            } else {
+                if (best.modeId == current.modeId) return
+                AppLog.i("player", "switching display ${current.refreshRate} Hz → ${best.refreshRate} Hz")
+            }
+            window.attributes = window.attributes.apply { preferredDisplayModeId = best?.modeId ?: 0 }
             // Dolby or DTS going out untouched: its output is closed before the link goes down, and opened when it's back.
             if (untouchedNow()) { restartSound("the screen's refresh rate changes"); return }
             // Nothing has played yet: the sound isn't opened until the TV is back, so it opens once, on a link that stays.
@@ -1358,7 +1367,8 @@ class PlayerActivity : ComponentActivity() {
             val p = player ?: return
             if (p.playWhenReady) {
                 p.pause()
-                handler.postDelayed({ player?.play() }, 2_500)
+                rateHold = !wasReady
+                handler.postDelayed({ rateHold = false; SoundGate.open(); player?.play() }, 2_500)
             }
         }
     }
@@ -1383,9 +1393,22 @@ class PlayerActivity : ComponentActivity() {
         val exo = exoPlayer ?: return 0
         val mime = switchedTo ?: pickedAudio(exo) ?: return 0
         if (AudioDecoders.pcmOnly || Sound.changesSound || mime in AudioDecoders.avoidDevice || graph.prefs.audioDecoders == "app" && AudioDecoders.ffmpegDecodes(mime)) return 0
-        val enc = MimeTypes.getEncoding(mime, null)
+        // (Atmos in Dolby Digital+ goes out as ordinary Dolby Digital+: [AudioDecoders.plainEac3].)
+        val enc = if (mime == MimeTypes.AUDIO_E_AC3_JOC) C.ENCODING_E_AC3 else MimeTypes.getEncoding(mime, null)
         return if (enc != C.ENCODING_INVALID && !isPcm(enc) && takesNow(enc)) enc else 0
     }
+
+    /** The sound may open now ([SoundGate]), unless the TV is still changing its rate or the track ValFlix picked isn't on yet. */
+    private fun openSound(tracks: Tracks) {
+        if (tracks.isEmpty || soundWait?.isActive == true || rateHold) return
+        val on = tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+            ?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it).sampleMimeType } }
+        if (switchedTo != null && on != switchedTo) return
+        switchedTo = null
+        SoundGate.open()
+    }
+    /** Paused for the TV's new rate before anything played. */
+    private var rateHold = false
 
     /** What's connected takes [enc] as it is, right now. */
     private fun takesNow(enc: Int): Boolean = runCatching {
@@ -1440,6 +1463,7 @@ class PlayerActivity : ComponentActivity() {
             // The wait for the TV doesn't count against the copy.
             startWait.reset(); startReads = 0; startBytes = 0L
             soundFailedAt = 0L
+            SoundGate.open()
             exo.prepare()
         }
     }
@@ -2430,6 +2454,7 @@ class PlayerActivity : ComponentActivity() {
         soundFailedAt = 0L
         DolbyVision.converted = null
         FileRate.fps = 0f
+        if (trailer) SoundGate.open() else SoundGate.shut()
         loadedSub = null
         pendingSubLabel = null
         soundWait?.cancel()
@@ -2917,7 +2942,7 @@ class PlayerActivity : ComponentActivity() {
             val pick = AudioDecoders.atmosInstead(playing, pool.map { (g, i) -> g.getTrackFormat(i) }, takesUntouched())?.let { pool[it] }
             if (pick != null) {
                 AppLog.i("player", "audio: the file's Dolby Digital+ Atmos track, as TrueHD can't go out untouched here")
-                switchedTo = MimeTypes.AUDIO_E_AC3
+                switchedTo = pick.first.getTrackFormat(pick.second).sampleMimeType
                 exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
                     .setOverrideForType(TrackSelectionOverride(pick.first.mediaTrackGroup, pick.second)).build()
                 return null
@@ -3755,6 +3780,34 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
+    /** Closing, and only waiting for the sound to be let go of. */
+    private var leaving = false
+    /** The sound goes out untouched and the TV is on the film's rate: as this screen goes, the TV changes back with the sound still open. */
+    private fun soundAndRate() = !trailer && castTarget == null && untouchedNow() && window.attributes.preferredDisplayModeId != 0
+
+    /**
+     * Dolby or DTS going out untouched is closed before this screen goes, as going takes the TV back to its usual rate:
+     * with the output still open then, a SHIELD's sound system hung for 12 seconds, and ValFlix with it.
+     */
+    override fun finish() {
+        if (leaving) return
+        val exo = exoPlayer
+        if (exo == null || isFinishing || !soundAndRate()) { super.finish(); return }
+        leaving = true
+        saveProgress()
+        logFrames("end of playback")
+        val from = System.currentTimeMillis()
+        exo.stop()
+        fun look() {
+            val waited = System.currentTimeMillis() - from
+            // (It's let go of a moment after the player stops. Never long: it closes either way.)
+            if (waited < 120 || waited < 900 && (SoundReleases.open() ?: 0) > 0) { handler.postDelayed({ look() }, 30); return }
+            AppLog.i("player", "sound: closed before the TV goes back to its usual rate ($waited ms)")
+            super.finish()
+        }
+        look()
+    }
+
     override fun onPause() {
         super.onPause()
         saveProgress()
@@ -3778,7 +3831,8 @@ class PlayerActivity : ComponentActivity() {
         player?.let { checkIn(it, System.currentTimeMillis()) }
         handler.removeCallbacks(saver)
         handler.removeCallbacks(ticker)
-        handler.postDelayed(letGo, 60_000)
+        // (See [finish]: the TV changes its rate now, so the sound can't stay open for the minute.)
+        if (soundAndRate()) park("the TV goes back to its usual rate") else handler.postDelayed(letGo, 60_000)
     }
 
     override fun onStart() {
@@ -3818,7 +3872,7 @@ class PlayerActivity : ComponentActivity() {
             }
             com.adamsbuilds.valflix.tv.WatchNext.sync(this, graph.prefs)
         }
-        logFrames(if (superseded) "closed, replaced by a newer player" else "end of playback")
+        if (!leaving) logFrames(if (superseded) "closed, replaced by a newer player" else "end of playback")
         if (current?.get() === this) current = null
         runCatching { (getSystemService(AUDIO_SERVICE) as android.media.AudioManager).unregisterAudioDeviceCallback(audioDevices) }
         // A player that's slow to close has gone on to crash the app: what the system said is kept while it's there.

@@ -67,8 +67,19 @@ object AppLog {
             val at = java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date(e.timestamp))
             w("app", "last session $why at $at" + (e.description?.takeIf { it.isNotBlank() }?.let { " · ${it.take(200)}" } ?: "") +
                 " · memory ${e.pss / 1024} MB")
+            if (e.reason == android.app.ApplicationExitInfo.REASON_ANR) {
+                val held = e.traceInputStream?.bufferedReader()?.useLines { mainThread(it) }.orEmpty()
+                if (held.isNotEmpty()) w("app", "what it was doing when it froze: " + held.joinToString(" < "))
+            }
         }
     }
+
+    /** From Android's report on a freeze: what the main thread was in the middle of, innermost first. */
+    fun mainThread(report: Sequence<String>): List<String> =
+        report.dropWhile { !it.startsWith("\"main\"") }.drop(1).takeWhile { it.isNotBlank() }
+            .map { it.trim() }.filter { it.startsWith("at ") || it.startsWith("native:") }
+            .map { l -> if (l.startsWith("at ")) l.removePrefix("at ").substringBefore("(") else l.substringAfterLast("/").take(90) }
+            .take(28).toList()
 
     /** Snapshot of the system log for this session (when ValFlix goes to the background, or crashes). */
     fun saveSystemLog() {
@@ -229,6 +240,9 @@ object AppLog {
         ).mapValues { (_, v) -> v.map { if (it.code in 0x20..0x7e) it else '?' }.joinToString("") } // headers must be plain ASCII
         val r = Http.postJson(DROP_URL, body, headers, timeoutSec = 30)
         if (!r.ok) { w("log", "send failed: ${r.code}"); return null }
-        return runCatching { JSONObject(r.body).optString("code") }.getOrNull()?.takeIf { it.isNotBlank() }
+        val code = runCatching { JSONObject(r.body).optString("code") }.getOrNull()?.takeIf { it.isNotBlank() }
+        // In the next log: which ones were said to have arrived, in case one can't be found.
+        if (code != null) i("log", "sent as $code (${body.length / 1024} KB, ${note.length} letters typed)") else w("log", "sent, but no code came back (${r.code})")
+        return code
     }
 }

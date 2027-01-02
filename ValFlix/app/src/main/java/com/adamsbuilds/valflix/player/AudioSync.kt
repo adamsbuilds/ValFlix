@@ -212,6 +212,7 @@ class SyncedRenderersFactory(context: Context, private val audioMode: String = "
             private var skipSilence = false
 
             override fun handleBuffer(buffer: java.nio.ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
+                if (SoundGate.waits()) return false
                 if (!packing) return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
                 if (!packed.taken) packed.take(buffer, presentationTimeUs)
                 while (true) {

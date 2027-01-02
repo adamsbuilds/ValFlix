@@ -78,6 +78,16 @@ class AirTimes(
         }
 
         /**
+         * Trakt and Simkl give an American show they have no time for midnight on the day: ValFlix would say 11 PM the night
+         * before in Chicago for a show that's on at 8 the next evening. The date alone is right, so that's shown instead.
+         * (Not elsewhere: a lot of anime really does start at midnight in Tokyo.)
+         */
+        fun noTimeKnown(at: java.time.Instant, zone: java.time.ZoneId): Boolean {
+            val t = at.atZone(zone)
+            return t.toLocalTime() == java.time.LocalTime.MIDNIGHT && t.offset.totalSeconds in -10 * 3600..-4 * 3600
+        }
+
+        /**
          * A service's time is only trusted when it lands within a day of TMDb's date for the episode
          * (the date is the network's local one, the time is UTC). Further off usually means the
          * services number the episodes differently, so the time belongs to another episode.

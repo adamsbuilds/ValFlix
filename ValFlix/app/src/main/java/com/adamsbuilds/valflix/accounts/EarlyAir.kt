@@ -236,11 +236,12 @@ class EarlyAir(private val prefs: Prefs, private val tmdb: Tmdb) {
     private fun load() {
         runCatching {
             val o = JSONObject(file.takeIf { it.exists() }?.readText() ?: return)
+            val sameRules = o.optInt("rules") == RULES
             o.optJSONObject("known")?.let { k ->
                 k.keys().forEach { id ->
                     val a = k.getJSONArray(id)
                     // Saved by an earlier version, without the newest episode: asked again.
-                    known[id.toInt()] = Known(if (a.length() < 7) 0L else a.getLong(0), a.getString(1), a.getInt(2), a.getBoolean(3), a.getLong(4), a.optString(5), a.optString(6))
+                    known[id.toInt()] = Known(if (a.length() < 7) 0L else a.getLong(0), a.getString(1), a.getInt(2), a.getBoolean(3), if (sameRules) a.getLong(4) else 0L, a.optString(5), a.optString(6))
                 }
             }
             o.optJSONObject("early")?.let { m ->
@@ -269,7 +270,7 @@ class EarlyAir(private val prefs: Prefs, private val tmdb: Tmdb) {
             after.forEach { (id, a) -> n.put("$id", JSONArray().put(a.from).put(a.season).put(a.number).put(a.date)) }
             val r = JSONObject()
             ready.second.forEach { (id, e) -> r.put("$id", JSONArray().put(e.season).put(e.episode)) }
-            file.writeText(JSONObject().put("known", k).put("early", m).put("provider", ready.first).put("ready", r).put("after", n).toString())
+            file.writeText(JSONObject().put("rules", RULES).put("known", k).put("early", m).put("provider", ready.first).put("ready", r).put("after", n).toString())
         }
     }
 
@@ -284,6 +285,10 @@ class EarlyAir(private val prefs: Prefs, private val tmdb: Tmdb) {
         private const val RETRY = HOUR / 2
         /** How far ahead (TMDb's date) an episode is looked into, and the most the two dates may differ. */
         private const val SOON_DAYS = 30L
+        /** The most they may differ when it's the same title on both: a season that streamed in the fall and is on the TV channel after Christmas. */
+        private const val FAR_DAYS = 183L
+        /** Goes up when what counts as out early changes, so shows are looked at again right away. */
+        private const val RULES = 2
         /** How long after its date an episode counts as one that came out lately. */
         private const val LATELY_DAYS = 30L
 
@@ -362,7 +367,8 @@ class EarlyAir(private val prefs: Prefs, private val tmdb: Tmdb) {
                 if (!date.isAfter(today)) return@forEachIndexed
                 val m = theirs[ep.season to ep.number] ?: return@forEachIndexed
                 val sooner = day(m.date) ?: return@forEachIndexed
-                if (!sooner.isBefore(date) || ChronoUnit.DAYS.between(sooner, date) > SOON_DAYS) return@forEachIndexed
+                val apart = ChronoUnit.DAYS.between(sooner, date)
+                if (apart <= 0 || apart > (if (!generic(ep.name) && plain(ep.name) == plain(m.name)) FAR_DAYS else SOON_DAYS)) return@forEachIndexed
                 if (if (m.at != null) m.at > now else sooner.isAfter(today)) return@forEachIndexed
                 if (placeholder(m.name)) return@forEachIndexed
                 if (sameName(ep.name, m.name) || linesUp(inOrder.getOrNull(i - 1))) out[ep.season to ep.number] = Tmdb.EarlyOut(m.date.take(10), m.picture)

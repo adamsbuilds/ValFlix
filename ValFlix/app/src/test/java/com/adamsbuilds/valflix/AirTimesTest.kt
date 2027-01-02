@@ -29,6 +29,18 @@ class AirTimesTest {
         assertEquals(1, times.size)
     }
 
+    /** Midnight in New York is what the services put when they don't know: Harry Potter is on at 8 PM. */
+    @Test fun midnightInAmericaIsNoTime() {
+        val ny = java.time.ZoneId.of("America/New_York")
+        fun at(s: String) = java.time.Instant.parse(s)
+        assertTrue(AirTimes.noTimeKnown(at("2027-01-03T05:00:00Z"), ny))
+        assertTrue(AirTimes.noTimeKnown(at("2026-07-05T04:00:00Z"), ny))
+        assertFalse(AirTimes.noTimeKnown(at("2027-01-04T01:00:00Z"), ny))
+        // 3 AM Eastern: Netflix.
+        assertFalse(AirTimes.noTimeKnown(at("2027-01-03T08:00:00Z"), ny))
+        assertFalse(AirTimes.noTimeKnown(at("2027-01-02T15:00:00Z"), java.time.ZoneId.of("Asia/Tokyo")))
+    }
+
     @Test fun timeMustBeNearTmdbsDate() {
         val kst10pm = java.time.Instant.parse("2026-12-14T13:00:00Z").toEpochMilli()
         assertTrue(AirTimes.sameDay(kst10pm, "2026-12-14"))
