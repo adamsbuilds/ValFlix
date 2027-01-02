@@ -153,6 +153,13 @@ class SortPriorityTest {
         assertFalse(rl.foreignOnly("Clayface.2026.MULTi.VF2.1080p.WEBRip", en))
         assertFalse(rl.foreignOnly("The.French.Dispatch.2021.1080p.WEB-DL", en))
         assertFalse(rl.foreignOnly("Dexter.Resurrection.S01E01.1080p.AMZN.WEB-DL", en))
+        // Two-letter codes, in capitals; not when they may be the subtitles'.
+        assertTrue(rl.foreignOnly("Spider-Man.Brand.New.Day.2026.PL.Ai.IMAX.1080p.WEB-DL.XviD.AC3-MAXX.mp4", en))
+        assertTrue(rl.foreignOnly("Sweetpea.S02E06.PL.1080p.WEB.10bit.6CH.HEVC-Mascipula.mkv", en))
+        assertFalse(rl.foreignOnly("Annabelle.2014.BDRip.CZ.EN.1080p.mkv", en))
+        assertFalse(rl.foreignOnly("Dexter Resurrection S02 E08-10 PACK sub PL by golasbiseks 72", en))
+        assertFalse(rl.foreignOnly("Spider-Man.Brand.New.Day.2026.IMAX.1080p.CORE.WEB-DL.DDP5.1.H.264-LMHD.mkv", en))
+        assertFalse(rl.foreignOnly("Some.Show.S01E02.Viva.es.de.pl.1080p.WEB", en))
         // The title's own language counts as wanted (a Korean drama in Korean).
         assertFalse(rl.foreignOnly("Some.Show.S01E01.1080p.WEB.KOR", setOf("en", "ko")))
         assertTrue(com.adamsbuilds.valflix.scrape.AvoidWords.matches("Show.S01E01.RuDub.tv", com.adamsbuilds.valflix.scrape.AvoidWords.parse("rudub, hdcam")))

@@ -64,6 +64,8 @@ object PlaybackSession {
 
     /** What's playing was started for you (Autoplay, the next episode), so if it stops working the next copy may be too. */
     @Volatile var auto: Boolean = false
+    /** Autoplay has other copies to try, so one that needs the backup player or isn't in your language is passed over. */
+    @Volatile var canPass: Boolean = false
     /** Where the last play got to, for the next copy picked. */
     @Volatile var spot: ResumeSpot? = null
 

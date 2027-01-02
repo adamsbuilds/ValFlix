@@ -225,11 +225,18 @@ object ReleaseLanguage {
     }
     private val start = Regex("""^(19|20)\d\d$|^s\d{1,2}(e\d{1,3})?$|^\d{3,4}p$|^(web|webrip|webdl|bluray|bdrip|brrip|hdtv|hdrip|dvdrip|remux|uhd)$""")
 
+    /** Two-letter codes ("2026.PL.1080p"), only in capitals: in small letters they're too often ordinary words. */
+    private val short = mapOf("PL" to "pl", "CZ" to "cs", "SK" to "sk", "HU" to "hu", "RU" to "ru", "UA" to "uk", "FR" to "fr", "DE" to "de", "ES" to "es", "EN" to "en")
+    /** With one of these in the name, a two-letter code may only be the subtitles' language ("sub PL"). */
+    private val subtitles = Regex("""^(multi)?(sub|subs|subbed|subtitles|napisy|titulky|vost[a-z]*)$""")
+
     /** Languages named in [name] ("*" for multi/dual audio); empty when it names none. */
     fun named(name: String): Set<String> {
-        val words = name.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }
+        val cased = name.split(Regex("[^A-Za-z0-9]+")).filter { it.isNotBlank() }
+        val words = cased.map { it.lowercase() }
         val from = words.indexOfFirst { start.matches(it) }.takeIf { it >= 0 } ?: return emptySet()
-        return words.drop(from).mapNotNull { tokens[it] }.toSet()
+        val codes = if (words.any { subtitles.matches(it) }) emptyList() else cased.drop(from).mapNotNull { short[it] }
+        return (words.drop(from).mapNotNull { tokens[it] } + codes).toSet()
     }
 
     /**
@@ -238,7 +245,9 @@ object ReleaseLanguage {
      */
     fun foreignOnly(name: String, wanted: Set<String>): Boolean {
         val langs = named(name)
-        return langs.isNotEmpty() && "*" !in langs && langs.none { it in wanted }
+        // By one name each: a Cantonese film's own language is "cn" on TMDb, and "CHINESE" in its releases.
+        val fine = wanted.map(PassOver::code)
+        return langs.isNotEmpty() && "*" !in langs && langs.none { PassOver.code(it) in fine }
     }
 }
 

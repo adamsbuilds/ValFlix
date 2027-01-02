@@ -293,17 +293,36 @@ class SourceEngine(
     /** What Autoplay may try, in order: within its own limits, and nothing that might be another show while there are sure ones. */
     fun autoplayOrder(playable: List<Source>, q: ScrapeQuery, searching: Boolean = false): List<Source> {
         val sure = playable.any { !it.isDirect && it.sureTitle }
-        val fits = playable.filter { fitsAutoplay(it, q) && (!sure || it.sureTitle) }
+        // Copies for the backup player, or not in your language, are for when there's nothing else: not while the
+        // search is on, and after all the others once it's done.
+        val last = leftForLast(q)
+        val fits = playable.filter { fitsAutoplay(it, q) && (!sure || it.sureTitle) && (!searching || last(it) == 0) }
+        return inOrder(fits, q, searching).sortedBy(last)
+    }
+
+    /** How far back Autoplay puts a copy ([PassOver.rank]), for a title. */
+    fun leftForLast(q: ScrapeQuery): (Source) -> Int {
+        val known = PassOver.all(prefs)
+        val cantPlay = Codecs.CantPlay.all(prefs)
+        val wanted = wantedLanguages(q.originalLanguage)
+        val backupIsFine = prefs.playerEngine == "mpv"
+        return { s ->
+            val r = PassOver.rank(s.name, s.hash, known, wanted, backupIsFine)
+            if (r == 0 && !backupIsFine && (Codecs.unsupportedReason(s.name) != null || s.hash.lowercase() in cantPlay)) 1 else r
+        }
+    }
+
+    private fun inOrder(fits: List<Source>, q: ScrapeQuery, searching: Boolean): List<Source> {
         if (!prefs.autoplayWaitBetter) return fullerPacksFirst(fits, q)
         // Wait for a better match: while the search is on, only your own copies that are just right.
-        if (searching) return fits.filter { justRight(it) }
+        if (searching) return fits.filter { justRight(it, q) }
         return fullerPacksFirst(onMerit(fits, q), q)
     }
 
-    /** A copy with everything you prefer ([SortPriority.justRight]). */
-    fun justRight(s: Source): Boolean = SortPriority.justRight(
+    /** A copy with everything you prefer ([SortPriority.justRight]). Prefer IMAX only counts for movies: a show's copies don't come in IMAX, so none would ever do. */
+    fun justRight(s: Source, q: ScrapeQuery): Boolean = SortPriority.justRight(
         s, SortPriority.bestAllowed(prefs.autoplayMaxQuality) { prefs.qualityEnabled(it) },
-        prefs.audioPriority, prefs.codecPriority, prefs.hdrOrder, prefs.preferImax,
+        prefs.audioPriority, prefs.codecPriority, prefs.hdrOrder, prefs.preferImax && q.isMovie,
     )
 
     /** The best first wherever it's from; of copies that are as good, your cloud's, then your servers', then the rest. */

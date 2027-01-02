@@ -260,6 +260,7 @@ class PlayerActivity : ComponentActivity() {
             }
             override fun onBandwidthEstimate(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, totalLoadTimeMs: Int, totalBytesLoaded: Long, bitrateEstimate: Long) {
                 bandwidthBps = bitrateEstimate
+                startReads++; startBytes += totalBytesLoaded
             }
             override fun onLoadError(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo, mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData, error: java.io.IOException, wasCanceled: Boolean) {
                 // The player tries again by itself; this says why it had to.
@@ -612,6 +613,7 @@ class PlayerActivity : ComponentActivity() {
                 logAudioTracks(tracks)
                 logSubtitle(tracks)
                 checkLanguages(cur(), tracks)
+                if (isFinishing) return
                 tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }?.let { g ->
                     (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let {
                         val fps = g.getTrackFormat(it).frameRate
@@ -2128,7 +2130,7 @@ class PlayerActivity : ComponentActivity() {
         }
         // Handled: what opens next gets its own time, not what's left of this one's.
         soundFailedAt = 0L
-        startWait.reset()
+        startWait.reset(); startReads = 0; startBytes = 0L
         // Still waiting, not failed: it has to stop first to start over (it keeps its place).
         if (exo.playbackState != Player.STATE_IDLE) exo.stop()
         if (mime == MimeTypes.AUDIO_TRUEHD && TrueHdCheck.due) {
@@ -2170,6 +2172,24 @@ class PlayerActivity : ComponentActivity() {
         return MimeTypes.isVideo(mime) && error.errorCode in 4001..4005
     }
 
+    /**
+     * Autoplay picked this copy and it turned out to need the backup player, or not to be in your language: back to
+     * Autoplay for another, before anything has played. False when it's the best there is, or you picked it.
+     */
+    private fun passOver(kind: String, why: String): Boolean {
+        if (!PlaybackSession.canPass || !autoplay || trailer || playUrl != firstUrl || startedUrl == playUrl || castTarget != null || isFinishing) return false
+        PlaybackSession.canPass = false
+        val key = PlaybackSession.playingHash ?: return false
+        AppLog.i("player", "autoplay: passing this copy over for another, it $why")
+        com.adamsbuilds.valflix.scrape.PassOver.add(graph.prefs, key, kind)
+        osd.notice = null
+        exoPlayer?.playWhenReady = false
+        PlaybackEvents.lastFailedUrl = playUrl
+        PlaybackEvents.passedUrl = playUrl
+        finish()
+        return true
+    }
+
     /** Set once the backup player has taken over, so it's only tried once per play. */
     private var usedMpv = false
 
@@ -2179,6 +2199,7 @@ class PlayerActivity : ComponentActivity() {
      */
     private fun switchToMpv(why: String, announce: Boolean = true): Boolean {
         if (trailer || usedMpv || player is MpvPlayer || !MpvPlayer.available) return false
+        if (passOver(com.adamsbuilds.valflix.scrape.PassOver.BACKUP, "needs the backup player: $why")) return true
         if (graph.prefs.playerEngine == "exo_only") return false
         val old = exoPlayer ?: return false
         val pos = old.currentPosition.coerceAtLeast(0)
@@ -2237,7 +2258,7 @@ class PlayerActivity : ComponentActivity() {
         playUrl = url
         // Downloaded subtitles belonged to the last file.
         wasReady = false
-        startWait.reset()
+        startWait.reset(); startReads = 0; startBytes = 0L
         soundFailedAt = 0L
         DolbyVision.converted = null
         loadedSub = null
@@ -2547,6 +2568,13 @@ class PlayerActivity : ComponentActivity() {
         val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
         if (audioGroups.isEmpty()) return
         languageChecked = true
+        if (exo is ExoPlayer) {
+            val sound = audioGroups.flatMap { g -> (0 until g.length).map { g.getTrackFormat(it).language } }
+            val yours = if (graph.prefs.audioLanguage.isBlank()) emptyList() else listOfNotNull(graph.prefs.audioLanguage, graph.prefs.audioLanguage2.ifBlank { null })
+            val pass = com.adamsbuilds.valflix.scrape.PassOver
+            if (pass.wrongLanguage(sound, yours, session?.originalLanguage) &&
+                passOver(sound.filterNotNull().distinct().joinToString(","), "only has sound in ${sound.distinct().joinToString()}")) return
+        }
         // A Blu-ray disc in the backup player: it chose its sound before the disc's languages were known.
         if (exo is MpvPlayer && discFile(playUrl)) {
             fun lang(g: Tracks.Group) = g.getTrackFormat(0).language
@@ -2871,6 +2899,9 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private val startWait = StartWait()
+    /** For the log, when a copy doesn't start: pieces of the file read so far (finding the place to start takes several), and how much came in. */
+    private var startReads = 0
+    private var startBytes = 0L
     /** When the TV or receiver turned the sound down (TrueHD, say) before anything played; 0: it hasn't. */
     private var soundFailedAt = 0L
 
@@ -2890,7 +2921,7 @@ class PlayerActivity : ComponentActivity() {
         val s = startWait.over(elapsed, p.totalBufferedDuration) ?: return false
         startWait.reset()
         val why = "didn't start in $s s"
-        AppLog.w("player", "this copy $why (${p.totalBufferedDuration / 1000} s loaded, length ${if (p.duration > 0) "known" else "not known yet"}, on ${runCatching { java.net.URI(playUrl).host }.getOrNull()})")
+        AppLog.w("player", "this copy $why (${p.totalBufferedDuration / 1000} s loaded, length ${if (p.duration > 0) "known" else "not known yet"}, $startReads pieces read, ${startBytes / 1_048_576} MB, on ${runCatching { java.net.URI(playUrl).host }.getOrNull()})")
         if (revertSwitch(why) || copyDied(why)) return true
         p.stop()
         PlaybackEvents.lastFailedUrl = playUrl

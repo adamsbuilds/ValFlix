@@ -138,6 +138,8 @@ fun SourcesScreen(
     // Sources autoplay tried that didn't play: after 5 it stops and leaves the list to you (a long run
     // of failures usually means a debrid is refusing everything, and every try costs it requests).
     var autoFailures by remember { mutableIntStateOf(0) }
+    // Copies passed over for a better one (not failures: they'd play).
+    var passes by remember { mutableIntStateOf(0) }
     var autoLaunchedUrl by remember { mutableStateOf<String?>(null) }
     var autoLaunchedHash by remember { mutableStateOf<String?>(null) }
     // The playing source was started for you (Autoplay / Resume with the same source), not picked from the list.
@@ -178,8 +180,10 @@ fun SourcesScreen(
             ?: list.firstOrNull { it.name == name }
     }
 
-    fun startPlayer(url: String, auto: Boolean = false, src: Source? = null) {
+    fun startPlayer(url: String, auto: Boolean = false, src: Source? = null, canPass: Boolean = false) {
         PlaybackEvents.lastFailedUrl = null
+        PlaybackEvents.passedUrl = null
+        PlaybackSession.canPass = canPass
         PlaybackSession.wantsList = false
         val with = com.adamsbuilds.valflix.player.PlayerApps.chosen(context, graph.prefs)
         playerOpened = auto || with != com.adamsbuilds.valflix.player.PlayWith.Ask
@@ -293,7 +297,9 @@ fun SourcesScreen(
                     com.adamsbuilds.valflix.core.AppLog.i("resolve", "autoplay: your cloud's copy is over the limits: " + inCloud.take(3).joinToString(" · ") { "${it.name.take(60)} (${it.quality}, ${"%.2f".format(it.sizeGb)} GB)" })
                     Toast.makeText(context, if (inCloud.size == 1) "Your cloud copy is over your Autoplay limit" else "Your cloud copies are over your Autoplay limit", Toast.LENGTH_LONG).show()
                 }
-                startPlayer(r.first, auto = true, src = src)
+                // One already at the back of the line plays as it is: there's nothing better.
+                val canPass = passes < com.adamsbuilds.valflix.scrape.PassOver.MOST && engine.leftForLast(q)(src) == 0 && (i < candidates.lastIndex || result?.partial == true)
+                startPlayer(r.first, auto = true, src = src, canPass = canPass)
                 return@launch
             }
             resolving = null
@@ -434,6 +440,13 @@ fun SourcesScreen(
             autoLaunchedUrl = null
             val resumed = resumeLaunched
             resumeLaunched = false
+            if (PlaybackEvents.passedUrl == launched) {
+                // It goes to the back of the line, and the next one plays.
+                PlaybackEvents.passedUrl = null
+                passes++
+                runAutoplay(0)
+                return@LifecycleEventObserver
+            }
             if (PlaybackEvents.lastFailedUrl == launched && PlaybackEvents.lastStartedUrl != launched) {
                 autoLaunchedHash?.let { failed += it }
                 if (resumed) {

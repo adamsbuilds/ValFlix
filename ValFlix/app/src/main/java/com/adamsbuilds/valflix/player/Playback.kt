@@ -28,6 +28,8 @@ data class PlayRequest(
 object PlaybackEvents {
     @Volatile var lastStartedUrl: String? = null
     @Volatile var lastFailedUrl: String? = null
+    /** The link Autoplay passed over ([com.adamsbuilds.valflix.scrape.PassOver]): it works, but another copy comes first. */
+    @Volatile var passedUrl: String? = null
 }
 
 object Playback {

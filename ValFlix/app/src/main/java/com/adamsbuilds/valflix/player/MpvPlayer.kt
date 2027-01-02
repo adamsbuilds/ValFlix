@@ -123,12 +123,18 @@ class MpvPlayer(context: Context, private val userAgent: String, private val hea
         opt("subs-with-matching-audio", "no")
         mpv.requestLogMessages("info")
         mpv.init()
+        val said = HashMap<String, Int>()
         mpv.addLogObserver(object : MPVLib.LogObserver {
             override fun logMessage(prefix: String, level: Int, text: String) {
-                // Errors, plus which decoder it picked (hardware or software).
+                // Errors (each kind three times: closing in the middle of a picture repeats the same few hundreds of times),
+                // plus which decoder it picked (hardware or software).
                 if (level <= MPVLib.MpvLogLevel.MPV_LOG_LEVEL_ERROR ||
                     (prefix == "vd" && (text.contains("hardware decoding", true) || text.startsWith("Using software")))
-                ) AppLog.w("mpv", "$prefix: ${text.trim()}")
+                ) {
+                    val line = "$prefix: ${text.trim()}"
+                    val times = synchronized(said) { (said[line] ?: 0).plus(1).also { said[line] = it } }
+                    if (times <= 3) AppLog.w("mpv", line + if (times == 3) " (said again from here on, not repeated)" else "")
+                }
             }
         })
         mpv.addObserver(object : MPVLib.EventObserver {
