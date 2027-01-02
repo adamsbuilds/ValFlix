@@ -149,7 +149,7 @@ object FilePick {
      * how many episodes are in it. Null when no file fits.
      */
     fun packSizes(files: List<CloudFile>, q: ScrapeQuery, named: String? = null): Triple<Long, Long, Int>? {
-        val f = choose(files, { it.path }, { it.bytes }, q, named)?.takeIf { it.bytes > 0 } ?: return null
+        val f = chosen(files, q, named)?.takeIf { it.bytes > 0 } ?: return null
         val n = episodesBeside(files, f)
         return Triple(f.bytes, if (n > 1) files.sumOf { it.bytes } else 0L, if (n > 1) n else 0)
     }
@@ -158,8 +158,23 @@ object FilePick {
     fun lacks(source: Source, q: ScrapeQuery): Boolean {
         if (q.isMovie || source.kind != com.adamsbuilds.valflix.scrape.SourceKind.TORRENT || source.directUrl != null || source.cloud != null) return false
         val files = TorrentFiles.get(source.hash) ?: return false
-        return choose(files, { it.path }, { it.bytes }, q, source.name) == null
+        return chosen(files, q, source.name) == null
     }
+
+    /**
+     * [choose] on a torrent's known files, worked out once per search: its size, whether it has the episode and whether
+     * it's a pack each ask, and for a long anime's packs that was the same few thousand files over and over.
+     */
+    private fun chosen(files: List<CloudFile>, q: ScrapeQuery, named: String?): CloudFile? {
+        val memo = picks.takeIf { it.of === q } ?: Picks(q).also { picks = it }
+        // (A movie's goes by the release's name too; an episode's doesn't.)
+        val key = System.identityHashCode(files).toString() + if (q.isMovie) "|$named" else ""
+        memo.known[key]?.takeIf { it.files === files }?.let { return it.file }
+        return choose(files, { it.path }, { it.bytes }, q, named).also { if (memo.known.size < 2_000) memo.known[key] = Pick(files, it) }
+    }
+    private class Pick(val files: List<CloudFile>, val file: CloudFile?)
+    private class Picks(val of: ScrapeQuery?) { val known = java.util.concurrent.ConcurrentHashMap<String, Pick>() }
+    @Volatile private var picks = Picks(null)
 
     /** Videos of about an episode's size, [f] included: an episode with a short clip or opening beside it isn't a pack. */
     fun episodesBeside(files: List<CloudFile>, f: CloudFile): Int = files.count { it == f || isVideo(it.path) && it.bytes >= f.bytes / 4 }
@@ -181,6 +196,7 @@ object FilePick {
         if (q.isAnime || q.absoluteEpisode != null) {
             videos.filter { f ->
                 val path = name(f)
+                if (!com.adamsbuilds.valflix.scrape.NameSearch.mayBeNumbered(path.substringAfterLast('/'), q)) return@filter false
                 val folder = com.adamsbuilds.valflix.scrape.NameSearch.clean(path.substringBeforeLast('/', "").substringAfterLast('/'))
                 val folderSeason = seasonFolder.matchEntire(folder)?.groupValues?.get(1)?.toIntOrNull()
                 (folderSeason == null || folderSeason == s) &&

@@ -355,6 +355,8 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
     @Volatile var watchedOf: suspend (Int) -> Set<String>? = { null }
     private suspend fun watchedNow(show: Int): Set<String>? = runCatching { watchedOf(show) }.getOrNull()
 
+    private val packExtra = Regex("""(?i)(?<![a-z])(sample|trailer|featurettes?)(?![a-z])|(?<![a-z])extras?/""")
+
     /**
      * The episodes in an item by its files' names, or by its own name when the files aren't listed. "?" when a video
      * in it has no episode number.
@@ -363,7 +365,7 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
         val d = service(item.service)
         val files = item.files?.takeIf { it.isNotEmpty() } ?: d?.let { runCatching { it.cloudFiles(item) }.getOrNull() }
         val guess = CloudNames.guess(item.name)
-        val videos = files.orEmpty().filter { FilePick.isVideo(it.path) && !Regex("(?i)sample|trailer|extras?[/\\]|featurette").containsMatchIn(it.path) }
+        val videos = files.orEmpty().filter { FilePick.isVideo(it.path) && !packExtra.containsMatchIn(it.path) }
         if (videos.isEmpty()) return episodeMarks(null, guess, emptySet())
         return videos.flatMap { episodeMarks(listOf(it), guess?.copy(episode = null), emptySet()) }
             .map { if (it.endsWith(":*")) "?" else it }.toSet()
@@ -456,7 +458,7 @@ class DebridCloud(private val prefs: Prefs, private val debrids: List<DebridServ
         if (before == null || before.movies != movies || before.shows != shows || copiesBefore != byTitle.mapValues { it.value.size }) version++
         val skipped = items(d).size - entries.size
         AppLog.i("cloud", "${d.name}: ${byTitle.size} titles and ${cards.count { it.id < 0 }} other videos in your cloud" +
-            if (skipped > 0) " ($skipped non-video items left out)" else "")
+            if (skipped > 0) " ($skipped non-video items left out" + CloudNames.whyNot(items(d).filter { it.files.isNullOrEmpty() }.map { it.name }) + ")" else "")
         if (unmatched.isNotEmpty()) AppLog.i("cloud", "${d.name}: no TMDb title found for " + unmatched.take(15).joinToString(" · ") { it.take(70) } +
             if (unmatched.size > 15) " +${unmatched.size - 15} more" else "")
         val previous = catalogs[d.id]?.second ?: shownCards[d.id]
@@ -560,6 +562,14 @@ object CloudNames {
     /** A torrent whose files aren't listed: a video file, or named like a video release (not a game or program). */
     fun looksLikeVideo(name: String): Boolean =
         !notVideo.containsMatchIn(name) && (videoExt.containsMatchIn(name) || releaseTags.containsMatchIn(name))
+
+    /** For the log: of items only known by their names, how many are games, programs or archives, and how many just don't say. */
+    fun whyNot(names: List<String>): String {
+        val out = names.filterNot(::looksLikeVideo)
+        if (out.isEmpty()) return ""
+        val other = out.count { notVideo.containsMatchIn(it) }
+        return ": $other games, programs or archives by name, ${out.size - other} with nothing in the name that says video"
+    }
 
     private val epWord = Regex("""(?i)(?<![a-z0-9])(?:episode|ep|e)[ ._-]?(\d{1,3})(?![0-9])""")
 

@@ -12,12 +12,18 @@ object Extras {
     )
 
     /** Lower case, every run of punctuation/separators one space ("Trailer.Park-Boys" -> "trailer park boys"). */
-    fun normalize(text: String): String = text.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+    fun normalize(text: String): String = text.lowercase().replace(notWord, " ").trim()
+    private val notWord = Regex("[^\\p{L}\\p{N}]+")
+
+    /** The last titles asked about, ready to take out of names (one search asks for every result). */
+    @Volatile private var ready: Pair<List<String>, List<String>>? = null
+    private fun ready(titles: List<String>): List<String> = ready?.takeIf { it.first === titles }?.second
+        ?: titles.map { normalize(it) }.filter { it.isNotBlank() }.sortedByDescending { it.length }.also { ready = titles to it }
 
     /** What made it a trailer ("word: teaser", "size: 0.05 GB"), or null when it isn't one. */
     fun trailerReason(name: String, titles: List<String>, sizeGb: Double, isMovie: Boolean): String? {
         var rest = " ${normalize(name)} "
-        titles.map { normalize(it) }.filter { it.isNotBlank() }.sortedByDescending { it.length }.forEach { t ->
+        ready(titles).forEach { t ->
             rest = rest.replace(" $t ", " ")
         }
         // A trailer is never gigabytes: a big file saying "sample" or "teaser" is a pack or a real copy.
