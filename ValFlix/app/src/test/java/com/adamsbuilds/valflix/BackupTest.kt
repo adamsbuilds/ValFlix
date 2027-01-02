@@ -71,7 +71,7 @@ class BackupTest {
     fun whatIsLinkedNowStays() {
         val o = backup(); empty()
         Prefs(context).apply {
-            setNow(mapOf("tb.key" to "tb-new", "trakt.token" to "trakt-new", "trakt.refresh" to "trakt-new-r", "pm.token" to "pm-new",
+            setNow(mapOf("tb.key" to "tb-new", "trakt.token" to "trakt-new", "trakt.refresh" to "trakt-new-r", "oc.token" to "oc-new",
                 "servers.list" to """[{"id":"bb","n":1},{"id":"cc"}]"""))
             set("play.sub_mode", "off"); set("only.here", "x")
             saveProgress("m:1", 80, 100, "b")
@@ -82,7 +82,7 @@ class BackupTest {
         assertEquals("trakt-new", p.str("trakt.token"))
         assertEquals("trakt-new-r", p.str("trakt.refresh"))
         // Linked since the backup: not in it, and still not taken away.
-        assertEquals("pm-new", p.str("pm.token"))
+        assertEquals("oc-new", p.str("oc.token"))
         // Not linked now: the backup's.
         assertEquals("ad-old", p.str("ad.key"))
         val servers = org.json.JSONArray(p.str("servers.list"))
