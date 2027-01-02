@@ -358,17 +358,28 @@ fun SourcesScreen(
                     return@launch
                 }
                 // The debrid said cached but couldn't serve it: drop it so it isn't picked again.
-                failed += src.key
-                val who = (src.pinned?.let { setOf(it) } ?: src.cachedOn).mapNotNull { result?.debridNames?.get(it) }.joinToString(" / ").ifBlank { "Your debrid" }
+                // (Easynews often has it a minute later, so it stays in the list.)
+                val easynews = src.kind == SourceKind.EASYNEWS
+                if (!easynews) failed += src.key
+                val who = if (easynews) "Easynews" else (src.pinned?.let { setOf(it) } ?: src.cachedOn).mapNotNull { result?.debridNames?.get(it) }.joinToString(" / ").ifBlank { "Your debrid" }
                 val from = list.orEmpty()
                 val next = from.drop(from.indexOfFirst { it.key == src.key } + 1)
-                    .firstOrNull { it.key !in failed && (it.isDirect || it.cachedOn.isNotEmpty()) }
+                    .firstOrNull { it.key != src.key && it.key !in failed && (it.isDirect || it.cachedOn.isNotEmpty()) }
                 if (list == null || next == null) {
                     tvStatic = false
-                    Toast.makeText(context, "$who couldn't play that one after all, so it's been removed. Try the next source.", Toast.LENGTH_LONG).show()
+                    Toast.makeText(
+                        context,
+                        if (easynews) "Easynews isn't sending that file right now. Try it again in a minute, or pick another."
+                        else "$who couldn't play that one after all, so it's been removed. Try the next source.",
+                        Toast.LENGTH_LONG,
+                    ).show()
                     return@launch
                 }
-                Toast.makeText(context, "$who couldn't play that one, so the next one is being tried.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    context,
+                    if (easynews) "Easynews isn't sending that file right now, so the next one is being tried." else "$who couldn't play that one, so the next one is being tried.",
+                    Toast.LENGTH_LONG,
+                ).show()
                 src = next
             }
         }

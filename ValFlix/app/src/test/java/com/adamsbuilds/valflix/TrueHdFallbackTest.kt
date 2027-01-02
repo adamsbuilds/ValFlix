@@ -23,9 +23,27 @@ class TrueHdFallbackTest {
         assertEquals(4, AudioDecoders.atmosInstead(trueHd, tracks))
     }
 
+    /** Before anything plays: only where Dolby Digital+ goes out as it is and TrueHD doesn't. */
+    @Test fun theAtmosTrackFromTheStart() {
+        val tracks = listOf(trueHd, track(MimeTypes.AUDIO_E_AC3, "DDP 5.1 Atmos"))
+        assertEquals(1, AudioDecoders.atmosInstead(trueHd, tracks, setOf("dd", "ddp")))
+        assertNull(AudioDecoders.atmosInstead(trueHd, tracks, setOf("dd", "ddp", "truehd")))
+        assertNull(AudioDecoders.atmosInstead(trueHd, tracks, setOf("dd")))
+    }
+
     /** Plain Dolby Digital+ has no Atmos to keep: TrueHD decoded here sounds better. */
     @Test fun noneWithoutAtmos() =
         assertNull(AudioDecoders.atmosInstead(trueHd, listOf(trueHd, track(MimeTypes.AUDIO_E_AC3, "DD+ 5.1 English"))))
+
+    /** Left out only with the same things connected, and looked at again after two weeks. */
+    @Test fun trueHdLeftOutIsRemembered() {
+        val day = 86_400_000L
+        val note = AudioDecoders.noTrueHdNote("HDMI | takes TrueHD", 100 * day)
+        assertEquals(true, AudioDecoders.noTrueHd(note, "HDMI | takes TrueHD", 103 * day))
+        assertEquals(false, AudioDecoders.noTrueHd(note, "HDMI | takes DD", 103 * day))
+        assertEquals(false, AudioDecoders.noTrueHd(note, "HDMI | takes TrueHD", 115 * day))
+        assertEquals(false, AudioDecoders.noTrueHd("", "HDMI", 103 * day))
+    }
 
     @Test fun onlyTrueHdAndDtsHdGetTheSmallBuffer() {
         assertEquals(765_625, AudioDecoders.bufferBytes(C.ENCODING_DOLBY_TRUEHD, 765_625, 0, small = false))

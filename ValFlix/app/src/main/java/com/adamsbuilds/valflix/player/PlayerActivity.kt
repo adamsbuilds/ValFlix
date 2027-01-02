@@ -78,6 +78,10 @@ private const val SOUND_WAIT_MS = 4_000L
 private const val PACKED = "device.truehd_packed"
 /** Packed TrueHD failed too: not tried again until ValFlix is opened again. */
 @Volatile private var refusedPacked = false
+/** The day, and what was connected, when TrueHD couldn't be sent out either way ([AudioDecoders.noTrueHd]). */
+private const val NO_TRUEHD = "device.truehd_no"
+/** Packed TrueHD that was seen moving this often (about 3 s) does work here, whatever stopped it later. */
+private const val PACKED_WORKS = 12
 /** Seconds between tries when your own server stops answering partway. */
 private val SERVER_WAITS = listOf(3, 7, 12, 20, 30)
 /** How many copies are tried in a row, when the one playing stops working, before it's left to you. */
@@ -436,6 +440,7 @@ class PlayerActivity : ComponentActivity() {
         if (!trailer) {
             soundTakes = SoundSystem.check(this)
             AudioDecoders.packTrueHd = !refusedPacked && graph.prefs.str(PACKED).let { it.isNotBlank() && it == soundTakes }
+            skipTrueHd()
             if (AudioDecoders.packTrueHd) AppLog.i("player", "sound: TrueHD goes out packed by ValFlix here (turned down as it is before)")
         }
         runCatching {
@@ -445,6 +450,7 @@ class PlayerActivity : ComponentActivity() {
             AppLog.i("player", "screen: ${SoundSystem.screen(this)}")
         }
         DolbyVision.converted = null
+        FileRate.fps = 0f
         val exo = newExo(videoSource, url)
         player = exo
         runCatching { (getSystemService(AUDIO_SERVICE) as android.media.AudioManager).registerAudioDeviceCallback(audioDevices, handler) }
@@ -627,9 +633,10 @@ class PlayerActivity : ComponentActivity() {
                 if (isFinishing) return
                 tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }?.let { g ->
                     (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let {
-                        val fps = g.getTrackFormat(it).frameRate
-                        // Most MKVs don't say their frame rate: then it's measured from the first frames.
-                        if (fps > 0f) matchFrameRate(fps, "from the file") else measureFrameRate()
+                        // (The player doesn't pass on what an MKV says, so that's noted while it opens.)
+                        val fps = g.getTrackFormat(it).frameRate.takeIf { it > 0f } ?: FileRate.fps
+                        // A file that doesn't say: it's measured from the first frames.
+                        if (fps > 0f) { measuredFps = fps; matchFrameRate(fps, "from the file") } else measureFrameRate()
                     }
                 }
                 // Video this device can't decode (AV1 on a SHIELD, say) would play as sound over a black
@@ -692,6 +699,9 @@ class PlayerActivity : ComponentActivity() {
                 if (away && castTarget == null && exoPlayer != null) { park(error.errorCodeName); return }
                 // The audio decoder or output failed: carry on from the same point with another one.
                 if (recoverAudio(error)) return
+                // Packed TrueHD that opened but stopped moving holds the whole film up: that's the sound, not the copy.
+                if (!trailer && error.errorCode == PlaybackException.ERROR_CODE_TIMEOUT && AudioDecoders.packedNow && player is ExoPlayer &&
+                    nextSound(MimeTypes.AUDIO_TRUEHD, error.errorCodeName)) return
                 // A WMV or the like, which the normal player can't open at all: the backup player can.
                 if (error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED &&
                     (oldFileName() || Codecs.isOldFile(com.adamsbuilds.valflix.debrid.FilePick.lastPicked)) &&
@@ -1085,6 +1095,7 @@ class PlayerActivity : ComponentActivity() {
         // Waiting for another copy to be picked: nothing's playing to look after.
         if (stoppedHere) return
         stillStalled(p, now)
+        if (p is ExoPlayer && packedStuck(p, now)) return
         if (p is ExoPlayer && stuckWithData(p, now)) return
         if (neverStarted(p, elapsed)) return
         // A picked source that hasn't even got as far as its length in 45 s isn't going to start.
@@ -1340,6 +1351,9 @@ class PlayerActivity : ComponentActivity() {
             window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
             // Dolby or DTS going out untouched: its output is closed before the link goes down, and opened when it's back.
             if (untouchedNow()) { restartSound("the screen's refresh rate changes"); return }
+            // Nothing has played yet: the sound isn't opened until the TV is back, so it opens once, on a link that stays.
+            val enc = if (!wasReady) untouchedAtStart() else 0
+            if (enc != 0) { restartSound("the screen's refresh rate changes first", enc = enc); return }
             // The picture goes blank for a moment while the TV switches: hold playback until it's back.
             val p = player ?: return
             if (p.playWhenReady) {
@@ -1363,6 +1377,15 @@ class PlayerActivity : ComponentActivity() {
 
     private fun isPcm(enc: Int) = enc == C.ENCODING_PCM_16BIT || enc == C.ENCODING_PCM_FLOAT || enc == C.ENCODING_PCM_24BIT || enc == C.ENCODING_PCM_32BIT
     private fun untouchedNow() = exoPlayer != null && untouched != 0 && outNow == untouched
+
+    /** How the picked track will go out if that's untouched, before its output is opened; 0 when it's decoded here. */
+    private fun untouchedAtStart(): Int {
+        val exo = exoPlayer ?: return 0
+        val mime = switchedTo ?: pickedAudio(exo) ?: return 0
+        if (AudioDecoders.pcmOnly || Sound.changesSound || mime in AudioDecoders.avoidDevice || graph.prefs.audioDecoders == "app" && AudioDecoders.ffmpegDecodes(mime)) return 0
+        val enc = MimeTypes.getEncoding(mime, null)
+        return if (enc != C.ENCODING_INVALID && !isPcm(enc) && takesNow(enc)) enc else 0
+    }
 
     /** What's connected takes [enc] as it is, right now. */
     private fun takesNow(enc: Int): Boolean = runCatching {
@@ -1396,12 +1419,11 @@ class PlayerActivity : ComponentActivity() {
     }
 
     /** Stops the player, waits until what's connected takes the sound untouched again, and carries on from the same spot. */
-    private fun restartSound(why: String, wait: SoundBack = SoundBack()) {
+    private fun restartSound(why: String, wait: SoundBack = SoundBack(), enc: Int = untouched) {
         val exo = exoPlayer ?: return
-        val enc = untouched
         val url = playUrl
         val from = System.currentTimeMillis()
-        AppLog.i("player", "sound: ${audioEncodingName(enc)} output closed at ${formatMs(exo.currentPosition)}: $why")
+        AppLog.i("player", if (wasReady) "sound: ${audioEncodingName(enc)} output closed at ${formatMs(exo.currentPosition)}: $why" else "sound: ${audioEncodingName(enc)} waits to open at ${formatMs(exo.currentPosition)}: $why")
         soundWait?.cancel()
         exo.stop()
         soundWait = scope.launch {
@@ -1415,6 +1437,9 @@ class PlayerActivity : ComponentActivity() {
             if (isFinishing || isDestroyed || stoppedHere || parked || exoPlayer !== exo || playUrl != url || exo.playbackState != Player.STATE_IDLE) return@launch
             AppLog.i("player", "sound: " + (if (said == SoundBack.Now.READY) "taken untouched again" else "still not taken untouched, starting anyway") + " after ${System.currentTimeMillis() - from} ms")
             lastLoadAt = System.currentTimeMillis()
+            // The wait for the TV doesn't count against the copy.
+            startWait.reset(); startReads = 0; startBytes = 0L
+            soundFailedAt = 0L
             exo.prepare()
         }
     }
@@ -1753,7 +1778,7 @@ class PlayerActivity : ComponentActivity() {
     private fun extractors(url: String) = if (discFile(url)) DolbyVision.Extractors(BluRay.Extractors(), BluRay::named) else DolbyVision.Extractors()
 
     /** How a link is fetched: ValFlix's connection, plus the Easynews sign-in for Easynews files. */
-    private fun dataSourceFor(url: String): OkHttpDataSource.Factory = OkHttpDataSource.Factory(okhttp3.Call.Factory { (ownLine ?: Http.client).newCall(it) })
+    private fun dataSourceFor(url: String): OkHttpDataSource.Factory = OkHttpDataSource.Factory(okhttp3.Call.Factory { (if (easynewsFile(url) != null) easynewsLine() else ownLine ?: Http.client).newCall(it) })
         .setTransferListener(counting)
         .setUserAgent(intent.getStringExtra("userAgent") ?: Http.USER_AGENT)
         .apply {
@@ -1763,6 +1788,36 @@ class PlayerActivity : ComponentActivity() {
                 setDefaultRequestProperties(mapOf("Authorization" to graph.easynews.authHeader()))
             }
         }
+
+    /** The file's own address at Easynews, which leads to a fresh link each time, when [url] is such a link; else null. */
+    private fun easynewsFile(url: String): String? {
+        if (runCatching { android.net.Uri.parse(url).host.orEmpty() }.getOrDefault("").endsWith("easynews.com").not() || !graph.easynews.configured) return null
+        return PlaybackSession.sources.firstOrNull { it.key == PlaybackSession.playingHash && it.kind == com.adamsbuilds.valflix.scrape.SourceKind.EASYNEWS }?.link
+    }
+
+    /**
+     * For Easynews files: a link its server refuses, or went quiet on, is swapped for a fresh one on the spot, which can
+     * lead to another server. Once for each request.
+     */
+    private fun easynewsLine(): okhttp3.OkHttpClient {
+        val base = ownLine ?: Http.client
+        easyLine?.takeIf { it.first === base }?.let { return it.second }
+        val made = base.newBuilder().addInterceptor { chain ->
+            val req = chain.request()
+            val file = easynewsFile(req.url.toString())
+            fun fresh() = chain.proceed(req.newBuilder().url(file!!).header("Authorization", graph.easynews.authHeader()).build())
+            // (Connecting again after a quiet spell: not the same link.)
+            if (file != null && ownLine != null) return@addInterceptor fresh()
+            val r = chain.proceed(req)
+            if (file == null || r.code != 403 && r.code != 404 && r.code != 410 && r.code < 500) return@addInterceptor r
+            AppLog.w("player", "Easynews: HTTP ${r.code} on ${req.url.host}, getting a fresh link")
+            r.close()
+            fresh().also { AppLog.i("player", "Easynews: the fresh link is on ${it.request.url.host} (HTTP ${it.code})") }
+        }.build()
+        easyLine = base to made
+        return made
+    }
+    @Volatile private var easyLine: Pair<okhttp3.OkHttpClient, okhttp3.OkHttpClient>? = null
 
     /** OK on the loading page: back to the source list, with Autoplay stopped there (not a failure, not Back). */
     private fun chooseSourceWhileLoading() {
@@ -1954,7 +2009,7 @@ class PlayerActivity : ComponentActivity() {
         recovering = true
         player?.let { if (it is ExoPlayer) it.stop() else it.pause() }
         osd.buffering = true
-        Toast.makeText(this, "This copy stopped working. Trying the next one…", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "This copy stopped working. Trying the next one…", Toast.LENGTH_LONG).show()
         scope.launch {
             val engine = graph.sources
             val left = if (q == null) emptyList() else engine.autoplayOrder(PlaybackSession.sources.map { engine.withSizes(it, q) }, q).filter { it.key !in deadCopies }
@@ -2141,8 +2196,47 @@ class PlayerActivity : ComponentActivity() {
         AudioDecoders.packTrueHd = false
         refusedPacked = true
         graph.prefs.remove(PACKED)
-        AppLog.w("player", "TrueHD packed in ValFlix was turned down too")
+        val worked = packedMoves >= PACKED_WORKS
+        AppLog.w("player", if (worked) "TrueHD packed in ValFlix played, then stopped" else "TrueHD packed in ValFlix didn't play either")
+        if (!worked) rememberNoTrueHd()
         return false
+    }
+
+    /** TrueHD can't be sent out with what's connected now: remembered, and its Atmos track or ValFlix's decoder is used from the start. */
+    private var noTrueHd = false
+    /** The format of the track ValFlix picked instead of the player's own choice: that lands a moment later. */
+    private var switchedTo: String? = null
+    /** What the equipment takes untouched ([SoundSystem.takes]), less TrueHD once it's known not to get there. */
+    private fun takesUntouched(): Set<String> = if (Sound.changesSound) emptySet() else if (noTrueHd) SoundSystem.takes - "truehd" else SoundSystem.takes
+    private fun rememberNoTrueHd() {
+        if (soundTakes.isBlank()) return
+        graph.prefs.set(NO_TRUEHD, AudioDecoders.noTrueHdNote(soundTakes, System.currentTimeMillis()))
+        AppLog.i("player", "sound: TrueHD is left out here from now on, until something else is connected or two weeks pass")
+    }
+    private fun skipTrueHd() {
+        switchedTo = null
+        noTrueHd = !trailer && AudioDecoders.noTrueHd(graph.prefs.str(NO_TRUEHD), soundTakes, System.currentTimeMillis())
+        if (!noTrueHd) return
+        AudioDecoders.packTrueHd = false
+        if (graph.prefs.audioDecoders != "device_only" && AudioDecoders.ffmpegDecodes(MimeTypes.AUDIO_TRUEHD)) AudioDecoders.avoidDevice += MimeTypes.AUDIO_TRUEHD
+    }
+
+    /** Where packed TrueHD had got to, since when, and how many times it was seen to move on (four looks a second). */
+    private var packedPos = -1L
+    private var packedSince = 0L
+    private var packedMoves = 0
+    /** Packed TrueHD can open and then never move, with no error for 10 s: after 3 it's the next way's turn. */
+    private fun packedStuck(p: ExoPlayer, now: Long): Boolean {
+        if (trailer || !AudioDecoders.packedNow || !p.isPlaying) { packedSince = 0L; return false }
+        val at = p.currentPosition
+        if (packedSince == 0L || at != packedPos) {
+            if (packedSince != 0L) packedMoves++
+            packedPos = at; packedSince = now
+            return false
+        }
+        if (now - packedSince < 3_000) return false
+        packedSince = 0L
+        return nextSound(MimeTypes.AUDIO_TRUEHD, "packed by ValFlix, and it isn't moving")
     }
 
     /** The format of the audio track that's picked, known even when its sound never started. */
@@ -2175,12 +2269,13 @@ class PlayerActivity : ComponentActivity() {
         val kept = when {
             mime == MimeTypes.AUDIO_TRUEHD && intact && !AudioDecoders.packTrueHd && !refusedPacked && TrueHdCheck.packedOpens == true -> {
                 AudioDecoders.packTrueHd = true
+                packedMoves = 0
                 graph.prefs.set(PACKED, soundTakes)
                 AppLog.w("player", "audio ($name) turned down ($why): packing it in ValFlix at ${formatMs(pos)}")
                 true
             }
             mime == MimeTypes.AUDIO_TRUEHD && AudioDecoders.packTrueHd && notPacked() -> false
-            AudioDecoders.bigBuffer(mime) && !AudioDecoders.smallBuffer && intact && !(mime == MimeTypes.AUDIO_TRUEHD && TrueHdCheck.smallOpens == false) -> {
+            AudioDecoders.bigBuffer(mime) && !AudioDecoders.smallBuffer && intact && !(mime == MimeTypes.AUDIO_TRUEHD && (refusedPacked || TrueHdCheck.smallOpens == false)) -> {
                 AudioDecoders.smallBuffer = true
                 AppLog.w("player", "audio ($name) turned down ($why): trying it with a smaller buffer at ${formatMs(pos)}")
                 true
@@ -2192,6 +2287,8 @@ class PlayerActivity : ComponentActivity() {
             }
             else -> false
         }
+        // Neither as it is nor packed even opens: no use trying again on the next film.
+        if (mime == MimeTypes.AUDIO_TRUEHD && intact && !noTrueHd && TrueHdCheck.packedOpens == false && TrueHdCheck.smallOpens == false) rememberNoTrueHd()
         if (!kept) when {
             audioStep == 0 && mime.isNotBlank() && mime !in AudioDecoders.avoidDevice &&
                 graph.prefs.audioDecoders != "device_only" && AudioDecoders.ffmpegDecodes(mime) -> {
@@ -2332,6 +2429,7 @@ class PlayerActivity : ComponentActivity() {
         startWait.reset(); startReads = 0; startBytes = 0L
         soundFailedAt = 0L
         DolbyVision.converted = null
+        FileRate.fps = 0f
         loadedSub = null
         pendingSubLabel = null
         soundWait?.cancel()
@@ -2340,6 +2438,7 @@ class PlayerActivity : ComponentActivity() {
             untouchedMime = null
             soundRetried = false
             AudioDecoders.reset(graph.prefs.audioDecoders)
+            skipTrueHd()
             audioStep = 0
             languageChecked = false
             videoFailed = false
@@ -2812,15 +2911,28 @@ class PlayerActivity : ComponentActivity() {
                 .build()
             return lang.takeIf { !sameLang(it, playing.language) }
         }
+        // TrueHD would be decoded here, which leaves its Atmos behind, and the file has the same sound as Dolby Digital+ Atmos, which can go out as it is.
+        if (exo is ExoPlayer && playing.sampleMimeType == MimeTypes.AUDIO_TRUEHD && Listening.on != Listening.TV) {
+            val pool = all.filter { (g, i) -> !trackKind(g, i).sideAudio }
+            val pick = AudioDecoders.atmosInstead(playing, pool.map { (g, i) -> g.getTrackFormat(i) }, takesUntouched())?.let { pool[it] }
+            if (pick != null) {
+                AppLog.i("player", "audio: the file's Dolby Digital+ Atmos track, as TrueHD can't go out untouched here")
+                switchedTo = MimeTypes.AUDIO_E_AC3
+                exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                    .setOverrideForType(TrackSelectionOverride(pick.first.mediaTrackGroup, pick.second)).build()
+                return null
+            }
+        }
         // Settings › Listening on: another format of the same track suits what you're listening on better.
         if (Listening.on != Listening.AUTO && exo is ExoPlayer) {
             val pool = all.filter { (g, i) -> sameLang(g.getTrackFormat(i).language, playing.language) && !trackKind(g, i).sideAudio }
             val at = pool.indexOfFirst { (g, i) -> g === playingGroup && i == pi }
             // A Sound mode decodes everything here anyway: then what the equipment takes doesn't matter.
-            val takes = if (Sound.changesSound) emptySet() else SoundSystem.takes
+            val takes = takesUntouched()
             val pick = Listening.better(Listening.on, at, pool.map { (g, i) -> g.getTrackFormat(i) }, takes)?.let { pool[it] }
             if (pick != null) {
                 AppLog.i("player", "audio: ${MediaInfo.audioCodec(pick.first.getTrackFormat(pick.second))} instead of ${MediaInfo.audioCodec(playing)} (listening on: ${Listening.on.label})")
+                switchedTo = pick.first.getTrackFormat(pick.second).sampleMimeType
                 exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
                     .setOverrideForType(TrackSelectionOverride(pick.first.mediaTrackGroup, pick.second)).build()
             }
@@ -2964,8 +3076,6 @@ class PlayerActivity : ComponentActivity() {
             if (!releaseSaid && now - sinkErrorAt > 3_000) { releaseSaid = true; AppLog.w("player", "sound: ${SoundReleases.words()} after 3 s") }
             return
         }
-        val left = SoundReleases.tidy()
-        if (left > 0) AppLog.w("player", "sound: the player was waiting for $left earlier output(s) that are already released; cleared, so it's tried again")
         sinkErrorAt = 0L
         releaseSaid = false
     }
@@ -3000,10 +3110,22 @@ class PlayerActivity : ComponentActivity() {
             soundFailedAt = 0L
             if (nextSound(p.audioFormat?.sampleMimeType ?: pickedAudio(p).orEmpty(), "never set up")) return true
         }
-        val s = startWait.over(elapsed, p.totalBufferedDuration)
+        // One you picked yourself is waited for; Autoplay has others to try.
+        val preparing = easynewsFile(playUrl) != null && !(autoplay && playUrl == firstUrl)
+        val s = startWait.over(elapsed, p.totalBufferedDuration, patient = preparing)
         if (s == null) {
+            // Plenty is loaded and it still doesn't start: not the copy, but the sound or picture on this device. Set up again once.
+            if (startWait.setUpAgain(p.totalBufferedDuration)) {
+                val shown = p.videoDecoderCounters?.let { it.ensureUpdated(); "${it.queuedInputBufferCount} in, ${it.renderedOutputBufferCount} shown" } ?: "no decoder"
+                AppLog.w("player", "${p.totalBufferedDuration / 1000} s loaded but it doesn't start (pictures: $shown · sound: ${if (audioInits > 0) "set up" else "not set up"}, ${SoundReleases.words()}): setting the player up again")
+                p.stop()
+                p.prepare()
+                p.playWhenReady = true
+                return true
+            }
             if (!startWait.reconnect(cameIn.get())) return false
             AppLog.w("player", "nothing came in for ${StartWait.QUIET_MS / 1000} s (${cameIn.get() / 1024} KB so far, $startReads pieces read, on ${runCatching { java.net.URI(playUrl).host }.getOrNull()}): connecting again")
+            if (preparing) Toast.makeText(this, "Easynews is getting this file ready. It can take up to a minute.", Toast.LENGTH_LONG).show()
             // Not on a connection that's kept open from before: that may be the one that went quiet.
             ownLine = Http.client.newBuilder().connectionPool(okhttp3.ConnectionPool()).build()
             p.stop()

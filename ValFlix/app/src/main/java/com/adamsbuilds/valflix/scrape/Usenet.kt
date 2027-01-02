@@ -1,5 +1,6 @@
 package com.adamsbuilds.valflix.scrape
 
+import com.adamsbuilds.valflix.core.AppLog
 import com.adamsbuilds.valflix.core.Http
 import com.adamsbuilds.valflix.core.Prefs
 import com.adamsbuilds.valflix.core.objects
@@ -77,8 +78,15 @@ class Easynews(private val prefs: Prefs) {
             val req = Request.Builder().url(url).header("Authorization", authHeader()).header("User-Agent", Http.USER_AGENT)
                 // Only where it leads: asked for the whole file and hung up on, the server can be busy with that when the player comes.
                 .header("Range", "bytes=0-0").get().build()
-            Http.client.newCall(req).execute().use { r -> if (r.isSuccessful) r.request.url.toString() else null }
-        }.getOrNull()
+            repeat(2) { go ->
+                Http.client.newCall(req).execute().use { r ->
+                    if (r.isSuccessful) return@runCatching r.request.url.toString()
+                    AppLog.w("resolve", "Easynews: HTTP ${r.code} for that file on ${r.request.url.host}" + if (go == 0) ", asking once more" else "")
+                }
+                if (go == 0) Thread.sleep(700)
+            }
+            null
+        }.onFailure { AppLog.w("resolve", "Easynews didn't answer for that file: ${it.javaClass.simpleName}") }.getOrNull()
     }
 
     fun qualityFromWidth(width: Int): String = when {

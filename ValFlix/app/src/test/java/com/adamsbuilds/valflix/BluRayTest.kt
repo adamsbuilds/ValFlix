@@ -102,7 +102,7 @@ class BluRayTest {
         r.createTracks(out, TsPayloadReader.TrackIdGenerator(1, 0x1200, 0x2000))
         fun piece(type: Int, vararg d: Int) = byteArrayOf(type.toByte(), (d.size shr 8).toByte(), d.size.toByte()) + d.map { it.toByte() }
         val pieces = listOf(piece(0x16, 1, 2, 3), piece(0x17, 4), piece(0x80))
-        fun send(at: Long, p: ByteArray) { r.packetStarted(at, 0); r.consume(ParsableByteArray(p)); r.packetFinished(false) }
+        fun send(at: Long, p: ByteArray) { r.packetStarted(at, 0); r.consume(ParsableByteArray(p)); r.packetFinished() }
         pieces.forEachIndexed { i, p -> send(5_000_000L - i, p) }
         val t = out.tracks.values.single()
         assertEquals("application/pgs", t.format!!.sampleMimeType); assertEquals("en", t.format!!.language)
@@ -215,8 +215,8 @@ class BluRayTest {
             val out = Out(); val r = com.adamsbuilds.valflix.player.DiscSound.Dts("eng", hd)
             r.createTracks(out, TsPayloadReader.TrackIdGenerator(1, 0x1100, 0x2000))
             for (n in 0 until 5) {
-                r.packetStarted(1_000_000L + n * 10_666L, 0); r.consume(ParsableByteArray(core.copyOfRange(n * size, (n + 1) * size))); r.packetFinished(false)
-                r.packetStarted(1_000_000L + n * 10_666L, 0); r.consume(ParsableByteArray(more.copyOf())); r.packetFinished(false)
+                r.packetStarted(1_000_000L + n * 10_666L, 0); r.consume(ParsableByteArray(core.copyOfRange(n * size, (n + 1) * size))); r.packetFinished()
+                r.packetStarted(1_000_000L + n * 10_666L, 0); r.consume(ParsableByteArray(more.copyOf())); r.packetFinished()
             }
             val t = out.tracks.values.single()
             assertEquals(if (hd) "audio/vnd.dts.hd" else "audio/vnd.dts", t.format!!.sampleMimeType)

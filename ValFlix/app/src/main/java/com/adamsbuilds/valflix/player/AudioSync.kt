@@ -81,6 +81,20 @@ object AudioDecoders {
                 it.sampleMimeType == MimeTypes.AUDIO_E_AC3 && it.label.orEmpty().contains("atmos", ignoreCase = true))
     }.takeIf { it >= 0 }
 
+    /** The same, when what's connected ([takes]) takes Dolby Digital+ untouched and not TrueHD; null to stay. */
+    fun atmosInstead(playing: Format, tracks: List<Format>, takes: Set<String>): Int? =
+        if ("truehd" in takes || "ddp" !in takes) null else atmosInstead(playing, tracks)
+
+    /** What's kept when TrueHD couldn't be sent out with [takes] connected: the day, then that. */
+    fun noTrueHdNote(takes: String, now: Long): String = "${now / DAY_MS}|$takes"
+
+    /** TrueHD is known not to get through: [saved] is for what's connected now, and no more than two weeks old. */
+    fun noTrueHd(saved: String, takes: String, now: Long): Boolean {
+        val day = saved.substringBefore('|').toLongOrNull() ?: return false
+        return takes.isNotBlank() && saved.substringAfter('|') == takes && now / DAY_MS - day in 0..14
+    }
+    private const val DAY_MS = 86_400_000L
+
     fun reset(mode: String) {
         avoidDevice.clear()
         pcmOnly = false
@@ -239,7 +253,11 @@ class SyncedRenderersFactory(context: Context, private val audioMode: String = "
             override fun getFormatSupport(format: Format): Int =
                 if (passthroughBlocked(format)) AudioSink.SINK_FORMAT_UNSUPPORTED else super.getFormatSupport(AudioDecoders.plainEac3(format))
 
-            override fun configure(inputFormat: Format, specifiedBufferSize: Int, outputChannels: IntArray?) {
+            private fun withFormat(from: AudioSink.AudioSinkConfig, format: Format) =
+                AudioSink.AudioSinkConfig.Builder(format).setTimeline(from.timeline).setMediaPeriodId(from.mediaPeriodId)
+
+            override fun configure(audioSinkConfig: AudioSink.AudioSinkConfig) {
+                val inputFormat = audioSinkConfig.format
                 val pack = AudioDecoders.packTrueHd && inputFormat.sampleMimeType == MimeTypes.AUDIO_TRUEHD
                 if (pack != packing) {
                     packing = pack
@@ -251,10 +269,11 @@ class SyncedRenderersFactory(context: Context, private val audioMode: String = "
                     packed.start(inputFormat.sampleRate)
                     val carrier = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW).setPcmEncoding(C.ENCODING_PCM_16BIT)
                         .setChannelCount(8).setSampleRate(TrueHdPacker.lineRate(inputFormat.sampleRate)).build()
-                    super.configure(carrier, 0, null)
+                    super.configure(withFormat(audioSinkConfig, carrier).build())
                     return
                 }
-                super.configure(AudioDecoders.plainEac3(inputFormat), specifiedBufferSize, outputChannels)
+                super.configure(withFormat(audioSinkConfig, AudioDecoders.plainEac3(inputFormat))
+                    .setPreferredBufferSizeOverride(audioSinkConfig.preferredBufferSizeOverride).setOutputChannelMapping(audioSinkConfig.outputChannelMapping).build())
             }
         }
     }

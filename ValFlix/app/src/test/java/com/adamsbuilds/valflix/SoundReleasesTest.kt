@@ -1,7 +1,6 @@
 package com.adamsbuilds.valflix
 
 import com.adamsbuilds.valflix.player.SoundReleases
-import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -10,25 +9,22 @@ import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class SoundReleasesTest {
-    /** The library's counts are still where they're looked for (a new version may move them). */
-    @Test fun countsAreFound() {
-        assertEquals(0, SoundReleases.open())
-        assertEquals(0, SoundReleases.waiting())
-    }
-
-    /** One left over from a player that closed: cleared, since nothing is really open. */
-    @Test fun leftOverIsCleared() {
-        val f = Class.forName("androidx.media3.exoplayer.audio.DefaultAudioSink").getDeclaredField("pendingReleaseCount").apply { isAccessible = true }
-        (f.get(null) as AtomicInteger).set(2)
-        assertTrue("still counts 2" in SoundReleases.words())
-        assertEquals(2, SoundReleases.tidy())
-        assertEquals(0, SoundReleases.waiting())
-        assertEquals(0, SoundReleases.tidy())
-    }
+    /** The library's count is still where it's looked for (a new version may move it). */
+    @Test fun countIsFound() = assertEquals(0, SoundReleases.open())
 
     @Test fun words() {
-        assertTrue("isn't released yet" in SoundReleases.words(1, 1))
-        assertEquals("the sound before it is released", SoundReleases.words(0, 0))
-        assertTrue("can't tell" in SoundReleases.words(null, 0))
+        assertTrue("isn't released yet" in SoundReleases.words(1))
+        assertEquals("the sound before it is released", SoundReleases.words(0))
+        assertTrue("can't tell" in SoundReleases.words(null))
+    }
+
+    /** ValFlix's own decoders still fit the player: FFmpeg for sound, dav1d for AV1. */
+    @Test fun decodersLoad() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val player = androidx.media3.exoplayer.ExoPlayer.Builder(context, com.adamsbuilds.valflix.player.SyncedRenderersFactory(context)).build()
+        val names = (0 until player.rendererCount).map { player.getRenderer(it).name }
+        player.release()
+        assertTrue("$names", "FfmpegAudioRenderer" in names)
+        assertTrue("$names", "Libdav1dVideoRenderer" in names)
     }
 }

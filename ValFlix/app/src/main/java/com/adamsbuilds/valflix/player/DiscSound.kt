@@ -156,7 +156,6 @@ object DiscSound {
             end += n
             read()
         }
-        override fun packetFinished(isEndOfInput: Boolean) {}
 
         /** Takes the whole units out of [buf] between [start] and [end]. */
         protected abstract fun read()
@@ -339,7 +338,7 @@ object DiscSound {
             packet.write(data.data, data.position, n)
             data.skipBytes(n)
         }
-        override fun packetFinished(isEndOfInput: Boolean) {
+        override fun packetFinished() {
             val b = packet.toByteArray()
             packet.reset()
             val p = plain(b) ?: return

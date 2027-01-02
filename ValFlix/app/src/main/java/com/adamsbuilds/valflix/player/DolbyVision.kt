@@ -15,6 +15,7 @@ import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.PositionHolder
 import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.TrackOutput
+import androidx.media3.extractor.mkv.MatroskaExtractor
 import androidx.media3.extractor.text.SubtitleParser
 import com.adamsbuilds.valflix.core.AppLog
 
@@ -90,16 +91,35 @@ object DolbyVision {
 
     /** Every extractor, with Dolby Vision tracks swapped to their base layer when [baseLayer] says so. */
     class Extractors(private val inner: ExtractorsFactory = DefaultExtractorsFactory(), private val name: (Format) -> Format = { it }) : ExtractorsFactory {
-        override fun createExtractors(): Array<Extractor> = inner.createExtractors().map { Wrapped(it, name) }.toTypedArray()
+        private var subtitles: SubtitleParser.Factory? = null
+        private var subtitlesAsText = true
+        private var hagc = true
+        /** MKVs get the reader that also notes the frame rate ([FileRate]), set up the same way. */
+        private fun noting(e: Extractor): Extractor {
+            val parser = subtitles
+            if (parser == null || e.underlyingImplementation !is MatroskaExtractor) return e
+            return FileRate.Mkv(
+                parser,
+                (if (subtitlesAsText) 0 else MatroskaExtractor.FLAG_EMIT_RAW_SUBTITLE_DATA) or (if (hagc) 0 else MatroskaExtractor.FLAG_DISABLE_HAGC_METADATA),
+            )
+        }
+        override fun createExtractors(): Array<Extractor> = inner.createExtractors().map { Wrapped(noting(it), name) }.toTypedArray()
         override fun createExtractors(uri: Uri, responseHeaders: Map<String, List<String>>): Array<Extractor> =
-            inner.createExtractors(uri, responseHeaders).map { Wrapped(it, name) }.toTypedArray()
+            inner.createExtractors(uri, responseHeaders).map { Wrapped(noting(it), name) }.toTypedArray()
         @Deprecated("Deprecated in Media3")
         override fun experimentalSetTextTrackTranscodingEnabled(textTrackTranscodingEnabled: Boolean): ExtractorsFactory {
             @Suppress("DEPRECATION") inner.experimentalSetTextTrackTranscodingEnabled(textTrackTranscodingEnabled)
+            subtitlesAsText = textTrackTranscodingEnabled
             return this
         }
         override fun setSubtitleParserFactory(subtitleParserFactory: SubtitleParser.Factory): ExtractorsFactory {
             inner.setSubtitleParserFactory(subtitleParserFactory)
+            subtitles = subtitleParserFactory
+            return this
+        }
+        override fun setParseHagcMetadata(parseHagcMetadata: Boolean): ExtractorsFactory {
+            inner.setParseHagcMetadata(parseHagcMetadata)
+            hagc = parseHagcMetadata
             return this
         }
         override fun experimentalSetCodecsToParseWithinGopSampleDependencies(codecsToParseWithinGopSampleDependencies: Int): ExtractorsFactory {

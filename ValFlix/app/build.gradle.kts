@@ -24,7 +24,7 @@ requiredSecrets.filter { secret(it).isBlank() }.takeIf { it.isNotEmpty() }?.let 
 
 android {
     namespace = "com.adamsbuilds.valflix"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         // A side build (VF_SIDE, set by its own workflow) is an app of its own that installs next to ValFlix,
@@ -144,7 +144,7 @@ dependencies {
     implementation("com.google.android.gms:play-services-cast-framework:22.1.0")
     implementation("androidx.mediarouter:mediarouter:1.7.0")
 
-    val media3 = "1.9.4"
+    val media3 = "1.11.2"
     implementation("androidx.media3:media3-exoplayer:$media3")
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-ui:$media3")

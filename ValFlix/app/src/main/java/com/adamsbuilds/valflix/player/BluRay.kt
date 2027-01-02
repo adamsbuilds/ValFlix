@@ -192,7 +192,7 @@ object BluRay {
             // Never this long: something's wrong with it, start over.
             if (set.size() > 8_000_000) seek()
         }
-        override fun packetFinished(isEndOfInput: Boolean) {
+        override fun packetFinished() {
             val b = set.toByteArray()
             if (!isWholeSet(b)) return
             if (at != C.TIME_UNSET) {
