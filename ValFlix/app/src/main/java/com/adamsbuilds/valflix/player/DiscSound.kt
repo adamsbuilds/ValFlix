@@ -292,7 +292,7 @@ object DiscSound {
             val rest = if (whole) runCatching { DtsUtil.parseDtsHdHeader(buf.copyOfRange(start + core, start + size)) }.getOrNull() else null
             val head = if (core > 0) buf.copyOfRange(start, start + 18.coerceAtMost(core)) else null
             val plain = head?.let { DtsUtil.parseDtsFormat(it, id, language, 0, MimeTypes.VIDEO_MP2T, null) }
-            val mime = if (!whole) MimeTypes.AUDIO_DTS else if (core == 0 && rest != null) rest.mimeType else MimeTypes.AUDIO_DTS_HD
+            val mime = if (!whole) MimeTypes.AUDIO_DTS else (if (core == 0) rest?.mimeType else null) ?: MimeTypes.AUDIO_DTS_HD
             val channels = rest?.channelCount?.takeIf { it > 0 } ?: plain?.channelCount ?: return 0
             val rate = rest?.sampleRate?.takeIf { it > 0 } ?: plain?.sampleRate ?: return 0
             val now = Triple(mime, channels, rate)
