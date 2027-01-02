@@ -29,6 +29,23 @@ class AirTimesTest {
         assertEquals(1, times.size)
     }
 
+    /** Harry Potter on TVmaze: HBO Max without times, and HBO's own list with them. */
+    @Test fun aTvChannelsTimesFillIn() {
+        val own = JSONArray("""[{"season":1,"number":1,"type":"regular","airdate":"2026-12-25","airtime":"","airstamp":"2026-12-25T12:00:00+00:00"},
+            {"season":1,"number":3,"type":"regular","airdate":"2027-01-03","airtime":"","airstamp":"2027-01-03T12:00:00+00:00"}]""")
+        val day = java.time.LocalDate.of(2027, 1, 2)
+        assertTrue(AirTimes.missesTime(own, day))
+        assertFalse(AirTimes.missesTime(own, day.plusDays(30)))
+        val hbo = JSONArray("""[{"name":"The Boy Who Lived","season":1,"number":1,"airdate":"2026-12-27","airtime":"20:00","airstamp":"2026-12-28T01:00:00+00:00",
+              "_embedded":{"episodes":[{"season":1,"number":1,"airdate":"2026-12-25"}]}},
+            {"name":"The Midnight Duel","season":1,"number":3,"airdate":"2027-01-03","airtime":"20:01","airstamp":"2027-01-04T01:01:00+00:00",
+              "_embedded":{"episodes":[{"season":1,"number":3,"airdate":"2027-01-03"}]}}]""")
+        // Not the first: HBO had it two days after it was out.
+        assertEquals(mapOf((1 to 3) to java.time.Instant.parse("2027-01-04T01:01:00Z").toEpochMilli()), AirTimes.onTvTimes(hbo))
+        val lists = JSONArray("""[{"id":7,"dvd_release":true},{"id":8,"streaming_premiere":true},{"id":5691,"broadcast_premiere":true,"dvd_release":false},{"id":9}]""")
+        assertEquals(listOf(5691, 8), com.adamsbuilds.valflix.accounts.TvMaze.premieres(lists))
+    }
+
     /** Midnight in New York is what the services put when they don't know: Harry Potter is on at 8 PM. */
     @Test fun midnightInAmericaIsNoTime() {
         val ny = java.time.ZoneId.of("America/New_York")
@@ -36,6 +53,12 @@ class AirTimesTest {
         assertTrue(AirTimes.noTimeKnown(at("2027-01-03T05:00:00Z"), ny))
         assertTrue(AirTimes.noTimeKnown(at("2026-07-05T04:00:00Z"), ny))
         assertFalse(AirTimes.noTimeKnown(at("2027-01-04T01:00:00Z"), ny))
+        // The same midnight, sent as UTC (Simkl) or for a show marked as European (Trakt).
+        assertTrue(AirTimes.noTimeKnown(at("2027-01-03T05:00:00Z"), java.time.ZoneOffset.UTC))
+        assertTrue(AirTimes.noTimeKnown(at("2027-01-03T05:00:00Z"), java.time.ZoneId.of("Europe/London")))
+        assertTrue(AirTimes.noTimeKnown(at("2027-01-03T05:00:00Z"), java.time.ZoneId.of("America/Los_Angeles")))
+        // 2 PM in Tokyo.
+        assertFalse(AirTimes.noTimeKnown(at("2027-01-03T05:00:00Z"), java.time.ZoneId.of("Asia/Tokyo")))
         // 3 AM Eastern: Netflix.
         assertFalse(AirTimes.noTimeKnown(at("2027-01-03T08:00:00Z"), ny))
         assertFalse(AirTimes.noTimeKnown(at("2027-01-02T15:00:00Z"), java.time.ZoneId.of("Asia/Tokyo")))

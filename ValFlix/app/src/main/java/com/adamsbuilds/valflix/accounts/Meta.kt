@@ -293,14 +293,17 @@ class Trakt(private val prefs: Prefs) : MetaAccount, DeviceLinkable, WatchTracke
         val res = Http.get("${api}shows/$traktId/seasons?extended=full,episodes", headers(false))
         val seasons = res.arr() ?: return null
         val out = HashMap<Pair<Int, Int>, Long>()
+        var unsure = 0
         for (s in seasons.objects()) {
             val season = s.optInt("number", -1).takeIf { it > 0 } ?: continue
             for (e in s.optJSONArray("episodes")?.objects().orEmpty()) {
                 val number = e.optInt("number", -1).takeIf { it > 0 } ?: continue
                 val at = e.optString("first_aired").takeIf { it.isNotBlank() && it != "null" } ?: continue
-                runCatching { java.time.Instant.parse(at) }.getOrNull()?.takeIf { !AirTimes.noTimeKnown(it, zone) }?.let { out[season to number] = it.toEpochMilli() }
+                val time = runCatching { java.time.Instant.parse(at) }.getOrNull() ?: continue
+                if (AirTimes.noTimeKnown(time, zone)) unsure++ else out[season to number] = time.toEpochMilli()
             }
         }
+        if (unsure > 0) AppLog.i("airtimes", "show $tmdbId: $unsure on Trakt only say midnight ($zone), so just their dates count")
         return out
     }
 

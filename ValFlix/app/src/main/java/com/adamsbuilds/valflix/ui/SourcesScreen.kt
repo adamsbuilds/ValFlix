@@ -240,6 +240,9 @@ fun SourcesScreen(
         val held = if (searching && candidates.isEmpty() && graph.prefs.autoplayWaitBetter) playable.filter { engine.fitsAutoplay(it, q) } else emptyList()
         if (held.isNotEmpty() && !wantsBetter) com.adamsbuilds.valflix.core.AppLog.i("resolve",
             "autoplay: your own copies aren't just what you prefer (${held.first().name.take(70)}, ${held.first().quality}), checking every source first")
+        else if (searching && candidates.isEmpty()) playable.firstOrNull { it.server != null }?.let {
+            com.adamsbuilds.valflix.core.AppLog.i("resolve", "autoplay: your own copy is outside the Autoplay limits (${it.name.take(70)}, ${it.quality}, ${"%.1f".format(java.util.Locale.US, it.sizeGb)} GB), so the other sources are next")
+        }
         wantsBetter = held.isNotEmpty() || wantsBetter && searching
         if (candidates.isEmpty() && playable.isNotEmpty() && result?.partial != true) {
             autoIndex = -1

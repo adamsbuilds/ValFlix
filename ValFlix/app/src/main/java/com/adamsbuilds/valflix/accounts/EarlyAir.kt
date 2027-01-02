@@ -29,6 +29,7 @@ object TvMaze {
     private const val API = "https://api.tvmaze.com"
     private const val KEEP = 30 * 60_000L
     private val cache = ConcurrentHashMap<Int, Pair<Long, JSONArray>>()
+    private val ids = ConcurrentHashMap<Int, Int>()
     private val gate = Mutex()
 
     private suspend fun ask(path: String) = Http.get("$API/$path", timeoutSec = 10)
@@ -42,10 +43,34 @@ object TvMaze {
         if (show.code == 404) return@withLock JSONArray().also { cache[tmdbId] = System.currentTimeMillis() to it }
         if (!show.ok) return@withLock null
         val id = runCatching { JSONObject(show.body).optInt("id") }.getOrNull()?.takeIf { it > 0 } ?: return@withLock null
+        ids[tmdbId] = id
         val res = ask("shows/$id/episodes")
         if (!res.ok) return@withLock null
         runCatching { JSONArray(res.body) }.getOrNull()?.also { cache[tmdbId] = System.currentTimeMillis() to it }
     }
+
+    /**
+     * A streaming show's episodes as a TV channel airs them: TVmaze keeps those in lists of their own, with the time the
+     * show's own list doesn't have (Harry Potter: HBO Max without a time, HBO at 8 PM). Each names the episode it is. Ask
+     * [episodes] first. Null when it couldn't be asked.
+     */
+    suspend fun onTv(tmdbId: Int): List<JSONArray>? = gate.withLock {
+        val id = ids[tmdbId] ?: return@withLock null
+        val res = ask("shows/$id/alternatelists")
+        if (!res.ok) return@withLock null
+        val lists = runCatching { JSONArray(res.body) }.getOrNull() ?: return@withLock null
+        premieres(lists).map { list ->
+            val eps = ask("alternatelists/$list/alternateepisodes?embed=episodes")
+            if (!eps.ok) return@withLock null
+            runCatching { JSONArray(eps.body) }.getOrNull() ?: return@withLock null
+        }
+    }
+
+    /** The lists that are about when it's first on somewhere, a TV channel's before a streaming service's; not DVD orders, and two at most. */
+    fun premieres(lists: JSONArray): List<Int> = (0 until lists.length()).mapNotNull { lists.optJSONObject(it) }
+        .filter { !it.optBoolean("dvd_release") && !it.optBoolean("verbatim_order") && (it.optBoolean("broadcast_premiere") || it.optBoolean("streaming_premiere")) }
+        .sortedByDescending { it.optBoolean("broadcast_premiere") }
+        .mapNotNull { it.optInt("id").takeIf { id -> id > 0 } }.take(2)
 }
 
 /**
