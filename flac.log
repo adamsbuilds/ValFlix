@@ -1,0 +1,21 @@
+01-02 19:33:55.455  6105  6105 I ValFlix/app: session started · 0.1.147-test243 · Sat Jan 2 · log 2
+01-02 19:33:55.489  6105  6105 I ValFlix/app: on screen
+01-02 19:33:55.490  6105  6105 I ValFlix/player: start "flac"  on 10.0.2.2
+01-02 19:33:55.492  6105  6105 I ValFlix/player: sound: the sound before it is released
+01-02 19:33:55.557  6105  6105 I ValFlix/player: sound system: output 18, speaker · takes plain sound only · plain sound up to 2 channels · listening on: Automatic
+01-02 19:33:55.558  6105  6105 I ValFlix/player: sound system, HDMI says: rates not said kHz · formats not said · this device's surround setting: automatic
+01-02 19:33:55.563  6105  6105 I ValFlix/player: display: now 320x640@60.000004 · modes 320x640@60.00
+01-02 19:33:55.564  6105  6105 I ValFlix/player: screen: 320×640 · no HDR
+01-02 19:33:55.567  6105  6105 I ExoPlayerImpl: Init 4e3a9f7 [AndroidXMedia3/1.11.2] [generic_x86_64_arm64, sdk_gphone_x86_64, Google, 30]
+01-02 19:33:55.568  6105  6105 I DefaultRenderersFactory: Loaded Libdav1dVideoRenderer.
+01-02 19:33:55.568  6105  6105 I DefaultRenderersFactory: Loaded FfmpegVideoRenderer.
+01-02 19:33:55.571  6105  6105 I DefaultRenderersFactory: Loaded FfmpegAudioRenderer.
+01-02 19:33:59.140  6105  6105 I ValFlix/player: audio tracks: #1 und flac 2ch <- playing
+01-02 19:33:59.151  6105  6158 I MediaCodec: [OMX.android.goldfish.h264.decoder] setting surface generation to 6251521
+01-02 19:33:59.217  6105  6105 I ValFlix/player: video decoded by OMX.android.goldfish.h264.decoder
+01-02 19:33:59.218  6105  6105 I ValFlix/player: colours: NA/NA/NA/8/8 · on a screen without HDR
+01-02 19:33:59.219  6105  6105 I ValFlix/player: audio decoded by ffmpegLavc60.3.100-flac
+01-02 19:33:59.732  6105  6163 D ffmpeg_jni: Output buffer size (65535) too small for output data (131072), reallocating buffer.
+01-02 19:33:59.790  6105  6105 I ValFlix/player: audio out: 2 ch at 48000 Hz, as PCM
+01-02 19:34:00.248   418   418 E libc    : The property "ro.build.fingerprint" has a value with length 92 that is too large for __system_property_get()/__system_property_read(); use __system_property_read_callback() instead.
+01-02 19:34:00.620  6105  6105 I ValFlix/player: length 0:45

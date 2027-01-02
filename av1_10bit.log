@@ -1,0 +1,284 @@
+01-02 19:34:46.720     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:46.726     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:46.733     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:46.755     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:46.776     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:46.807     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5c9f0000-0x5c9f0fff], got write-back
+01-02 19:34:46.830     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:46.847     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:46.868     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:46.888     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5c9f0000-0x5c9f0fff], got write-back
+01-02 19:34:46.909     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x72230000-0x72230fff], got write-back
+01-02 19:34:46.942     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:46.949     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:46.961     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:46.981     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:47.002     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:47.021     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5c9f0000-0x5c9f0fff], got write-back
+01-02 19:34:47.042     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x72230000-0x72230fff], got write-back
+01-02 19:34:47.077     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:47.095     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:47.115     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:47.136     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5c9f0000-0x5c9f0fff], got write-back
+01-02 19:34:47.139     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:47.155     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x72230000-0x72230fff], got write-back
+01-02 19:34:47.180     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:47.198     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:47.219     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:47.249     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5c9f0000-0x5c9f0fff], got write-back
+01-02 19:34:47.270     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:47.290     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x72230000-0x72230fff], got write-back
+01-02 19:34:47.314     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:47.336     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:47.339     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:47.356     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5c9f0000-0x5c9f0fff], got write-back
+01-02 19:34:47.376     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x72230000-0x72230fff], got write-back
+01-02 19:34:47.408     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x72270000-0x72270fff], got write-back
+01-02 19:34:47.432     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:47.444     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:47.463     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:47.484     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5c9f0000-0x5c9f0fff], got write-back
+01-02 19:34:47.513     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:47.534     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x72230000-0x72230fff], got write-back
+01-02 19:34:47.559     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:47.569     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:47.576     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:47.603     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:47.623     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5c9f0000-0x5c9f0fff], got write-back
+01-02 19:34:47.643     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:47.663     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x72230000-0x72230fff], got write-back
+01-02 19:34:47.697     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:47.711     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:47.731     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:47.752     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5c9f0000-0x5c9f0fff], got write-back
+01-02 19:34:47.756     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x72230000-0x72230fff], got write-back
+01-02 19:34:47.773     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:47.806     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:47.825     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:47.845     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:47.861     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5c9f0000-0x5c9f0fff], got write-back
+01-02 19:34:47.891     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:47.915     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:47.937     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:47.957     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:47.977     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5c9f0000-0x5c9f0fff], got write-back
+01-02 19:34:47.980     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x72230000-0x72230fff], got write-back
+01-02 19:34:48.002     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:48.024     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:48.044     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:48.064     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5c9f0000-0x5c9f0fff], got write-back
+01-02 19:34:48.084     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x72230000-0x72230fff], got write-back
+01-02 19:34:48.104     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x72270000-0x72270fff], got write-back
+01-02 19:34:48.139     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:48.157     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:48.175     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:48.178     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5c9f0000-0x5c9f0fff], got write-back
+01-02 19:34:48.195     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:48.216     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x72230000-0x72230fff], got write-back
+01-02 19:34:48.249     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:48.264     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:48.285     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:48.304     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5c9f0000-0x5c9f0fff], got write-back
+01-02 19:34:48.325     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:48.357     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x72230000-0x72230fff], got write-back
+01-02 19:34:48.380     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:48.388     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:48.399     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:48.420     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:48.444     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:48.463     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5c9f0000-0x5c9f0fff], got write-back
+01-02 19:34:48.483     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x72230000-0x72230fff], got write-back
+01-02 19:34:48.507     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:48.532     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:48.552     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:48.572     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5c9f0000-0x5c9f0fff], got write-back
+01-02 19:34:48.592     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x72230000-0x72230fff], got write-back
+01-02 19:34:48.596     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x72270000-0x72270fff], got write-back
+01-02 19:34:48.626     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:48.641     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:48.660     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:48.680     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5c9f0000-0x5c9f0fff], got write-back
+01-02 19:34:48.710     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:48.730     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x72230000-0x72230fff], got write-back
+01-02 19:34:48.754     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:48.775     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:48.795     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:48.799     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5c9f0000-0x5c9f0fff], got write-back
+01-02 19:34:48.816     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x72230000-0x72230fff], got write-back
+01-02 19:34:48.840     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:48.862     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:48.882     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:48.902     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x5c9f0000-0x5c9f0fff], got write-back
+01-02 19:34:48.923     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x72230000-0x72230fff], got write-back
+01-02 19:34:48.946     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:48.975     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:48.992     0     0 W x86/PAT : MediaCodec_loop:6270 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:51.745  6322  6322 I ValFlix/app: session started · 0.1.147-test243 · Sat Jan 2 · log 2
+01-02 19:34:51.773  6322  6322 I ValFlix/app: on screen
+01-02 19:34:51.774  6322  6322 I ValFlix/player: start "av1_10bit"  on 10.0.2.2
+01-02 19:34:51.775  6322  6322 I ValFlix/player: sound: the sound before it is released
+01-02 19:34:51.835  6322  6322 I ValFlix/player: sound system: output 18, speaker · takes plain sound only · plain sound up to 2 channels · listening on: Automatic
+01-02 19:34:51.836  6322  6322 I ValFlix/player: sound system, HDMI says: rates not said kHz · formats not said · this device's surround setting: automatic
+01-02 19:34:51.840  6322  6322 I ValFlix/player: display: now 320x640@60.000004 · modes 320x640@60.00
+01-02 19:34:51.841  6322  6322 I ValFlix/player: screen: 320×640 · no HDR
+01-02 19:34:51.843  6322  6322 I ExoPlayerImpl: Init 4e3a9f7 [AndroidXMedia3/1.11.2] [generic_x86_64_arm64, sdk_gphone_x86_64, Google, 30]
+01-02 19:34:51.845  6322  6322 I DefaultRenderersFactory: Loaded Libdav1dVideoRenderer.
+01-02 19:34:51.845  6322  6322 I DefaultRenderersFactory: Loaded FfmpegVideoRenderer.
+01-02 19:34:51.848  6322  6322 I DefaultRenderersFactory: Loaded FfmpegAudioRenderer.
+01-02 19:34:55.215  6322  6355 W FfmpegLibrary: No opus decoder available. Check the FFmpeg build configuration.
+01-02 19:34:55.221  6322  6322 I ValFlix/player: audio tracks: #1 und opus 1ch <- playing
+01-02 19:34:55.265  6322  6377 I Codec2Client: Available Codec2 services: "software"
+01-02 19:34:55.269  6322  6377 W Codec2Client: query -- param skipped: index = 1107298332.
+01-02 19:34:55.269  6322  6377 W Codec2Client: query -- param skipped: index = 1342179345.
+01-02 19:34:55.269  6322  6377 W Codec2Client: query -- param skipped: index = 2415921170.
+01-02 19:34:55.304  6322  6322 I ValFlix/player: AV1 1080p decoding on this device: yes (ValFlix's decoder) · 4K: no
+01-02 19:34:55.305  6322  6322 I ValFlix/player: video decoded by libdav1d
+01-02 19:34:55.306  6322  6322 I ValFlix/player: colours: NA/NA/NA/10/10 · on a screen without HDR
+01-02 19:34:55.307  6322  6322 I ValFlix/player: audio decoded by c2.android.opus.decoder
+01-02 19:34:55.931     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:55.756  6322  6322 I ValFlix/player: audio out: 1 ch at 48000 Hz, as PCM
+01-02 19:34:55.985     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:55.994     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x72230000-0x72230fff], got write-back
+01-02 19:34:56.026     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:56.032     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x72230000-0x72230fff], got write-back
+01-02 19:34:56.038     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x5c9f0000-0x5c9f0fff], got write-back
+01-02 19:34:56.045     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:56.058     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x72230000-0x72230fff], got write-back
+01-02 19:34:56.062     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:56.071     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x5c9f0000-0x5c9f0fff], got write-back
+01-02 19:34:56.077     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x72230000-0x72230fff], got write-back
+01-02 19:34:56.082     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:56.119     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:56.122     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x72230000-0x72230fff], got write-back
+01-02 19:34:56.125     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x5c9f0000-0x5c9f0fff], got write-back
+01-02 19:34:56.128     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:56.131     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x72270000-0x72270fff], got write-back
+01-02 19:34:56.134     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x72330000-0x72330fff], got write-back
+01-02 19:34:56.142     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:56.154     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:56.172     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:56.180     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x72230000-0x72230fff], got write-back
+01-02 19:34:56.198     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:56.208     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x72230000-0x72230fff], got write-back
+01-02 19:34:56.215     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x5c9f0000-0x5c9f0fff], got write-back
+01-02 19:34:56.221     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:56.228     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:56.247     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:56.259     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:56.575   418   418 E libc    : The property "ro.build.fingerprint" has a value with length 92 that is too large for __system_property_get()/__system_property_read(); use __system_property_read_callback() instead.
+01-02 19:34:57.502  6322  6355 E DecoderVideoRenderer:   androidx.media3.decoder.av1.Dav1dDecoderException: dav1dGetFrame error: High bit depth (10 or 12 bits per pixel) output format is not supported with YUV.
+01-02 19:34:57.502  6322  6355 E DecoderVideoRenderer:       at androidx.media3.decoder.av1.Dav1dDecoder.decode(Dav1dDecoder.java:464)
+01-02 19:34:57.502  6322  6355 E DecoderVideoRenderer:       at androidx.media3.decoder.av1.Dav1dDecoder.run(Dav1dDecoder.java:567)
+01-02 19:34:57.502  6322  6355 E DecoderVideoRenderer:       at androidx.media3.decoder.av1.Dav1dDecoder.access$700(Dav1dDecoder.java:36)
+01-02 19:34:57.502  6322  6355 E DecoderVideoRenderer:       at androidx.media3.decoder.av1.Dav1dDecoder$1.run(Dav1dDecoder.java:170)
+01-02 19:34:57.514  6322  6355 E ExoPlayerImplInternal: Playback error
+01-02 19:34:57.514  6322  6355 E ExoPlayerImplInternal:   androidx.media3.exoplayer.ExoPlaybackException: Libdav1dVideoRenderer error, index=1, format=Format(1, null, video/x-matroska, video/av01, av01.0.08M.10, -1, und, [1920, 1080, -1.0, ColorInfo(Unset color space, Limited range, Unset color transfer, false, 10bit Luma, 10bit Chroma)], [-1, -1, -1]), format_supported=YES
+01-02 19:34:57.514  6322  6355 E ExoPlayerImplInternal:       at androidx.media3.exoplayer.BaseRenderer.createRendererException(BaseRenderer.java:586)
+01-02 19:34:57.514  6322  6355 E ExoPlayerImplInternal:       at androidx.media3.exoplayer.BaseRenderer.createRendererException(BaseRenderer.java:555)
+01-02 19:34:57.514  6322  6355 E ExoPlayerImplInternal:       at androidx.media3.exoplayer.video.DecoderVideoRenderer.render(DecoderVideoRenderer.java:242)
+01-02 19:34:57.514  6322  6355 E ExoPlayerImplInternal:       at androidx.media3.exoplayer.RendererHolder.render(RendererHolder.java:425)
+01-02 19:34:57.514  6322  6355 E ExoPlayerImplInternal:       at androidx.media3.exoplayer.ExoPlayerImplInternal.doSomeWork(ExoPlayerImplInternal.java:1484)
+01-02 19:34:57.514  6322  6355 E ExoPlayerImplInternal:       at androidx.media3.exoplayer.ExoPlayerImplInternal.handleMessage(ExoPlayerImplInternal.java:765)
+01-02 19:34:57.514  6322  6355 E ExoPlayerImplInternal:       at android.os.Handler.dispatchMessage(Handler.java:102)
+01-02 19:34:57.514  6322  6355 E ExoPlayerImplInternal:       at android.os.Looper.loop(Looper.java:223)
+01-02 19:34:57.514  6322  6355 E ExoPlayerImplInternal:       at android.os.HandlerThread.run(HandlerThread.java:67)
+01-02 19:34:57.514  6322  6355 E ExoPlayerImplInternal:   Caused by: androidx.media3.decoder.av1.Dav1dDecoderException: dav1dGetFrame error: High bit depth (10 or 12 bits per pixel) output format is not supported with YUV.
+01-02 19:34:57.514  6322  6355 E ExoPlayerImplInternal:       at androidx.media3.decoder.av1.Dav1dDecoder.decode(Dav1dDecoder.java:464)
+01-02 19:34:57.514  6322  6355 E ExoPlayerImplInternal:       at androidx.media3.decoder.av1.Dav1dDecoder.run(Dav1dDecoder.java:567)
+01-02 19:34:57.514  6322  6355 E ExoPlayerImplInternal:       at androidx.media3.decoder.av1.Dav1dDecoder.access$700(Dav1dDecoder.java:36)
+01-02 19:34:57.514  6322  6355 E ExoPlayerImplInternal:       at androidx.media3.decoder.av1.Dav1dDecoder$1.run(Dav1dDecoder.java:170)
+01-02 19:34:57.771     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x5cb70000-0x5cb70fff], got write-back
+01-02 19:34:57.775     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x72230000-0x72230fff], got write-back
+01-02 19:34:57.778     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x5c9f0000-0x5c9f0fff], got write-back
+01-02 19:34:57.781     0     0 W x86/PAT : MediaCodec_loop:6377 map pfn RAM range req write-combining for [mem 0x752f0000-0x752f0fff], got write-back
+01-02 19:34:57.579  6322  6377 W Codec2Client: query -- param skipped: index = 1342179345.
+01-02 19:34:57.579  6322  6377 W Codec2Client: query -- param skipped: index = 2415921170.
+01-02 19:34:57.579  6322  6377 D CCodecBufferChannel: [c2.android.opus.decoder#684] MediaCodec discarded an unknown buffer
+01-02 19:34:57.580  6322  6377 D CCodecBufferChannel: [c2.android.opus.decoder#684] MediaCodec discarded an unknown buffer
+01-02 19:34:57.586  6322  6322 E ValFlix/player: ERROR_CODE_DECODING_FAILED on 10.0.2.2: Libdav1dVideoRenderer error, index=1, format=Format(1, null, video/x-matroska, video/av01, av01.0.08M.10, -1, und, [1920, 1080, -1.0, ColorInfo(Unset color space, Limited range, Unset color transfer, false, 10bit Luma, 10bit Chroma)], [-1, -1, -1]), format_supported=YES — Dav1dDecoderException: dav1dGetFrame error: High bit depth (10 or 12 bits per pixel) output format is not supported with YUV.
+01-02 19:34:57.592  6322  6322 W linker  : Warning: "/data/app/~~HmAS_lWAMtuhS1DJKU9WsQ==/com.adamsbuilds.valflix-an5uue6kU5rdVLKFSpklpg==/lib/arm64/libc++_shared.so" unused DT entry: unknown processor-specific (type 0x70000001 arg 0x0) (ignoring)
+01-02 19:34:57.780  6322  6322 I ValFlix/player: switching to the backup player (mpv) at 0:00: video decoder: ERROR_CODE_DECODING_FAILED
+01-02 19:34:57.780  6322  6322 I ExoPlayerImpl: Release 4e3a9f7 [AndroidXMedia3/1.11.2] [generic_x86_64_arm64, sdk_gphone_x86_64, Google, 30] [media3.common, media3.decoder.ffmpeg, media3.exoplayer, media3.decoder, media3.ui, media3.datasource.okhttp, media3.datasource, media3.extractor, media3.decoder.dav1d]
+01-02 19:34:57.787  6322  6322 W ExoPlayerImplInternal: Ignoring messages sent after release.
+01-02 19:34:58.216  6322  6402 V mpv     : event: video-reconfig
+01-02 19:34:58.670  6322  6402 V mpv     : event: start-file
+01-02 19:34:58.847  6322  6402 I mpv     : [osd/libass:info] No usable fontconfig configuration file found, using fallback.
+01-02 19:34:59.403  6322  6402 W mpv     : [mkv:warn] Stream is not seekable or unknown size, not reading mkv metadata at end of file.
+01-02 19:35:00.771  6322  6402 I mpv     : [cplayer:info] ● Video  --vid=1  (av1 1920x1080 24 fps)
+01-02 19:35:00.771  6322  6402 I mpv     : [cplayer:info] ● Audio  --aid=1  (opus 1ch 48000 Hz)
+01-02 19:35:00.792  6322  6402 W mpv     : [ffmpeg/video:warn] av1_mediacodec: Unsupported or unknown profile
+01-02 19:35:00.794  6322  6402 E mpv     : [ffmpeg/video:error] av1_mediacodec: MediaCodec 0x0 failed to start
+01-02 19:35:00.796  6322  6402 W ValFlix/mpv: ffmpeg/video: av1_mediacodec: MediaCodec 0x0 failed to start
+01-02 19:35:00.797  6322  6402 E mpv     : [vd:error] Could not open codec.
+01-02 19:35:00.799  6322  6402 W ValFlix/mpv: vd: Could not open codec.
+01-02 19:35:00.800  6322  6402 E mpv     : [ffmpeg/video:error] av1_mediacodec: Both surface and native_window are NULL
+01-02 19:35:00.801  6322  6402 W ValFlix/mpv: ffmpeg/video: av1_mediacodec: Both surface and native_window are NULL
+01-02 19:35:00.801  6322  6402 W mpv     : [ffmpeg/video:warn] av1_mediacodec: Unsupported or unknown profile
+01-02 19:35:00.801  6322  6402 E mpv     : [ffmpeg/video:error] av1_mediacodec: MediaCodec 0x0 failed to start
+01-02 19:35:00.801  6322  6402 W ValFlix/mpv: ffmpeg/video: av1_mediacodec: MediaCodec 0x0 failed to start
+01-02 19:35:00.802  6322  6402 E mpv     : [vd:error] Could not open codec.
+01-02 19:35:00.802  6322  6402 W ValFlix/mpv: vd: Could not open codec.
+01-02 19:35:00.821  6322  6402 V mpv     : event: audio-reconfig
+01-02 19:35:00.835  6322  6402 V mpv     : event: audio-reconfig
+01-02 19:35:00.836  6322  6402 V mpv     : event: file-loaded
+01-02 19:35:01.855  6322  6402 I mpv     : [cplayer:info] AO: [audiotrack] 44100Hz mono 1ch float
+01-02 19:35:01.859  6322  6402 V mpv     : event: audio-reconfig
+01-02 19:35:01.860  6322  6402 V mpv     : event: video-reconfig
+01-02 19:35:03.177  6322  6393 E mpv     : mpv_get_property(track-list/0/lang) format 1 returned error property unavailable
+01-02 19:35:03.178  6322  6393 E mpv     : mpv_get_property(track-list/0/title) format 1 returned error property unavailable
+01-02 19:35:03.178  6322  6393 E mpv     : mpv_get_property(track-list/0/demux-channel-count) format 4 returned error property unavailable
+01-02 19:35:03.184  6322  6402 I mpv     : [cplayer:info] VO: [gpu] 1920x1080 yuv420p10
+01-02 19:35:03.205  6322  6402 V mpv     : event: video-reconfig
+01-02 19:35:03.705  6322  6393 E mpv     : mpv_get_property(track-list/1/lang) format 1 returned error property unavailable
+01-02 19:35:03.705  6322  6393 E mpv     : mpv_get_property(track-list/1/title) format 1 returned error property unavailable
+01-02 19:35:03.705  6322  6393 E mpv     : mpv_get_property(track-list/1/demux-w) format 4 returned error property unavailable
+01-02 19:35:03.705  6322  6393 E mpv     : mpv_get_property(track-list/1/demux-h) format 4 returned error property unavailable
+01-02 19:35:03.705  6322  6393 E mpv     : mpv_get_property(track-list/1/demux-fps) format 5 returned error property unavailable
+01-02 19:35:03.706  6322  6393 E mpv     : mpv_get_property(track-list/0/lang) format 1 returned error property unavailable
+01-02 19:35:03.706  6322  6393 E mpv     : mpv_get_property(track-list/0/title) format 1 returned error property unavailable
+01-02 19:35:03.706  6322  6393 E mpv     : mpv_get_property(track-list/0/demux-channel-count) format 4 returned error property unavailable
+01-02 19:35:03.707  6322  6393 E mpv     : mpv_get_property(track-list/1/lang) format 1 returned error property unavailable
+01-02 19:35:03.707  6322  6393 E mpv     : mpv_get_property(track-list/1/title) format 1 returned error property unavailable
+01-02 19:35:03.707  6322  6393 E mpv     : mpv_get_property(track-list/1/demux-w) format 4 returned error property unavailable
+01-02 19:35:03.707  6322  6393 E mpv     : mpv_get_property(track-list/1/demux-h) format 4 returned error property unavailable
+01-02 19:35:03.707  6322  6393 E mpv     : mpv_get_property(track-list/1/demux-fps) format 5 returned error property unavailable
+01-02 19:35:03.738  6322  6393 E mpv     : mpv_get_property(track-list/0/lang) format 1 returned error property unavailable
+01-02 19:35:03.738  6322  6402 V mpv     : event: playback-restart
+01-02 19:35:03.740  6322  6393 E mpv     : mpv_get_property(track-list/0/title) format 1 returned error property unavailable
+01-02 19:35:03.741  6322  6393 E mpv     : mpv_get_property(track-list/0/demux-channel-count) format 4 returned error property unavailable
+01-02 19:35:03.741  6322  6322 W ValFlix/player: spinner 2.7 s at 0:00 · 8.3 s buffered ahead (data was there: a decoder or the audio output held it up)
+01-02 19:35:03.741  6322  6393 E mpv     : mpv_get_property(track-list/1/lang) format 1 returned error property unavailable
+01-02 19:35:03.741  6322  6393 E mpv     : mpv_get_property(track-list/1/title) format 1 returned error property unavailable
+01-02 19:35:03.742  6322  6393 E mpv     : mpv_get_property(track-list/1/demux-w) format 4 returned error property unavailable
+01-02 19:35:03.742  6322  6393 E mpv     : mpv_get_property(track-list/1/demux-h) format 4 returned error property unavailable
+01-02 19:35:03.742  6322  6393 E mpv     : mpv_get_property(track-list/1/demux-fps) format 5 returned error property unavailable
+01-02 19:35:03.796  6322  6393 E mpv     : mpv_get_property(track-list/0/lang) format 1 returned error property unavailable
+01-02 19:35:03.881  6322  6393 E mpv     : mpv_get_property(track-list/0/title) format 1 returned error property unavailable
+01-02 19:35:03.916  6322  6393 E mpv     : mpv_get_property(track-list/0/demux-channel-count) format 4 returned error property unavailable
+01-02 19:35:04.135  6322  6393 E mpv     : mpv_get_property(track-list/1/lang) format 1 returned error property unavailable
+01-02 19:35:04.136  6322  6393 E mpv     : mpv_get_property(track-list/1/title) format 1 returned error property unavailable
+01-02 19:35:04.136  6322  6393 E mpv     : mpv_get_property(track-list/1/demux-w) format 4 returned error property unavailable
+01-02 19:35:04.136  6322  6393 E mpv     : mpv_get_property(track-list/1/demux-h) format 4 returned error property unavailable
+01-02 19:35:04.136  6322  6393 E mpv     : mpv_get_property(track-list/1/demux-fps) format 5 returned error property unavailable
+01-02 19:35:04.729  6322  6322 I ValFlix/player: length 0:22
+01-02 19:35:04.870  6322  6402 W mpv     : [cplayer:warn] Audio device underrun detected.
+01-02 19:35:05.092  6322  6402 W mpv     : [cplayer:warn] Audio device underrun detected.
+01-02 19:35:05.099  6322  6402 W mpv     : [cplayer:warn] 
+01-02 19:35:05.099  6322  6402 W mpv     : [cplayer:warn] Audio/Video desynchronisation detected! Possible reasons include too slow
+01-02 19:35:05.099  6322  6402 W mpv     : [cplayer:warn] hardware, temporary CPU spikes, broken drivers, and broken files. Audio
+01-02 19:35:05.099  6322  6402 W mpv     : [cplayer:warn] position will not match to the video (see A-V status field).
+01-02 19:35:05.099  6322  6402 W mpv     : [cplayer:warn] Consider trying `--profile=fast` and/or `--hwdec=auto` as they may help.
+01-02 19:35:05.099  6322  6402 W mpv     : [cplayer:warn] 
+01-02 19:35:05.429  6322  6402 W mpv     : [cplayer:warn] Audio device underrun detected.
+01-02 19:35:05.622  6322  6402 W mpv     : [cplayer:warn] Audio device underrun detected.
+01-02 19:35:06.800  6322  6402 W mpv     : [cplayer:warn] Audio device underrun detected.
+01-02 19:35:08.069  6322  6402 W mpv     : [cplayer:warn] Audio device underrun detected.
+01-02 19:35:08.569  6322  6402 W mpv     : [cplayer:warn] Audio device underrun detected.
+01-02 19:35:10.021  6322  6402 W mpv     : [cplayer:warn] Audio device underrun detected.
+01-02 19:35:11.466  6322  6402 W mpv     : [cplayer:warn] Audio device underrun detected.
+01-02 19:35:12.268  6322  6402 W mpv     : [cplayer:warn] Audio device underrun detected.
+01-02 19:35:13.588  6322  6402 W mpv     : [cplayer:warn] Audio device underrun detected.
+01-02 19:35:15.050  6322  6402 W mpv     : [cplayer:warn] Audio device underrun detected.
+01-02 19:35:17.107  6322  6402 W mpv     : [cplayer:warn] Audio device underrun detected.
+01-02 19:35:17.810  6322  6402 W mpv     : [cplayer:warn] Audio device underrun detected.
+01-02 19:35:18.762  6322  6402 W mpv     : [cplayer:warn] Audio device underrun detected.

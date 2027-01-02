@@ -1,0 +1,29 @@
+01-02 19:35:17.107  6322  6402 W mpv     : [cplayer:warn] Audio device underrun detected.
+01-02 19:35:17.810  6322  6402 W mpv     : [cplayer:warn] Audio device underrun detected.
+01-02 19:35:18.762  6322  6402 W mpv     : [cplayer:warn] Audio device underrun detected.
+01-02 19:35:21.109  6455  6455 I ValFlix/app: session started · 0.1.147-test243 · Sat Jan 2 · log 2
+01-02 19:35:21.349  6455  6455 I ValFlix/app: on screen
+01-02 19:35:21.350  6455  6455 I ValFlix/player: start "av1_4k"  on 10.0.2.2
+01-02 19:35:21.355  6455  6455 I ValFlix/player: sound: the sound before it is released
+01-02 19:35:21.414  6455  6455 I ValFlix/player: sound system: output 18, speaker · takes plain sound only · plain sound up to 2 channels · listening on: Automatic
+01-02 19:35:21.415  6455  6455 I ValFlix/player: sound system, HDMI says: rates not said kHz · formats not said · this device's surround setting: automatic
+01-02 19:35:21.421  6455  6455 I ValFlix/player: display: now 320x640@60.000004 · modes 320x640@60.00
+01-02 19:35:21.422  6455  6455 I ValFlix/player: screen: 320×640 · no HDR
+01-02 19:35:21.425  6455  6455 I ExoPlayerImpl: Init 4e3a9f7 [AndroidXMedia3/1.11.2] [generic_x86_64_arm64, sdk_gphone_x86_64, Google, 30]
+01-02 19:35:21.428  6455  6455 I DefaultRenderersFactory: Loaded Libdav1dVideoRenderer.
+01-02 19:35:21.428  6455  6455 I DefaultRenderersFactory: Loaded FfmpegVideoRenderer.
+01-02 19:35:21.431  6455  6455 I DefaultRenderersFactory: Loaded FfmpegAudioRenderer.
+01-02 19:35:24.369  6455  6487 W FfmpegLibrary: No opus decoder available. Check the FFmpeg build configuration.
+01-02 19:35:24.375  6455  6455 I ValFlix/player: audio tracks: #1 und opus 1ch <- playing
+01-02 19:35:24.418  6455  6509 I Codec2Client: Available Codec2 services: "software"
+01-02 19:35:24.422  6455  6509 W Codec2Client: query -- param skipped: index = 1107298332.
+01-02 19:35:24.423  6455  6509 W Codec2Client: query -- param skipped: index = 1342179345.
+01-02 19:35:24.423  6455  6509 W Codec2Client: query -- param skipped: index = 2415921170.
+01-02 19:35:24.455  6455  6455 W ValFlix/player: can't play AV1 video (3840x2160) on this device
+01-02 19:35:24.465  6455  6455 I ValFlix/player: video decoded by libdav1d
+01-02 19:35:24.469  6455  6455 I ValFlix/player: colours: NA/NA/NA/8/8 · on a screen without HDR
+01-02 19:35:24.471  6455  6455 I ValFlix/player: audio decoded by c2.android.opus.decoder
+01-02 19:35:24.619  6455  6455 I ExoPlayerImpl: Release 4e3a9f7 [AndroidXMedia3/1.11.2] [generic_x86_64_arm64, sdk_gphone_x86_64, Google, 30] [media3.common, media3.decoder.ffmpeg, media3.exoplayer, media3.decoder, media3.ui, media3.datasource.okhttp, media3.datasource, media3.extractor, media3.decoder.dav1d]
+01-02 19:35:24.700  6455  6509 D CCodecBufferChannel: [c2.android.opus.decoder#921] MediaCodec discarded an unknown buffer
+01-02 19:35:24.700  6455  6509 D CCodecBufferChannel: [c2.android.opus.decoder#921] MediaCodec discarded an unknown buffer
+01-02 19:35:25.500   418   418 E libc    : The property "ro.build.fingerprint" has a value with length 92 that is too large for __system_property_get()/__system_property_read(); use __system_property_read_callback() instead.

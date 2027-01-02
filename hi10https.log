@@ -1,0 +1,63 @@
+01-02 19:33:27.170  5990  5990 I ValFlix/app: session started · 0.1.147-test243 · Sat Jan 2 · log 2
+01-02 19:33:27.204  5990  5990 I ValFlix/app: on screen
+01-02 19:33:27.205  5990  5990 I ValFlix/player: start "hi10https"  on storage.googleapis.com
+01-02 19:33:27.207  5990  5990 I ValFlix/player: sound: the sound before it is released
+01-02 19:33:27.275  5990  5990 I ValFlix/player: sound system: output 18, speaker · takes plain sound only · plain sound up to 2 channels · listening on: Automatic
+01-02 19:33:27.276  5990  5990 I ValFlix/player: sound system, HDMI says: rates not said kHz · formats not said · this device's surround setting: automatic
+01-02 19:33:27.282  5990  5990 I ValFlix/player: display: now 320x640@60.000004 · modes 320x640@60.00
+01-02 19:33:27.283  5990  5990 I ValFlix/player: screen: 320×640 · no HDR
+01-02 19:33:27.286  5990  5990 I ExoPlayerImpl: Init 4e3a9f7 [AndroidXMedia3/1.11.2] [generic_x86_64_arm64, sdk_gphone_x86_64, Google, 30]
+01-02 19:33:27.287  5990  5990 I DefaultRenderersFactory: Loaded Libdav1dVideoRenderer.
+01-02 19:33:27.287  5990  5990 I DefaultRenderersFactory: Loaded FfmpegVideoRenderer.
+01-02 19:33:27.291  5990  5990 I DefaultRenderersFactory: Loaded FfmpegAudioRenderer.
+01-02 19:33:27.511  5990  5990 W linker  : Warning: "/data/app/~~HmAS_lWAMtuhS1DJKU9WsQ==/com.adamsbuilds.valflix-an5uue6kU5rdVLKFSpklpg==/lib/arm64/libc++_shared.so" unused DT entry: unknown processor-specific (type 0x70000001 arg 0x0) (ignoring)
+01-02 19:33:27.636  5990  5990 I ValFlix/player: switching to the backup player (mpv) at 0:00: chosen in Settings
+01-02 19:33:27.636  5990  5990 I ExoPlayerImpl: Release 4e3a9f7 [AndroidXMedia3/1.11.2] [generic_x86_64_arm64, sdk_gphone_x86_64, Google, 30] [media3.common, media3.decoder.ffmpeg, media3.exoplayer, media3.decoder, media3.ui]
+01-02 19:33:27.641  5990  5990 W ExoPlayerImplInternal: Ignoring messages sent after release.
+01-02 19:33:28.055  5990  5990 W MessageQueue: 	at androidx.media3.exoplayer.ExoPlayerImplInternal.setAudioSessionId(ExoPlayerImplInternal.java:565)
+01-02 19:33:28.055  5990  5990 W MessageQueue: 	at androidx.media3.exoplayer.ExoPlayerImpl.onAudioSessionIdChanged(ExoPlayerImpl.java:3241)
+01-02 19:33:28.055  5990  5990 W MessageQueue: 	at androidx.media3.exoplayer.ExoPlayerImpl.$r8$lambda$wwX5uklx0ubPHQal6205ie1nrh8(Unknown Source:0)
+01-02 19:33:28.055  5990  5990 W MessageQueue: 	at androidx.media3.exoplayer.ExoPlayerImpl$$ExternalSyntheticLambda20.onStateChanged(D8$$SyntheticClass:0)
+01-02 19:33:28.454  5990  6042 V mpv     : event: video-reconfig
+01-02 19:33:28.562  5990  6042 V mpv     : event: start-file
+01-02 19:33:28.666  5990  6042 I mpv     : [osd/libass:info] No usable fontconfig configuration file found, using fallback.
+01-02 19:33:30.717  5990  6042 I mpv     : [cplayer:info] ● Video  --vid=1  --vlang=eng  (h264 1280x720 29.97 fps) [default]
+01-02 19:33:30.718  5990  6042 I mpv     : [cplayer:info] ● Audio  --aid=1               (aac 2ch 44100 Hz) [default]
+01-02 19:33:30.768  5990  6060 I MediaCodec: [OMX.android.goldfish.h264.decoder] setting surface generation to 6133761
+01-02 19:33:30.787  5990  6042 W mpv     : [ffmpeg/video:warn] h264_mediacodec: Input packet is missing PTS
+01-02 19:33:30.808  5990  6042 V mpv     : event: audio-reconfig
+01-02 19:33:30.827  5990  6042 V mpv     : event: audio-reconfig
+01-02 19:33:30.829  5990  6042 V mpv     : event: file-loaded
+01-02 19:33:31.092  5990  6042 I mpv     : [vd:info] Using hardware decoding (mediacodec).
+01-02 19:33:31.093  5990  6042 W ValFlix/mpv: vd: Using hardware decoding (mediacodec).
+01-02 19:33:31.132  5990  6031 E mpv     : mpv_get_property(track-list/0/title) format 1 returned error property unavailable
+01-02 19:33:31.133  5990  6031 E mpv     : mpv_get_property(track-list/0/demux-channel-count) format 4 returned error property unavailable
+01-02 19:33:31.182  5990  6042 I mpv     : [cplayer:info] AO: [audiotrack] 44100Hz stereo 2ch float
+01-02 19:33:31.194  5990  6042 V mpv     : event: audio-reconfig
+01-02 19:33:31.197  5990  6042 V mpv     : event: video-reconfig
+01-02 19:33:31.236  5990  6031 E mpv     : mpv_get_property(track-list/1/lang) format 1 returned error property unavailable
+01-02 19:33:31.236  5990  6031 E mpv     : mpv_get_property(track-list/1/title) format 1 returned error property unavailable
+01-02 19:33:31.236  5990  6031 E mpv     : mpv_get_property(track-list/1/demux-w) format 4 returned error property unavailable
+01-02 19:33:31.236  5990  6031 E mpv     : mpv_get_property(track-list/1/demux-h) format 4 returned error property unavailable
+01-02 19:33:31.237  5990  6031 E mpv     : mpv_get_property(track-list/1/demux-fps) format 5 returned error property unavailable
+01-02 19:33:31.238  5990  5990 I ValFlix/player: audio tracks: #1 und AAC 2ch default <- playing
+01-02 19:33:31.245  5990  6031 E mpv     : mpv_get_property(track-list/0/title) format 1 returned error property unavailable
+01-02 19:33:31.245  5990  6031 E mpv     : mpv_get_property(track-list/0/demux-channel-count) format 4 returned error property unavailable
+01-02 19:33:31.246  5990  6031 E mpv     : mpv_get_property(track-list/1/lang) format 1 returned error property unavailable
+01-02 19:33:31.246  5990  6031 E mpv     : mpv_get_property(track-list/1/title) format 1 returned error property unavailable
+01-02 19:33:31.247  5990  6031 E mpv     : mpv_get_property(track-list/1/demux-w) format 4 returned error property unavailable
+01-02 19:33:31.247  5990  6031 E mpv     : mpv_get_property(track-list/1/demux-h) format 4 returned error property unavailable
+01-02 19:33:31.247  5990  6031 E mpv     : mpv_get_property(track-list/1/demux-fps) format 5 returned error property unavailable
+01-02 19:33:31.247  5990  6031 E mpv     : mpv_get_property(track-list/0/title) format 1 returned error property unavailable
+01-02 19:33:31.247  5990  6031 E mpv     : mpv_get_property(track-list/0/demux-channel-count) format 4 returned error property unavailable
+01-02 19:33:31.248  5990  6031 E mpv     : mpv_get_property(track-list/1/lang) format 1 returned error property unavailable
+01-02 19:33:31.253  5990  6031 E mpv     : mpv_get_property(track-list/1/title) format 1 returned error property unavailable
+01-02 19:33:31.257  5990  6031 E mpv     : mpv_get_property(track-list/1/demux-w) format 4 returned error property unavailable
+01-02 19:33:31.257  5990  6031 E mpv     : mpv_get_property(track-list/1/demux-h) format 4 returned error property unavailable
+01-02 19:33:31.257  5990  6031 E mpv     : mpv_get_property(track-list/1/demux-fps) format 5 returned error property unavailable
+01-02 19:33:31.258  5990  6031 E mpv     : mpv_get_property(track-list/0/title) format 1 returned error property unavailable
+01-02 19:33:31.258  5990  6031 E mpv     : mpv_get_property(track-list/0/demux-channel-count) format 4 returned error property unavailable
+01-02 19:33:31.260  5990  6031 E mpv     : mpv_get_property(track-list/1/lang) format 1 returned error property unavailable
+01-02 19:33:31.260  5990  6031 E mpv     : mpv_get_property(track-list/1/title) format 1 returned error property unavailable
+01-02 19:33:31.939   418   418 E libc    : The property "ro.build.fingerprint" has a value with length 92 that is too large for __system_property_get()/__system_property_read(); use __system_property_read_callback() instead.
+01-02 19:33:41.356  5990  5990 W ValFlix/player: still waiting for data after 10 s at 0:00 (36 s buffered, speed unknown)
